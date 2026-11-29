@@ -1,6 +1,6 @@
 # Próximos passos — Nexos
 
-> **Última atualização:** 2026-11-27 · **No ar:** 3.85.1 · **Na árvore, ainda não publicada:** — · **Dono:** Mauricio
+> **Última atualização:** 2026-11-29 · **No ar:** 3.85.1 · **Na árvore, ainda não publicada:** — · **Dono:** Mauricio
 
 Este arquivo tem **só o que está em aberto** — as tarefas entregues foram removidas na limpeza de
 30/10 (o histórico fica no `git log`). Execução de qualquer T### exige OK explícito do Mauricio.
@@ -12,7 +12,7 @@ Este arquivo tem **só o que está em aberto** — as tarefas entregues foram re
 | T059 | Ambiente de testes publicado na internet, sem TLS | deploy | 🟠 Alta | ✅ Publicado na 3.76.0 (19/11) | [#t059](#t059) |
 | T060 | Ferramenta nova nasce liberada para qualquer conta (padrão do MCP) | MCP + permissões | 🟠 Alta | ✅ Decidido (19/11) — sem código | [#t060](#t060) |
 | T062 | Nenhuma cota por conta e nenhum limite de ritmo | armazenamento | 🟡 Média | ✅ Decidido (19/11) — sem código | [#t062](#t062) |
-| T063 | Por onde o usuário chega até o nexos (Tailscale × HTTPS) | acesso | 🟡 Média | 📋 Aguardando OK | [#t063](#t063) |
+| T063 | Por onde o usuário chega até o nexos (Tailscale × HTTPS) | acesso | 🟡 Média | ✅ Decidido na prática (29/11) — HTTPS público, sem código | [#t063](#t063) |
 | T064 | Sandbox Python: teto de memória que morde e erro que chega mudo | sandbox | 🟡 Média | 📋 Aguardando OK | [#t064](#t064) |
 | T067 | Tela Arquivos vira pasta de verdade (pastas, lixeira de 30 dias, escopo de conta) | arquivos + painel | 🟠 Alta | ✅ Publicado na 3.85.0 (27/11) | [#t067](#t067) |
 | T070 | Janela em que chave válida devolve `chave nao habilitada` (cache de usuários vazio) | autenticação | 🟠 Alta | 📋 Aguardando OK | [#t070](#t070) |
@@ -129,14 +129,13 @@ Este arquivo tem **só o que está em aberto** — as tarefas entregues foram re
 | Campo | Conteúdo |
 |---|---|
 | **Módulo** | acesso (rede da VPS / proxy / painel) |
-| **Prioridade** | 🟡 Média — é o passo operacional para "dar acesso", e condiciona T059 e T060 |
-| **Status** | 📋 Aguardando OK (primeira etapa: medir a autenticação do painel, que eu não confirmei) |
-| **Pedido** | Mesmo lote da avaliação de 19/11 |
-| **Antes (medido)** | A produção escuta só em `127.0.0.1:8000` e `100.64.0.5:8000` (endereço Tailscale) — de fora, `161.97.65.58:8000` recusa conexão (provado por navegador em nuvem, 19/11). Então, do jeito de hoje, cada usuário precisa do Tailscale instalado na máquina para alcançar o nexos. **Não verifiquei** como a conta comum autentica no painel: os termos que eu grepuei em `src/app.ts` (`/login`, cookie de sessão) não apareceram; preciso ler o caminho de autenticação do painel antes de qualquer decisão aqui. |
-| **Como deve ficar** | Decidido o canal: manter Tailscale por usuário (sem superfície pública) ou publicar atrás de HTTPS com autenticação (mais cômodo para o usuário, exige TLS e senha por conta). A autenticação do painel fica documentada. |
-| **Decisão pendente** | Canal de acesso dos usuários: Tailscale por aparelho (✅ **Recomendado** — nada abre para a internet e a casa já usa Tailscale nas máquinas) × HTTPS público com login. |
-| **Impacto medido** | Nenhuma rota pública de painel existe hoje (a porta produção recusa de fora), então hoje só quem está na rede Tailscale usa — inclusive os usuários novos dependeriam disso. |
-| **Prova exigida na execução** | Prova do canal escolhido: do aparelho do usuário (ou de fora, se for HTTPS) abrir o painel e entrar com a chave da conta; e o teste da T059 mostrando que nenhuma outra porta ficou aberta. |
+| **Prioridade** | 🟡 Média — era o passo operacional para "dar acesso"; condicionava T059 e T060 |
+| **Status** | ✅ **Decidido na prática em 29/11, sem código** — o canal HTTPS público com chave já está no ar e foi provado de fora; a nota antiga (19/11) dizia "só Tailscale" e ficou desatualizada |
+| **Pedido** | Avaliação de 19/11; medida de fora em 29/11 a pedido do dono ("pode atualizar") |
+| **Canal efetivo (medido 29/11 de fora, navegador em nuvem sem Tailscale)** | `https://nexos.techupsistemas.com/` abre o painel (TLS no ar, remoto 161.97.65.58, raiz 200). HTTP puro na porta 80 → **redireciona** para HTTPS. Porta crua `161.97.65.58:8000` → **recusa conexão** de fora — nada do app vaza sem TLS. Sessão zerada no navegador → tela "Entrar — a chave identifica a conta" → digitada a chave → entrou como `admin`, painel 3.85.1 funcional. |
+| **Como a conta comum autentica (era a lacuna assumida na nota antiga; lido no código em 29/11)** | O painel **não tem login/senha nem cookie de sessão**: um campo só pede a **chave da conta**; `entrar()` (frontend/src/hooks/useSessao.ts, v3.78 "entra SÓ com a chave") chama `GET /gavetas` com `Authorization: Bearer <chave>` e **o servidor devolve quem você é** (`nome`, `operador`). A partir daí toda chamada do front (frontend/src/services/api.ts) vai com o mesmo Bearer. A sessão mora em `sessionStorage` (`mr_key`/`mr_nome`/`mr_ts`) com **TTL de 12 h** — fechou a aba, acabou. Quem cria e quem troca a chave do usuário é o operador: `POST /usuarios` e `POST /usuarios/:nome/chave` (gerada e mostrada 1×). Chave de usuário enxerga só as gavetas dela; chave de operador enxerga todas as contas. |
+| **Riscos aceitos no canal (anotados, não abrem tarefa nova)** | A chave é a única credencial — não há 2FA nem senha de verdade; em compensação há freio por IP contra chave errada (`src/auth.ts:36`, 429 com espera em segundos) e o transporte é TLS — mas **sem HSTS** (nenhum header `Strict-Transport-Security` na resposta, medido 29/11); acrescentar HSTS seria ajuste de proxy, ninguém pediu. Se um dia a chave virar segredo visado, a conversa de 2FA volta. |
+| **O que T059/T060 precisam daqui** | Nada — o canal já existe publicado e autenticado; os dois foram decididos sem código em 19/11. |
 
 ### T064 — Sandbox Python: teto de memória que morde e erro que chega mudo
 
