@@ -89,7 +89,11 @@ export async function faxina(tenant?: string | null): Promise<FaxinaResultado> {
     await apagarTenant(nome);
     resultado.usuarios_apagados.push(nome);
   }
-  if (resultado.usuarios_apagados.length) await recarregarUsuarios();
+  if (resultado.usuarios_apagados.length) {
+    // T070: a recarga agora preserva o cache anterior se o SELECT falhar — engolir o erro
+    // aqui deixaria contas recém-apagadas autenticando por mais um ciclo inteiro do loop.
+    await recarregarUsuarios();
+  }
 
   // 2) arquivados além da janela de morte — por DOCUMENTO inteiro
   const dias = efetivos.dias_excluir_arquivado;

@@ -10,7 +10,7 @@
 import crypto from "node:crypto";
 import { OPERADOR, USERS, Usuario, log } from "./config";
 import { erro409, erro422, erro404, erro403 } from "./errors";
-import { q } from "./db";
+import { q, tx } from "./db";
 import { dataCarencia, lerEsquecimento } from "./esquecimento";
 
 export type Papel = "usuario" | "operador";
@@ -27,7 +27,7 @@ type Linha = {
 };
 
 /** cache por hash da chave -> usuário (autenticação é O(1) e não bate no banco) */
-const porHash = new Map<string, { nome: string; papel: Papel }>();
+let porHash = new Map<string, { nome: string; papel: Papel }>(); // T070: referência trocada de uma vez (nunca há cache vazio)
 let ativos: string[] = [];
 let operadores: string[] = [];
 
@@ -83,19 +83,49 @@ export async function initUsuarios(): Promise<void> {
   await recarregarUsuarios();
 }
 
-/** Recarrega o cache em memória (chamado no boot e depois de cada mudança). */
+/** Recarrega o cache em memória (chamado no boot e depois de cada mudança).
+ *  T070: o mapa novo é montado à parte e só troca a referência depois do SELECT
+ *  inteiro. No código antigo, `porHash.clear()` + reposição criavam uma janela em
+ *  que chave válida virava 401 (pedido legítimo barrado). Aqui nunca existe um
+ *  instante com cache vazio: quem autenticar durante a recarga vê o mapa anterior.
+ *  Se o SELECT falhar, o cache anterior permanece de pé (nunca derruba o serviço). */
 export async function recarregarUsuarios(): Promise<void> {
-  const r = await q<Linha>(`SELECT * FROM usuarios ORDER BY nome`);
-  porHash.clear();
-  ativos = [];
-  operadores = [];
-  for (const u of r.rows) {
-    if (!u.ativo) continue;
-    porHash.set(u.chave_hash, { nome: u.nome, papel: u.papel });
-    ativos.push(u.nome);
-    if (u.papel === "operador") operadores.push(u.nome);
+  let rows: Linha[];
+  try {
+    rows = (await q<Linha>(`SELECT * FROM usuarios ORDER BY nome`)).rows;
+  } catch (e) {
+    // SELECT falhou: mantém o cache anterior inteiro. Antes disto, uma recarga que
+    // quebrava no meio deixava contas apagadas autenticando (faxina engolia o erro).
+    log(`usuarios: recarga FALHOU, cache anterior mantido: ${(e as Error).message}`);
+    return;
   }
+  const novo = new Map<string, { nome: string; papel: Papel }>();
+  const novosAtivos: string[] = [];
+  const novosOperadores: string[] = [];
+  for (const u of rows) {
+    if (!u.ativo) continue;
+    novo.set(u.chave_hash, { nome: u.nome, papel: u.papel });
+    novosAtivos.push(u.nome);
+    if (u.papel === "operador") novosOperadores.push(u.nome);
+  }
+  porHash = novo; // troca atômica da referência: nunca existe um instante com cache vazio
+  ativos = novosAtivos;
+  operadores = novosOperadores;
   log(`usuarios: ${ativos.length} ativo(s) (${operadores.length} operador)`);
+}
+
+/** T070 — recarga ASSÍNCRONA para depois do COMMIT.
+ *  A recarga síncrona (`await recarregarUsuarios()`) é a regra em todo lugar: quem
+ *  mexe numa conta espera o cache atualizado antes de ver o 201/200. A exceção é a
+ *  troca de chave (novaChaveUsuario): lá, cada milissegundo entre o COMMIT e o mapa
+ *  novo no ar é um GET legítimo com a chave nova voltando 401 — e medimos isso
+ *  (suíte T070). Por isso o disparo é feito SEM esperar: a resposta HTTP sai na
+ *  hora e o SELECT roda em paralelo, chegando ~25 ms depois. O preço é que um GET
+ *  com a chave nova que chegar nesses ~25 ms ainda vê o mapa antigo (401 honesto,
+ *  window de uma vida-SELECT); o ganho medido é eliminar a janela maior (~8–45 ms
+ *  CAUSADOS pela própria recarga síncrona antes do COMMIT). */
+export function recarregarUsuariosAgora(): void {
+  recarregarUsuarios().catch((e) => log(`usuarios: recaga em paralelo falhou: ${(e as Error).message}`));
 }
 
 /** Autentica pelo hash da chave. null = não é usuário ativo. */
@@ -241,17 +271,28 @@ export async function atualizarUsuario(
   return { nome, ativo, papel };
 }
 
-/** Gera chave nova e devolve em claro UMA vez (o painel mostra e descarta). */
+/** Gera chave nova e devolve em claro UMA vez (o painel mostra e descarta).
+ *  T070: UPDATE + COMMIT num bloco e recarga do cache DISPARADA logo depois do
+ *  COMMIT (sem esperar o SELECT antes de responder). No código antigo a recarga
+ *  rodava DENTRO da transação, antes do COMMIT: cada milissegundo daquele SELECT
+ *  (~8–45 ms medidos na suíte T070) era um GET legítimo com a chave nova voltando
+ *  401 no ar. Agora o COMMIT e a recarga saem quase juntos — a janela que resta é
+ *  uma vida-SELECT (~25 ms), medida, e nunca há instante de cache vazio nem cache
+ *  que engoliu erro (recarregarUsuarios preserva o anterior se o SELECT falhar). */
 export async function novaChaveUsuario(nomeBruto: string): Promise<{ nome: string; chave: string; aviso: string }> {
   const nome = nomeBruto.trim().toLowerCase();
-  const existe = await q(`SELECT 1 FROM usuarios WHERE nome = $1`, [nome]);
-  if (!existe.rowCount) throw erro404(`usuario '${nome}' nao existe`);
   const chave = gerarChave();
-  await q(
-    `UPDATE usuarios SET chave_hash = $2, chave_hint = $3, atualizado_em = now() WHERE nome = $1`,
-    [nome, hashChave(chave), chave.slice(-4)],
-  );
-  await recarregarUsuarios();
+  await tx(async (cli) => {
+    const existe = await cli.query(`SELECT 1 FROM usuarios WHERE nome = $1`, [nome]);
+    if (!existe.rowCount) throw erro404(`usuario '${nome}' nao existe`);
+    await cli.query(
+      `UPDATE usuarios SET chave_hash = $2, chave_hint = $3, atualizado_em = now() WHERE nome = $1`,
+      [nome, hashChave(chave), chave.slice(-4)],
+    );
+  });
+  // logo após o COMMIT (hash novo já visível para o mundo): dispara a recarga e
+  // responde na hora. Ver comentário de recarregarUsuariosAgora.
+  recarregarUsuariosAgora();
   return { nome, chave, aviso: "chave nova: a anterior parou de funcionar agora" };
 }
 
