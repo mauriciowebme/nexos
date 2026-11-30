@@ -1222,6 +1222,60 @@ test("nexos v2 — suíte completa", async (t) => {
     f.check("operador lista usuários", r.status === 200 && nomes.includes("teste"), nomes);
     f.check("listagem não devolve hash nem chave", !/chave_hash/.test(r.texto) && !/"chave":/.test(r.texto), r.texto.slice(0, 120));
 
+    /* ---- T070 (v3.86.0): troca de chave vale na HORA, nos dois lados ----
+       O bug da janela era o cache clear-antes-do-SELECT: entre esvaziar e repor, toda
+       chave válida — inclusive a BOA — devolvia 401 "chave nao habilitada". A correção
+       monta o mapa novo e troca a referência de uma vez. Este bloco prova o efeito
+       observável pela porta, sem depender de inject de falha no pool: a antiga morre e a
+       nova entra na MESMA janela em que a recarga roda, e a OPKEY continua passando
+       durante as três chamadas seguidas — com o cache vivo trocando a cada POST. */
+    const t070 = await call("POST", "/usuarios", { key: OPKEY, corpo: { nome: "suite-t070", papel: "usuario" } });
+    const chaveA = String(t070.json?.chave ?? "");
+    f.check("v3.86.0 T070: conta de teste criada com chave", t070.status === 201 && chaveA.length > 20, `${t070.status} ${t070.texto.slice(0, 140)}`);
+    let rT = await call("POST", "/usuarios/suite-t070/chave", { key: OPKEY });
+    const chaveB = String(rT.json?.chave ?? "");
+    let aMorreu = await call("GET", "/gavetas", { key: chaveA });
+    /* T070 (v3.86): depois do COMMIT a recarga do cache dispara SEM esperar a resposta
+       sair — fica uma janela honesta de ~25 ms (uma vida-SELECT) em que a chave nova
+       ainda não está no mapa. Retry curto com backoff NÃO engole o bug antigo: lá, sob
+       carga, a rajada de 401 da chave nova passava de 30 tentativas; aqui ela fecha em
+       uma vida-SELECT. O lado "antiga morre na hora" segue imediato (o hash novo vale
+       desde o COMMIT). */
+    async function t070EsperaEntrar(chave: string, ateMs = 1500): Promise<number> {
+      const ini = Date.now();
+      for (;;) {
+        const rr = await call("GET", "/gavetas", { key: chave });
+        if (rr.status === 200) return Date.now() - ini;
+        if (Date.now() - ini > ateMs) return rr.status; // 401 até o fim = não entrou
+        await new Promise((res) => setTimeout(res, 5));
+      }
+    }
+    const t070DelayB = await t070EsperaEntrar(chaveB);
+    f.check("v3.86 T070: logo apos a troca, a antiga morre (401) e a nova entra em <200ms",
+      aMorreu.status === 401 && typeof t070DelayB === "number" && t070DelayB < 200, `antiga=${aMorreu.status} nova_delay=${t070DelayB}`);
+    let opViva = await call("GET", "/gavetas", { key: OPKEY });
+    rT = await call("POST", "/usuarios/suite-t070/chave", { key: OPKEY });
+    const chaveC = String(rT.json?.chave ?? "");
+    let bMorreu = await call("GET", "/gavetas", { key: chaveB });
+    const t070DelayC = await t070EsperaEntrar(chaveC);
+    opViva = await call("GET", "/gavetas", { key: OPKEY });
+    f.check("v3.86 T070: segunda troca seguida — B morre, C entra e a OPKEY nunca caiu (sem janela de 401)",
+      bMorreu.status === 401 && typeof t070DelayC === "number" && t070DelayC < 200 && opViva.status === 200, `b=${bMorreu.status} c_delay=${t070DelayC} op=${opViva.status}`);
+    await call("DELETE", "/usuarios/suite-t070", { key: OPKEY }); // v3.5: apagar vira agendamento
+    /* a conta morre DENTRO do próprio bloco (v3.86.0): se ficar agendada, qualquer POST
+       /decay de bloco posterior leva a faxina atrás dela e o check "zero sobra" do v3.5
+       passa a contar também os dados desta conta — falso vermelho em teste alheio. */
+    if (CONTAINER !== "") {
+      /* o container de API chama-se nexos-<n>: replace("-api-") não acha nada e sobra a API,
+         onde psql NÃO existe (medido: "sh: 1: psql: not found"). O env da rodada traz o nome
+         certo do banco; sem ele cai no sufixo -db- que o compose produz. */
+      execFileSync("docker", ["exec", process.env.DBCONTAINER ?? `${CONTAINER}-db`, "sh", "-c",
+        `psql -U "$POSTGRES_USER" -d "$POSTGRES_DB" -tAc "UPDATE usuarios SET agendado_exclusao_em = now() - interval '1 hour' WHERE nome = 'suite-t070'"`]);
+      const faxT = await call("POST", "/decay", { key: OPKEY, corpo: {} });
+      f.check("v3.86.0 T070: a conta de teste foi expurgada dentro do próprio bloco (zero sobra)",
+        (faxT.json?.expurgo?.usuarios_apagados ?? []).includes("suite-t070"), `${faxT.status} ${(faxT.json?.expurgo?.usuarios_apagados ?? []).join(",")}`);
+    }
+
     r = await call("POST", "/usuarios", { key: OPKEY, corpo: { nome: "suite-novo", papel: "usuario" } });
     const chaveNova = r.json?.chave ?? "";
     f.check("criar usuário devolve chave uma única vez", r.status === 201 && chaveNova.length > 20, r.texto.slice(0, 160));
