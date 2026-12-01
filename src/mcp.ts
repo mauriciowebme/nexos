@@ -24,7 +24,7 @@ import { healthAtual } from "./ferramentas";
 import { ocrDisponivel, ocrImagem } from "./ocr";
 import { criarUsuario, listarUsuarios, exigirOperador, removerUsuario } from "./usuarios";
 import { escreverEsquecimento, lerEsquecimento } from "./esquecimento";
-import { alvoMaquina, criarPareamento, controleDeMaquinaAtivo, listarMaquinas, rodar } from "./maquinas";
+import { alvoMaquina, criarPareamento, controleDeMaquinaAtivo, listarMaquinas, rodar, registrarTool } from "./maquinas";
 import { NOMES_MAQUINA_TOOLS, toolMaquina, wrapComando } from "./maquinas_tools";
 import { eDeMaquina, ferramentaPermitida, motivoDeBloqueio } from "./mcp_acesso";
 import { responderChat, salvarProvider, testarProvider, verProvider } from "./provider";
@@ -57,7 +57,40 @@ export function toolsParaChat(user?: { tenant: string; operador?: boolean }): To
 export async function chamarToolInterna(name: string, args: Record<string, unknown>, user: Usuario) {
   if (!TOOLS.some((t) => t.name === name)) throw new Error(`tool desconhecida: ${name}`);
   const deps: McpDeps = { health: healthAtual, autenticar: () => user };
-  return executarTool(name, args ?? {}, user, deps);
+  return executarComRegistro(name, args ?? {}, user, deps);
+}
+
+/* T071 (3.89.0): registro por chamada das ferramentas que NÃO passam por shell. Antes `search`,
+   `ingest`, `chat`, `painel` e `rodar_python` não deixavam linha nenhuma no ledger (0 em 30
+   dias) e qualquer revisão de uso era cega para metade das tools. As de máquina já registram no
+   próprio `rodar()` — essas ficam de fora para não contar duas vezes. */
+function resumoDoResultado(r: unknown): string {
+  try {
+    const t = typeof r === "string" ? r : JSON.stringify(r);
+    return (t ?? "").slice(0, 600);
+  } catch {
+    return String(r).slice(0, 600);
+  }
+}
+
+async function executarComRegistro(
+  name: string,
+  args: Record<string, unknown>,
+  user: Usuario,
+  deps: McpDeps,
+): Promise<unknown> {
+  const t0 = Date.now();
+  const alvo = user?.tenant ?? "";
+  const host = String((args as Record<string, unknown>)?.host ?? "servidor");
+  const semShell = !eDeMaquina(name);
+  try {
+    const r = await executarTool(name, args, user, deps);
+    if (semShell) void registrarTool(alvo, host, name, Date.now() - t0, true, resumoDoResultado(r));
+    return r;
+  } catch (e) {
+    if (semShell) void registrarTool(alvo, host, name, Date.now() - t0, false, (e as Error)?.message ?? String(e));
+    throw e;
+  }
 }
 
 const PROTOCOLOS = ["2025-06-18", "2025-03-10", "2024-11-05"];
@@ -109,7 +142,7 @@ export const TOOLS: Tool[] = [
   {
     name: "search",
     description:
-      "Busca semantica na memoria do chamador. Retorna chunks com score (similaridade coseno). min_score default 0.55.",
+      "Busca semantica nos DOCUMENTOS guardados na memoria do chamador (nao procura nas conversas: para isso use buscar_conversas). Use quando a resposta pode estar num arquivo ja enviado — contrato, planilha, manual, PDF. Retorna chunks com score; min_score default 0.55. Liste o que existe com list_docs antes, se nao souber o que ha guardado.",
     inputSchema: {
       type: "object",
       properties: {
@@ -544,6 +577,7 @@ export const TOOLS: Tool[] = [
     name: "listar_arquivos",
     description: "Lista um diretorio da maquina remota (nome, tamanho, modificacao, tipo).",
     inputSchema: { type: "object", properties: {
+      timeout: { type: "integer", description: "segundos de espera (padrao 30, max 900)" },
       host: { type: "string" },
       caminho: { type: "string", description: "diretorio, ex.: C:\\\\DAM ou /opt" },
       padrao: { type: "string", description: "filtro de nome (padrao *)" },
@@ -553,6 +587,7 @@ export const TOOLS: Tool[] = [
     name: "ler_arquivo",
     description: "Le um arquivo da maquina remota. Texto: conteudo utf-8 (offset/limite em bytes). binario=true: base64 ate 800KB por chamada.",
     inputSchema: { type: "object", properties: {
+      timeout: { type: "integer", description: "segundos de espera (padrao 45, max 900) — arquivo grande ou disco lento pede mais" },
       host: { type: "string" },
       caminho: { type: "string" },
       offset: { type: "integer", description: "byte inicial (padrao 0)" },
@@ -564,6 +599,7 @@ export const TOOLS: Tool[] = [
     name: "escrever_arquivo",
     description: "Escreve um arquivo na maquina remota. TEXTO: conteudo (utf-8 cru, o servidor codifica — NUNCA cole base64 na mao). BINARIO: conteudo_base64. append=true acrescenta. Cria pastas-mae. Devolve bytes_no_arquivo. Limite 16MB.",
     inputSchema: { type: "object", properties: {
+      timeout: { type: "integer", description: "segundos de espera (padrao 90, max 900) — arquivo grande pela rede pede mais" },
       host: { type: "string" },
       caminho: { type: "string" },
       conteudo: { type: "string", description: "texto cru utf-8" },
@@ -575,6 +611,7 @@ export const TOOLS: Tool[] = [
     name: "capturar_tela",
     description: "Tira print da tela da maquina e manda a imagem para a CONVERSA (o dono ve e baixa). Windows: tela 1..4. Linux: precisa de sessao grafica (import/gnome-screenshot/scrot).",
     inputSchema: { type: "object", properties: {
+      timeout: { type: "integer", description: "segundos de espera (padrao 60, max 900)" },
       host: { type: "string" },
       tela: { type: "integer", description: "monitor (1 = principal; padrao 1)" },
       }, required: ["host"] },
@@ -613,6 +650,7 @@ export const TOOLS: Tool[] = [
     name: "buscar_arquivos",
     description: "Busca arquivos no disco da maquina: por nome (glob, recursivo) e/ou conteudo (texto fixo).",
     inputSchema: { type: "object", properties: {
+      timeout: { type: "integer", description: "segundos (padrao 120, max 900) — a busca varre o disco: pasta enorme ou raiz na raiz do drive pede mais" },
       host: { type: "string" },
       raiz: { type: "string", description: "onde procurar (ex.: C:\\\\ ou /opt)" },
       nome: { type: "string", description: "glob de nome (ex.: *.log)" },
@@ -624,6 +662,7 @@ export const TOOLS: Tool[] = [
     name: "grep_remoto",
     description: "Busca CONTEUDO em arquivos com linhas e contexto: 'caminho:linha: texto'. RAIZ ESTREITA obrigatoria. Glob filtra; regex opcional; padrao e texto fixo.",
     inputSchema: { type: "object", properties: {
+      timeout: { type: "integer", description: "segundos (padrao 120, max 900) — varredura grande pede mais" },
       host: { type: "string" },
       raiz: { type: "string", description: "pasta estreita (ex.: C:\\\\logs\\\\hoje)" },
       padrao: { type: "string" },
@@ -638,6 +677,7 @@ export const TOOLS: Tool[] = [
     name: "editar_no_local",
     description: "EDICAO de arquivo na maquina: busca EXATA unica (0 ocorrencias = erro, >1 sem replace_all = erro); troca texto utf-8 ate 16MB; recusa binario; casa LF->CRLF e avisa; seca=true previsualiza sem gravar.",
     inputSchema: { type: "object", properties: {
+      timeout: { type: "integer", description: "segundos de espera (padrao 60, max 900)" },
       host: { type: "string" },
       caminho: { type: "string" },
       busca: { type: "string", description: "texto exato unico (ou replace_all)" },
@@ -650,6 +690,7 @@ export const TOOLS: Tool[] = [
     name: "estado_maquina",
     description: "Diagnostico num disparo: SO, uptime, RAM, CPU%, disco por unidade (Linux: load). Antes de culpar a ferramenta por escrita falha, veja o disco.",
     inputSchema: { type: "object", properties: {
+      timeout: { type: "integer", description: "segundos de espera (padrao 45, max 900)" },
       host: { type: "string" },
       }, required: ["host"] },
   },
@@ -657,6 +698,7 @@ export const TOOLS: Tool[] = [
     name: "processos",
     description: "Processos: listar top por memoria (PID MEM CPU APP TITULO); matar encerra por nome exato, por PID ou por PORTA em escuta (Stop-Process/pkill) e diz quantos.",
     inputSchema: { type: "object", properties: {
+      timeout: { type: "integer", description: "segundos de espera (padrao 45, max 900)" },
       host: { type: "string" },
       acao: { type: "string", enum: ["listar", "matar"] },
       nome: { type: "string", description: "para matar: nome sem .exe" },
@@ -669,6 +711,7 @@ export const TOOLS: Tool[] = [
     name: "metricas",
     description: "Retrato completo da maquina em UM comando: CPU%, RAM usada/total, uptime, disco por unidade, top 5 processos por memoria e GPU (VRAM, uso e temperatura quando houver nvidia-smi). Use no lugar de estado_maquina + processos + nvidia-smi.",
     inputSchema: { type: "object", properties: {
+      timeout: { type: "integer", description: "segundos de espera (padrao 45, max 900)" },
       host: { type: "string" },
       }, required: ["host"] },
   },
@@ -685,6 +728,7 @@ export const TOOLS: Tool[] = [
     name: "area_transferencia",
     description: "Le (get) ou escreve (set) a area de transferencia da maquina. set pisa o que estava. Linux precisa xclip. Windows: se a sessao remota travar o clipboard, responde 422 dizendo que foi bloqueado.",
     inputSchema: { type: "object", properties: {
+      timeout: { type: "integer", description: "segundos de espera (padrao 45, max 900)" },
       host: { type: "string" },
       acao: { type: "string", enum: ["get", "set"] },
       texto: { type: "string", description: "para set" },
@@ -694,6 +738,7 @@ export const TOOLS: Tool[] = [
     name: "falar",
     description: "Sintetizador de voz da maquina fala o texto nos alto-falantes (recado sonoro). Bloqueia a fila do host ate terminar. Max 600 chars.",
     inputSchema: { type: "object", properties: {
+      timeout: { type: "integer", description: "segundos de espera (padrao 90, max 900)" },
       host: { type: "string" },
       texto: { type: "string" },
       }, required: ["host", "texto"] },
@@ -702,6 +747,7 @@ export const TOOLS: Tool[] = [
     name: "abrir",
     description: "Abre algo NA maquina como duplo clique: URL (navegador padrao), pasta (Explorador) ou caminho de programa. Nao espera terminar.",
     inputSchema: { type: "object", properties: {
+      timeout: { type: "integer", description: "segundos de espera (padrao 30, max 900)" },
       host: { type: "string" },
       alvo: { type: "string", description: "URL, pasta ou exe" },
       }, required: ["host", "alvo"] },
@@ -715,6 +761,7 @@ export const TOOLS: Tool[] = [
       nome: { type: "string" },
       filtro: { type: "string", description: "para listar: glob (padrao *)" },
       max_resultados: { type: "integer", description: "padrao 30, max 200" },
+      timeout: { type: "integer", description: "segundos de espera (padrao 60, max 900)" },
       }, required: ["host", "acao"] },
   },
   {
@@ -725,6 +772,7 @@ export const TOOLS: Tool[] = [
       horas: { type: "integer", description: "janela (padrao 24, max 168)" },
       nivel: { type: "string", enum: ["erro", "qualquer"] },
       max_resultados: { type: "integer", description: "padrao 15, max 100" },
+      timeout: { type: "integer", description: "segundos de espera (padrao 60, max 900)" },
       }, required: ["host"] },
   },
   {
@@ -758,7 +806,7 @@ export const TOOLS: Tool[] = [
   },
   {
     name: "rodar_lote",
-    description: "VARIOS comandos numa so ida ao host (economiza roundtrips): sequencia, cada um com exit proprio — falha de um nao impede o proximo. Blocos '### N exit=X'. Max 20 comandos, teto 900s, 4000 chars de texto no lote (o envelope codificado nao conta).",
+    description: "VARIOS comandos numa so ida ao host (economiza roundtrips): sequencia, cada um com exit proprio — falha de um nao impede o proximo. Blocos '### N exit=X'. Max 20 comandos, teto 900s, 4000 chars de texto no lote (o envelope codificado nao conta). Lote grande vai em fatias (o Windows recusa linha de comando longa); o timeout vale para o lote inteiro e a resposta traz quantas fatias foram.",
     inputSchema: { type: "object", properties: {
       host: { type: "string" },
       comandos: { type: "array", items: { type: "string" }, description: "1 a 20 linhas" },
@@ -781,6 +829,7 @@ export const TOOLS: Tool[] = [
     name: "git_remoto",
     description: "Git numa pasta da maquina remota com saida estruturada: status, diff, log, branches. ESCRITA GATEADA: add aceita path; commit/push/checkout exigem confirmar=true (governanca).",
     inputSchema: { type: "object", properties: {
+      timeout: { type: "integer", description: "segundos de espera (padrao 60, max 900)" },
       host: { type: "string" },
       repo: { type: "string", description: "caminho do repositorio na maquina" },
       acao: { type: "string", enum: ["status", "diff", "log", "branches", "add", "commit", "push", "checkout"] },
@@ -1186,7 +1235,7 @@ export async function despachar(msg: any, deps: McpDeps): Promise<unknown | null
       return comStatus(403, falha(id, -32001, frase));
     }
     try {
-      const resultado = await executarTool(params.name, params.arguments ?? {}, user, deps);
+      const resultado = await executarComRegistro(params.name, params.arguments ?? {}, user, deps);
       return ok(id, await toolOk(resultado, user));
     } catch (e) {
       if (e instanceof HttpError) return ok(id, toolErro(`erro ${e.status}: ${e.detail}`));

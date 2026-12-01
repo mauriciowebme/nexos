@@ -12,7 +12,7 @@
 import { randomBytes } from "node:crypto";
 import { HttpError } from "./errors";
 import type { Usuario } from "./config";
-import { rodar, alvoMaquina, soConectado, httpBaseDaMaquina, criarRecebimento, consumirRecebimento } from "./maquinas";
+import { rodar, alvoMaquina, soConectado, httpBaseDaMaquina, criarRecebimento, consumirRecebimento, corrigirSo } from "./maquinas";
 import { abrirAnexo, chaveDoEnvio, criarAnexo, idDoEnvio, mimePorNome, MAX_ANEXO, type AnexoMeta } from "./anexos";
 import { q } from "./db";
 
@@ -194,6 +194,11 @@ const nomeSeguro = (n: string): boolean => /^[A-Za-z0-9._-]{1,40}$/.test(n);
 
 type Ctx = { u: Usuario; alvo: string; host: string; so: string; origem: string; tool: string; httpBase: () => string | null };
 
+/** T071 (3.89.0): marcas que provam que a máquina é Windows mesmo quando o cadastro diz outra
+ *  coisa (o cliente antigo não declarava o SO e o servidor mandava `ls`/`ps`/`/bin/sh`). */
+const MARCA_WINDOWS =
+  /n[aã]o [eé] reconhecido como um comando|n[aã]o pode encontrar o caminho especificado|is not recognized as an internal|cannot find the path specified/i;
+
 async function exec(
   ctx: Ctx,
   cmd: string,
@@ -202,6 +207,15 @@ async function exec(
   bg = false,
 ): Promise<{ exit: number; stdout: string; stderr: string; truncado: boolean }> {
   const r = await rodar(ctx.u, ctx.alvo, ctx.host, cmd, espera, `${ctx.origem}:${ctx.tool}`, stdoutMax, bg);
+  /* T071 (3.89.0): saída com cara de Windows debaixo de cadastro não-Windows = cadastro
+     errado. Corrige no banco e diz para repetir, em vez de devolver erro confuso da máquina. */
+  if (ctx.so !== "windows" && r.exit !== 0 && MARCA_WINDOWS.test(r.stderr)) {
+    await corrigirSo(ctx.alvo, ctx.host, "windows");
+    throw new HttpError(
+      409,
+      `a máquina ${ctx.host} respondeu como WINDOWS, mas estava cadastrada como '${ctx.so}' — corrigi o cadastro; repita a chamada`,
+    );
+  }
   return r;
 }
 
@@ -209,6 +223,13 @@ async function exec(
 
 const A = (v: unknown): Record<string, unknown> => (v && typeof v === "object" ? (v as Record<string, unknown>) : {});
 const S = (v: unknown): string => String(v ?? "");
+
+/** T071 (3.88.0): espera por chamada — o número agora é o de cada tool (1..900 s) e a
+ *  descrição diz o padrão; antes era fixo no código e o modelo batia no teto sem saber
+ *  que podia subir (60 timeouts em 30 dias, todos com "aumente timeout" e sem a tool aceitar). */
+function esperaDe(args: Record<string, unknown>, padrao: number): number {
+  return Math.max(1, Math.min(900, Number(args.timeout ?? padrao) || padrao));
+}
 
 async function listarArquivos(ctx: Ctx, args: Record<string, unknown>): Promise<unknown> {
   const caminho = S(args.caminho);
@@ -228,7 +249,7 @@ async function listarArquivos(ctx: Ctx, args: Record<string, unknown>): Promise<
   } else {
     cmd = shCmd(`ls -la --time-style='+%d/%m/%Y %H:%M:%S' -- ${sq(caminho)} 2>/dev/null`);
   }
-  const res = await exec(ctx, cmd, 30);
+  const res = await exec(ctx, cmd, esperaDe(args, 30));
   const itens: unknown[] = [];
   for (const linha of saida(ctx.so, res).split("\n")) {
     if (!linha.trim()) continue;
@@ -272,7 +293,7 @@ async function lerArquivo(ctx: Ctx, args: Record<string, unknown>): Promise<unkn
         `base64 -w 0 "$t"; rm -f "$t"`,
     );
   }
-  const res = await exec(ctx, cmd, 45, 3_200_000);
+  const res = await exec(ctx, cmd, esperaDe(args, 45), 3_200_000);
   /* v3.43: -124 aqui é SILÊNCIO, não demora. Antes a mensagem genérica mandava
      "aumente timeout (max 900s)" — campo que o ler_arquivo não tem — e o modelo
      repetia a mesma chamada pagando 53 s por tentativa. */
@@ -346,7 +367,7 @@ async function escreverArquivo(ctx: Ctx, args: Record<string, unknown>): Promise
   }
   let res;
   try {
-    res = await exec(ctx, cmd, 90);
+    res = await exec(ctx, cmd, esperaDe(args, 90));
   } finally {
     uploads.delete(chave); // a chave da viagem morreu junto com a escrita
   }
@@ -379,7 +400,7 @@ async function buscarArquivos(ctx: Ctx, args: Record<string, unknown>): Promise<
       : `find ${sq(raiz)} -type f -name ${sq(nome)} 2>/dev/null`;
     cmd = shCmd(`${busk} | head -n ${mx}`);
   }
-  const res = await exec(ctx, cmd, 120);
+  const res = await exec(ctx, cmd, esperaDe(args, 120));
   const arquivos: unknown[] = [];
   for (const linha of saida(ctx.so, res).split("\n")) {
     if (!linha.trim()) continue;
@@ -426,9 +447,13 @@ async function grepRemoto(ctx: Ctx, args: Record<string, unknown>): Promise<unkn
       (ctxn ? `-C ${ctxn} ` : "") + `-- ${sq(padrao)} ${sq(raiz)} 2>/dev/null | head -n ${mx * 3}`,
     );
   }
-  const res = await exec(ctx, cmd, 120);
-  if (res.exit !== 0) throw new HttpError(502, `grep falhou (exit=${res.exit}): ${stderrLimpo(res)}`);
-  return { ok: true, host: ctx.host, raiz, padrao, resumo: saida(ctx.so, res).slice(0, 60000) };
+  const res = await exec(ctx, cmd, esperaDe(args, 120));
+  const achados = saida(ctx.so, res);
+  /* T071 (3.89.0): `grep` que ACHOU saía 502 porque o exit do PowerShell vinha ≠ 0 — a tool
+     jogava fora a lista inteira de ocorrências. Agora só é erro quando não há saída nenhuma. */
+  if (res.exit !== 0 && !achados.trim())
+    throw new HttpError(502, `grep falhou (exit=${res.exit}): ${stderrLimpo(res)}`);
+  return { ok: true, host: ctx.host, raiz, padrao, resumo: achados.slice(0, 60000) };
 }
 
 async function editarNoLocal(ctx: Ctx, args: Record<string, unknown>): Promise<unknown> {
@@ -510,13 +535,13 @@ async function editarNoLocal(ctx: Ctx, args: Record<string, unknown>): Promise<u
       "    print('EDITADO local ocorrencias='+str(n)+' bytes='+str(len(t.encode('utf-8'))))\n";
     cmd = shCmd("python3 -c " + sq(code));
   }
-  const res = await exec(ctx, cmd, 60);
+  const res = await exec(ctx, cmd, esperaDe(args, 60));
   if (res.exit !== 0)
     throw new HttpError(502, `editar_no_local: ${(saida(ctx.so, res) || stderrLimpo(res)).slice(0, 200)}`);
   return { ok: true, host: ctx.host, caminho, resumo: saida(ctx.so, res).slice(0, 2000) };
 }
 
-async function estadoMaquina(ctx: Ctx): Promise<unknown> {
+async function estadoMaquina(ctx: Ctx, args: Record<string, unknown> = {}): Promise<unknown> {
   let cmd: string;
   if (ctx.so === "windows") {
     cmd = psOut(
@@ -537,7 +562,7 @@ async function estadoMaquina(ctx: Ctx): Promise<unknown> {
   } else {
     cmd = shCmd("hostname; uptime; free -m | sed -n 2p; df -B1G 2>/dev/null | tail -n +2");
   }
-  const res = await exec(ctx, cmd, 45);
+  const res = await exec(ctx, cmd, esperaDe(args, 45));
   if (res.exit !== 0) throw new HttpError(502, `estado falhou (exit=${res.exit}): ${stderrLimpo(res)}`);
   return { ok: true, host: ctx.host, resumo: saida(ctx.so, res) };
 }
@@ -597,14 +622,14 @@ async function processos(ctx: Ctx, args: Record<string, unknown>): Promise<unkno
       }
     }
   } else throw new HttpError(422, "acao deve ser listar ou matar");
-  const res = await exec(ctx, cmd, 45);
+  const res = await exec(ctx, cmd, esperaDe(args, 45));
   if (res.exit !== 0) throw new HttpError(502, `processos falhou (exit=${res.exit}): ${stderrLimpo(res)}`);
   return { ok: true, host: ctx.host, acao, resumo: saida(ctx.so, res).slice(0, 40000) };
 }
 
 /* v3.39: um comando só para o retrato da máquina — CPU, RAM, disco, GPU e top de
    memória. Antes eram três tools (estado_maquina + procesos + nvidia-smi na mão). */
-async function metricas(ctx: Ctx): Promise<unknown> {
+async function metricas(ctx: Ctx, args: Record<string, unknown> = {}): Promise<unknown> {
   let cmd: string;
   if (ctx.so === "windows") {
     cmd = psOut(
@@ -637,7 +662,7 @@ async function metricas(ctx: Ctx): Promise<unknown> {
       "if command -v nvidia-smi >/dev/null 2>&1; then nvidia-smi --query-gpu=index,name,memory.used,memory.total,utilization.gpu,temperature.gpu --format=csv,noheader 2>/dev/null | sed 's/^/GPU /'; else echo 'GPU nenhuma (nvidia-smi ausente)'; fi",
     );
   }
-  const res = await exec(ctx, cmd, 45);
+  const res = await exec(ctx, cmd, esperaDe(args, 45));
   if (res.exit !== 0) throw new HttpError(502, `metricas falhou (exit=${res.exit}): ${stderrLimpo(res)}`);
   return { ok: true, host: ctx.host, resumo: saida(ctx.so, res).slice(0, 20000) };
 }
@@ -697,7 +722,7 @@ async function areaTransferencia(ctx: Ctx, args: Record<string, unknown>): Promi
       ? shCmd("command -v xclip >/dev/null 2>&1 || { echo SEM_XCLIP; exit 9; }; xclip -o -selection clipboard 2>/dev/null")
       : shCmd(`command -v xclip >/dev/null 2>&1 || { echo SEM_XCLIP; exit 9; }; printf '%s' ${sq(String(texto))} | xclip -selection clipboard`);
   }
-  const res = await exec(ctx, cmd, 45);
+  const res = await exec(ctx, cmd, esperaDe(args, 45));
   const corpo = (saida(ctx.so, res) || stderrLimpo(res)).slice(0, 250);
   if (res.exit !== 0 || corpo.includes("AREA_BLOQUEADA")) {
     const bloqueado = corpo.includes("AREA_BLOQUEADA");
@@ -720,7 +745,7 @@ async function falar(ctx: Ctx, args: Record<string, unknown>): Promise<unknown> 
   const cmd = ctx.so === "windows"
     ? psOut("Add-Type -AssemblyName System.Speech\n$s = New-Object System.Speech.Synthesis.SpeechSynthesizer\n$s.Volume = 70\n$s.Speak('" + pq(texto) + "')\n$out = 'FALOU " + texto.length + " chars'\n")
     : shCmd(`if command -v espeak-ng >/dev/null 2>&1; then espeak-ng -v pt -- ${sq(texto)}; elif command -v espeak >/dev/null 2>&1; then espeak -v pt+f2 -- ${sq(texto)}; else echo SEM_ESPEAK; exit 9; fi`);
-  const res = await exec(ctx, cmd, 90);
+  const res = await exec(ctx, cmd, esperaDe(args, 90));
   if (res.exit !== 0) throw new HttpError(502, `falar falhou (exit=${res.exit}): ${(saida(ctx.so, res).slice(0, 120) || stderrLimpo(res))}`);
   return { ok: true, host: ctx.host, resumo: saida(ctx.so, res).slice(0, 200) };
 }
@@ -731,7 +756,7 @@ async function abrir(ctx: Ctx, args: Record<string, unknown>): Promise<unknown> 
   const cmd = ctx.so === "windows"
     ? psOut("Start-Process -FilePath '" + pq(alvo) + "'\n$out = 'ABRIU'\n")
     : shCmd("command -v xdg-open >/dev/null 2>&1 || { echo SEM_XDG; exit 9; }; xdg-open " + sq(alvo));
-  const res = await exec(ctx, cmd, 30);
+  const res = await exec(ctx, cmd, esperaDe(args, 30));
   if (res.exit !== 0) throw new HttpError(502, `abrir falhou (exit=${res.exit}): ${stderrLimpo(res)}`);
   return { ok: true, host: ctx.host, alvo };
 }
@@ -752,7 +777,7 @@ async function servicos(ctx: Ctx, args: Record<string, unknown>): Promise<unknow
       ? psOut(`${acao === "start" ? "Start-Service" : acao === "stop" ? "Stop-Service" : "Restart-Service"} -Name '${pq(nome)}' -ErrorAction Stop\n$out = "${pq(nome)} agora = $((Get-Service -Name '${pq(nome)}').Status)"\n`)
       : shCmd(`systemctl ${acao} -- ${sq(nome)} && systemctl is-active -- ${sq(nome)}`);
   } else throw new HttpError(422, "acao invalida");
-  const res = await exec(ctx, cmd, 60);
+  const res = await exec(ctx, cmd, esperaDe(args, 60));
   if (res.exit !== 0)
     throw new HttpError(502, `servicos falhou (exit=${res.exit} — precisa de admin?): ${(saida(ctx.so, res).slice(0, 120) || stderrLimpo(res))}`);
   return { ok: true, host: ctx.host, resumo: saida(ctx.so, res).slice(0, 40000) };
@@ -778,7 +803,7 @@ async function eventos(ctx: Ctx, args: Record<string, unknown>): Promise<unknown
   } else {
     cmd = shCmd(`journalctl -p err --since '${h} hours ago' --no-pager 2>/dev/null | tail -n ${mx}`);
   }
-  const res = await exec(ctx, cmd, 60);
+  const res = await exec(ctx, cmd, esperaDe(args, 60));
   if (res.exit !== 0) throw new HttpError(502, `eventos falhou (exit=${res.exit}): ${stderrLimpo(res)}`);
   return { ok: true, host: ctx.host, janela_horas: h, resumo: saida(ctx.so, res).slice(0, 40000) };
 }
@@ -798,8 +823,14 @@ async function rede(ctx: Ctx, args: Record<string, unknown>): Promise<unknown> {
   let cmd: string;
   if (ctx.so === "windows") {
     let corpo: string;
+    /* T071 (3.89.0): `Test-Connection -Count 4` não tem prazo por sonda — host mudo levava
+       4×30s (p50 medido de 123 s em 40 chamadas). Agora é o `ping` nativo: 2 sondas de 1 s,
+       resposta em ~2 s, e "sem resposta" volta como RESULTADO (exit 0), não como erro da tool. */
     if (acao === "ping")
-      corpo = "$r = @(Test-Connection -ComputerName '" + pq(alvo) + "' -Count 4 -ErrorAction SilentlyContinue)\nif ($r.Count -eq 0) { throw 'sem resposta de " + pq(alvo) + "' }\n$out = ($r | ForEach-Object { \"PING $($_.Address) $($_.ResponseTime)ms\" }) -join \"`n\"\n";
+      corpo =
+        "$lin = & ping -n 2 -w 1000 '" + pq(alvo) + "' 2>&1 | ForEach-Object { ($_ -replace '\\s+', ' ').Trim() }\n" +
+        "$ok = @($lin | Where-Object { $_ -match 'TTL=|ttl=' })\n" +
+        "$out = if ($ok.Count) { $ok -join \\\"`n\\\" } else { 'SEM_RESPOSTA " + pq(alvo) + " em 2 tentativas de 1s' }\n";
     else if (acao === "dns")
       corpo = "$r = @(Resolve-DnsName '" + pq(alvo) + "' -ErrorAction SilentlyContinue | Select-Object -First 10)\nif ($r.Count -eq 0) { throw 'sem resposta dns para " + pq(alvo) + "' }\n$out = ($r | ForEach-Object { \"DNS $($_.Name) TIPO=$($_.Type) IP=$($_.IPAddress)\" }) -join \"`n\"\n";
     else if (acao === "tracado") corpo = '$out = (tracert -d -w 1000 -h 16 \'' + pq(alvo) + "') -join \"`n\"\n";
@@ -902,25 +933,55 @@ async function rodarLote(ctx: Ctx, args: Record<string, unknown>): Promise<unkno
     if (!pasta) throw new HttpError(422, `sessao '${sessNome}' nao existe — abra com a tool sessao`);
     prefixo = ctx.so === "windows" ? `cd /d ${pasta} && ` : `cd ${sq(pasta)} && `;
   }
-  let cmd: string;
-  if (ctx.so === "windows") {
-    let script = "$ErrorActionPreference='Continue'\n$out = @()\n$i = 0\n" + envPsLinhas(env);
-    for (const c of lista) {
-      script += "$i = $i + 1\n" + "$r = (cmd.exe /c '" + pq(prefixo + c) + "' 2>&1) | Out-String\n" +
-        "$out += ('### ' + $i + ' exit=' + $LASTEXITCODE + [Environment]::NewLine + $r.TrimEnd())\n";
+  /* T071 (3.88.0): o lote inteiro virava UMA linha de comando e o Windows devolvia
+     "Linha de comando muito longa" (7 vezes em 30 dias) — o -EncodedCommand infla a
+     string antes mesmo de sair daqui. Agora o lote é fatiado pelo tamanho JÁ codificado;
+     o '### N' mantém a numeração global e o timeout vale para o lote todo (prazo). */
+  const tetoSeg = Math.max(1, Math.min(900, Number(args.timeout ?? 120) || 120));
+  const prazo = Date.now() + tetoSeg * 1000;
+  const limiteFatia = ctx.so === "windows" ? 1800 : 4000;
+  const fatias: { n: number; c: string }[][] = [];
+  let atual: { n: number; c: string }[] = [];
+  let tam = 0;
+  lista.forEach((c, i) => {
+    if (atual.length && tam + c.length > limiteFatia) {
+      fatias.push(atual);
+      atual = [];
+      tam = 0;
     }
-    script += "$out += '### LOTE-FIM'\n$out = $out -join \"`n\"\n";
-    cmd = psOut(script);
-  } else {
-    const envpre = envDentro(env);
-    cmd = shCmd(
-      lista.map((c, i) => `echo '### ${i + 1}'; ${envpre}${prefixo}bash -c ${sq(c)} 2>&1; echo "exit=$?"`).join("; ") + "; echo '### LOTE-FIM'",
-    );
+    atual.push({ n: i + 1, c });
+    tam += c.length;
+  });
+  if (atual.length) fatias.push(atual);
+  const partes: string[] = [];
+  for (let f = 0; f < fatias.length; f++) {
+    const itens = fatias[f];
+    let cmd: string;
+    if (ctx.so === "windows") {
+      let script = "$ErrorActionPreference='Continue'\n$out = @()\n" + envPsLinhas(env);
+      for (const { n, c } of itens) {
+        script += "$i = " + n + "\n" + "$r = (cmd.exe /c '" + pq(prefixo + c) + "' 2>&1) | Out-String\n" +
+          "$out += ('### ' + $i + ' exit=' + $LASTEXITCODE + [Environment]::NewLine + $r.TrimEnd())\n";
+      }
+      script += "$out -join \"`n\"\n";
+      cmd = psOut(script);
+    } else {
+      const envpre = envDentro(env);
+      cmd = shCmd(
+        itens.map(({ n, c }) => `echo '### ${n}'; ${envpre}${prefixo}bash -c ${sq(c)} 2>&1; echo "exit=$?"`).join("; "),
+      );
+    }
+    const resta = Math.max(5, Math.ceil((prazo - Date.now()) / 1000));
+    const res = await exec(ctx, cmd, Math.min(resta, 900), 60000);
+    const txt = saida(ctx.so, res);
+    if (res.exit !== 0)
+      throw new HttpError(
+        502,
+        `rodar_lote falhou (exit=${res.exit}, fatia ${f + 1}/${fatias.length}): ${(txt.slice(0, 120) || stderrLimpo(res).slice(0, 200))}`,
+      );
+    partes.push(txt);
   }
-  const res = await exec(ctx, cmd, Math.max(1, Math.min(900, Number(args.timeout ?? 120) || 120)), 60000);
-  const txt = saida(ctx.so, res);
-  if (res.exit !== 0) throw new HttpError(502, `rodar_lote falhou (exit=${res.exit}): ${(txt.slice(0, 120) || stderrLimpo(res).slice(0, 200))}`);
-  return { ok: true, host: ctx.host, resumo: txt.slice(0, 60000) };
+  return { ok: true, host: ctx.host, fatias: fatias.length, resumo: (partes.join("\n").trimEnd() + "\n### LOTE-FIM").slice(0, 60000) };
 }
 
 async function sessao(ctx: Ctx, args: Record<string, unknown>): Promise<unknown> {
@@ -989,7 +1050,7 @@ async function gitRemoto(ctx: Ctx, args: Record<string, unknown>): Promise<unkno
   } else {
     cmd = shCmd(`{ git ${base.map(sq).join(" ")} 2>&1; echo "EXIT=$?"; } | tail -c 60000`);
   }
-  const res = await exec(ctx, cmd, 60, 60000);
+  const res = await exec(ctx, cmd, esperaDe(args, 60), 60000);
   /* T043: pasta que não é repositório virava 502 com o CLIXML cru do PowerShell na cara.
      É erro de uso, não de servidor: 422 curto, sem ruído. O PS sai != 0 por causa do
      NativeCommandError, então a detecção tem de vir ANTES do 502. */
@@ -1193,7 +1254,7 @@ async function capturarTela(ctx: Ctx, args: Record<string, unknown>): Promise<un
         "$g.Dispose(); $bmp.Dispose()\n" +
         "Write-Output $p\n",
     );
-    const res = await exec(ctx, cmd, 60, 2000);
+    const res = await exec(ctx, cmd, esperaDe(args, 60), 2000);
     const caminho = saida(ctx.so, res).split("\n").pop()?.trim() ?? "";
     if (res.exit !== 0 || !caminho) throw new HttpError(422, `nao consegui capturar a tela: ${stderrLimpo(res, 160)}`);
     const nome = `tela-${new Date().toISOString().replace(/[:.]/g, "-")}.jpg`;
@@ -1209,7 +1270,7 @@ async function capturarTela(ctx: Ctx, args: Record<string, unknown>): Promise<un
       `elif command -v scrot >/dev/null 2>&1; then scrot -o ${sq(tmp)}; ` +
       `else echo SEM_CAPTURA >&2; exit 3; fi; [ -s ${sq(tmp)} ] || exit 4; echo ok`,
   );
-  const res = await exec(ctx, cmd, 60, 2000);
+  const res = await exec(ctx, cmd, esperaDe(args, 60), 2000);
   if (res.exit !== 0) {
     throw new HttpError(422, `capturar tela falhou (exit=${res.exit}): precisa de sessao grafica (import/gnome-screenshot/scrot). ${stderrLimpo(res, 140)}`);
   }

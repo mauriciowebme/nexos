@@ -5890,6 +5890,156 @@ await bloco(t, "v3.6: máquinas por usuário — hub WS, pareamento, run, escopo
     f.fechar("sandbox-3.87");
   });
 
+  await bloco(t, "ferramentas 3.88: timeout declarado, lote fatiado e veredito no ledger", async () => {
+    const f = fiscal();
+    const CONTAINER = process.env.CONTAINER ?? "";
+    const psql = (sql: string) =>
+      execFileSync("docker", ["exec", process.env.DBCONTAINER ?? CONTAINER.replace("-api-", "-db-"), "sh", "-c",
+        `psql -U \"$POSTGRES_USER\" -d \"$POSTGRES_DB\" -tAc \"${sql}\"`], { encoding: "utf8" }).trim();
+
+    /* (1) o default escondido: a tool que estourava agora DECLARA o timeout e aceita o parâmetro */
+    let r = await call("POST", "/mcp", { key: TESTKEY, corpo: { jsonrpc: "2.0", id: 380, method: "tools/list" } });
+    const tools = r.json?.result?.tools ?? [];
+    const precisa = ["ler_arquivo", "escrever_arquivo", "listar_arquivos", "buscar_arquivos", "grep_remoto",
+      "editar_no_local", "estado_maquina", "processos", "metricas", "capturar_tela", "git_remoto", "servicos", "eventos"];
+    const semTimeout = precisa.filter((n: string) => !tools.find((x: any) => x.name === n)?.inputSchema?.properties?.timeout);
+    f.check("v3.88 toda tool que estourava declara `timeout` no schema", semTimeout.length === 0, "sem timeout: " + semTimeout.join(","));
+
+    /* máquina falsa: exit 0 com ECO; comando marcado __VAZIO__ devolve exit 1 SEM texto (o caso
+       que o ledger contava como falha e era "nenhum resultado") */
+    const FAKE = [
+      'const WebSocket=require("/app/node_modules/ws");',
+      'const token=process.env.FQ3_TOKEN||"",host=process.env.FQ3_HOST||"maq",so=process.env.FQ3_SO||"fake";',
+      'const ws=new WebSocket(process.env.FQ3_URL||"ws://127.0.0.1:8000/maquina/ws");',
+      'ws.on("open",()=>ws.send(JSON.stringify({token,host,os:so,user:"suite"})));',
+      'ws.on("message",(b)=>{let m={};try{m=JSON.parse(String(b))}catch{return}',
+      'if(typeof m.cmd==="string"){',
+      ' if(m.cmd.includes("__VAZIO__"))ws.send(JSON.stringify({exit:1,stdout:"",stderr:""}));',
+      ' else ws.send(JSON.stringify({exit:0,stdout:"ECO:"+m.cmd,stderr:""}))}});',
+      'ws.on("error",()=>{});',
+    ].join("");
+    execFileSync("docker", ["exec", "-i", CONTAINER, "sh", "-c", "cat > /app/maq388.js"], { input: FAKE });
+    r = await call("POST", "/maquinas", { key: TESTKEY, corpo: { nome: "ver-388" } });
+    const par = String(r.json?.token ?? "");
+    execFileSync("docker", ["exec", "-d", CONTAINER, "sh", "-c",
+      `FQ3_TOKEN='${par}' FQ3_HOST='ver-388' FQ3_SO='win32 10.0.26200' node /app/maq388.js`]);
+    for (let i = 0; i < 40; i++) {
+      if (psql("SELECT so FROM maquinas WHERE host='ver-388'").startsWith("win")) break;
+      await dormir(300);
+    }
+
+    /* (2) lote grande: antes virava UMA linha e o Windows respondia "Linha de comando muito longa" */
+    const grande = Array.from({ length: 12 }, (_, i) => `echo ${"x".repeat(220)} ${i}`);
+    r = await call("POST", "/mcp", { key: TESTKEY, corpo: { jsonrpc: "2.0", id: 381, method: "tools/call",
+      params: { name: "rodar_lote", arguments: { host: "ver-388", comandos: grande } } } });
+    const txtLote = String(r.json?.result?.content?.[0]?.text ?? "");
+    let lote: any = {};
+    try { lote = JSON.parse(txtLote); } catch { lote = {}; }
+    f.check("v3.88 lote grande é fatiado e fecha com ### LOTE-FIM",
+      r.status === 200 && Number(lote.fatias) >= 2 && /### LOTE-FIM/.test(String(lote.resumo)),
+      `status=${r.status} fatias=${lote.fatias}`);
+
+    /* (3) ledger: comando que passa = ok */
+    const v1 = psql("SELECT veredito FROM comandos_log WHERE host='ver-388' ORDER BY id DESC LIMIT 1");
+    f.check("v3.88 ledger grava veredito 'ok' no comando que passou", v1 === "ok", v1);
+
+    /* (4) ledger: exit 1 sem saída = sem-resultado (NÃO falha) */
+    r = await call("POST", "/mcp", { key: TESTKEY, corpo: { jsonrpc: "2.0", id: 382, method: "tools/call",
+      params: { name: "rodar_comando", arguments: { host: "ver-388", cmd: "__VAZIO__" } } } });
+    const v2 = psql("SELECT coalesce(veredito,'(nulo)') || '|' || exit FROM comandos_log WHERE host='ver-388' ORDER BY id DESC LIMIT 1");
+    f.check("v3.88 exit 1 sem saída vira 'sem-resultado', não falha", v2 === "sem-resultado|1", v2);
+
+    /* (5) o parâmetro novo não é recusado pela tool: timeout=7 em ler_arquivo */
+    r = await call("POST", "/mcp", { key: TESTKEY, corpo: { jsonrpc: "2.0", id: 383, method: "tools/call",
+      params: { name: "ler_arquivo", arguments: { host: "ver-388", caminho: "C:\\\\x.txt", timeout: 7 } } } });
+    const corpo = JSON.stringify(r.json ?? {});
+    f.check("v3.88 `timeout` na chamada é aceito (não vira 422 de schema)",
+      r.status === 200 && !/unexpected|nao reconhec|desconhecid/i.test(corpo), `${r.status} ${corpo.slice(0, 160)}`);
+    f.fechar("ferramentas-3.88");
+  });
+
+  await bloco(t, "ferramentas 3.89: busca que achou, CLIXML limpo, prazo com dono e registro por tool", async () => {
+    const f = fiscal();
+    const CONTAINER = process.env.CONTAINER ?? "";
+    const psql = (sql: string) =>
+      execFileSync("docker", ["exec", process.env.DBCONTAINER ?? CONTAINER.replace("-api-", "-db-"), "sh", "-c",
+        `psql -U "$POSTGRES_USER" -d "$POSTGRES_DB" -tAc "${sql}"`], { encoding: "utf8" }).trim();
+
+    /* máquina falsa que (a) NÃO declara o SO no aperto de mão, (b) sabe ler o comando já
+       decodificado do PowerShell e (c) obedece três marcadores:
+       __ACHOU__ = achou e saiu 1 (busca), __CLIXML__ = erro embrulhado em XML, __MUDO__ = nunca responde */
+    const FAKE = [
+      'const WebSocket=require("/app/node_modules/ws");',
+      'const token=process.env.FQ9_TOKEN||"",host=process.env.FQ9_HOST||"maq",so=process.env.FQ9_SO||"";',
+      'const ws=new WebSocket(process.env.FQ9_URL||"ws://127.0.0.1:8000/maquina/ws");',
+      'const dec=(c)=>{const m=/-EncodedCommand\\s+([A-Za-z0-9+/=]+)/.exec(c);if(!m)return c;try{return Buffer.from(m[1],"base64").toString("utf16le")}catch{return c}};',
+      'ws.on("open",()=>ws.send(JSON.stringify({token,host,os:so,user:"suite"})));',
+      'ws.on("message",(b)=>{let m={};try{m=JSON.parse(String(b))}catch{return}',
+      'if(typeof m.cmd!=="string")return;',
+      'const c=dec(m.cmd);',
+      'if(c.includes("uname -s")){ws.send(JSON.stringify({exit:0,stdout:"Microsoft Windows [versao 10.0.26200]",stderr:""}));return}',
+      'if(c.includes("__MUDO__")){return}',
+      'if(c.includes("__CLIXML__")){ws.send(JSON.stringify({exit:1,stdout:"",stderr:"#< CLIXML\\r\\n<Objs Version=\\"1.1.0.1\\"><S S=\\"Error\\">Erro legivel: pasta nao existe</S></Objs>"}));return}',
+      'if(c.includes("__ACHOU__")){ws.send(JSON.stringify({exit:1,stdout:"C:\\\\dados\\\\a.txt:12: linha achada\\nTOTAL=1",stderr:""}));return}',
+      'ws.send(JSON.stringify({exit:0,stdout:"ECO:"+c.slice(0,40),stderr:""}))});',
+      'ws.on("error",()=>{});',
+    ].join("");
+    execFileSync("docker", ["exec", "-i", CONTAINER, "sh", "-c", "cat > /app/maq389.js"], { input: FAKE });
+    let r = await call("POST", "/maquinas", { key: TESTKEY, corpo: { nome: "ver-389" } });
+    const par = String(r.json?.token ?? "");
+    execFileSync("docker", ["exec", "-d", CONTAINER, "sh", "-c",
+      `FQ9_TOKEN='${par}' FQ9_HOST='ver-389' FQ9_SO='' node /app/maq389.js`]);
+
+    /* (1) cliente sem SO declarado: o servidor PERGUNTA e guarda (antes mandava comando Linux) */
+    let soMaq = "";
+    for (let i = 0; i < 40; i++) {
+      soMaq = psql("SELECT so FROM maquinas WHERE host='ver-389'");
+      if (soMaq === "windows") break;
+      await dormir(300);
+    }
+    f.check("v3.89 cliente que não declara SO é descoberto (windows)", soMaq === "windows", soMaq || "(vazio)");
+
+    /* (2) busca que ACHOU não pode ser erro: grep devolve as ocorrências e o ledger diz ok */
+    r = await call("POST", "/mcp", { key: TESTKEY, corpo: { jsonrpc: "2.0", id: 390, method: "tools/call",
+      params: { name: "grep_remoto", arguments: { host: "ver-389", raiz: "C:\\dados", padrao: "__ACHOU__" } } } });
+    const txtGrep = String(r.json?.result?.content?.[0]?.text ?? "");
+    f.check("v3.89 grep com ocorrência responde 200 e mantém o achado",
+      r.status === 200 && txtGrep.includes("linha achada"), `${r.status} ${txtGrep.slice(0, 120)}`);
+    const vAchou = psql("SELECT coalesce(veredito,'(nulo)') FROM comandos_log WHERE host='ver-389' ORDER BY id DESC LIMIT 1");
+    f.check("v3.89 ledger: saída de busca com conteúdo é 'ok', não 'falha'", vAchou === "ok", vAchou);
+
+    /* (3) CLIXML: o XML não chega nem na resposta da tool nem no ledger */
+    r = await call("POST", "/mcp", { key: TESTKEY, corpo: { jsonrpc: "2.0", id: 391, method: "tools/call",
+      params: { name: "rodar_comando", arguments: { host: "ver-389", cmd: "__CLIXML__" } } } });
+    const corpoCli = JSON.stringify(r.json ?? {});
+    const stCli = psql("SELECT coalesce(stderr,'') FROM comandos_log WHERE host='ver-389' ORDER BY id DESC LIMIT 1");
+    f.check("v3.89 CLIXML é decodificado na resposta e no ledger",
+      !corpoCli.includes("#< CLIXML") && !stCli.includes("#< CLIXML") && /Erro legivel/.test(stCli),
+      `resposta_xml=${corpoCli.includes("#< CLIXML")} ledger=${stCli.slice(0, 80)}`);
+
+    /* (4) prazo: a mensagem nomeia quem matou e ensina a subir o tempo */
+    r = await call("POST", "/mcp", { key: TESTKEY, corpo: { jsonrpc: "2.0", id: 392, method: "tools/call",
+      params: { name: "rodar_comando", arguments: { host: "ver-389", cmd: "__MUDO__", timeout: 1 } } } });
+    const corpoPrazo = JSON.stringify(r.json ?? {});
+    f.check("v3.89 prazo estourado diz quem matou e o que fazer",
+      /PRAZO ESGOTADO/.test(corpoPrazo) && /aumente timeout/.test(corpoPrazo), corpoPrazo.slice(0, 160));
+    const vPrazo = psql("SELECT coalesce(veredito,'(nulo)') FROM comandos_log WHERE host='ver-389' ORDER BY id DESC LIMIT 1");
+    f.check("v3.89 ledger marca o estouro como 'timeout'", vPrazo === "timeout", vPrazo);
+
+    /* (5) tool que não passa por shell agora deixa linha no ledger (era 0 em 30 dias) */
+    const antes = Number(psql("SELECT count(*) FROM comandos_log WHERE origem='tool:list_docs'"));
+    r = await call("POST", "/mcp", { key: TESTKEY, corpo: { jsonrpc: "2.0", id: 393, method: "tools/call",
+      params: { name: "list_docs", arguments: {} } } });
+    let depois = antes;
+    for (let i = 0; i < 20; i++) {
+      depois = Number(psql("SELECT count(*) FROM comandos_log WHERE origem='tool:list_docs'"));
+      if (depois > antes) break;
+      await dormir(200);
+    }
+    f.check("v3.89 tool sem shell registra a própria chamada (origem tool:list_docs)", depois > antes, `${antes}->${depois}`);
+    f.fechar("ferramentas-3.89");
+  });
+
   await bloco(t, "freio de força bruta (último: bloqueia o IP)", async () => {
     const f = fiscal();
     for (let i = 0; i < 10; i++) {

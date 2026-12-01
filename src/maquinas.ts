@@ -107,10 +107,25 @@ export async function initMaquinas(): Promise<void> {
        stderr    TEXT NOT NULL DEFAULT '',
        ms        INT NOT NULL DEFAULT 0,
        origem    VARCHAR(16) NOT NULL DEFAULT 'rest',
+       veredito  VARCHAR(16),
        criado_em TIMESTAMPTZ NOT NULL DEFAULT now()
      )`,
   );
   await q(`ALTER TABLE comandos_log ALTER COLUMN origem TYPE VARCHAR(64)`);
+  /* T071 (3.88.0): o `exit` é do COMANDO na máquina, não o veredito da ferramenta — foi o que
+     fez `buscar_arquivos` parecer 64% quebrada quando o certo era "nenhum resultado" (exit 1
+     sem stderr é o jeito do Select-String/findstr dizer que não achou nada). A coluna guarda o
+     veredito já classificado; o backfill abaixo só toca linha antiga (idempotente). */
+  await q(`ALTER TABLE comandos_log ADD COLUMN IF NOT EXISTS veredito VARCHAR(16)`);
+  await q(
+    `UPDATE comandos_log SET veredito = CASE
+       WHEN exit = 0 THEN 'ok'
+       WHEN exit = -124 THEN 'timeout'
+       WHEN exit = -1 THEN 'queda'
+       WHEN coalesce(btrim(stdout), '') = '' AND coalesce(btrim(stderr), '') = '' THEN 'sem-resultado'
+       ELSE 'falha' END
+     WHERE veredito IS NULL`,
+  );
   /* v3.43: exit de processo nativo do Windows pode vir sem sinal (0x8004100C =
      2147749900) e não cabe em INT — a auditoria inteira era perdida com
      "value ... is out of range for type integer". BIGINT cobre qualquer exit. */
@@ -230,9 +245,106 @@ export async function apagarMaquina(alvo: string, host: string) {
   return { removida: r.rows[0] };
 }
 
+/* T071 (3.88.0): traduz o exit do comando em veredito. `sem-resultado` é o caso que mais
+   enganava: busca que não acha nada volta exit 1 SEM texto (Select-String/findstr) e entrava
+   na conta como falha da ferramenta. */
+/* T071 (3.89.0): a busca que ACHOU também era contada como falha — `buscar_arquivos` e
+   `grep_remoto` devolvem os arquivos no stdout e saem com exit ≠ 0 (o `ls`/`dir` de trás
+   fecha diferente). Medido: 3 das 9 "falhas" traziam a lista inteira no stdout. Regra nova:
+   saída com conteúdo + stderr vazio, em tool de BUSCA, é `ok` — não há erro para relatar. */
+const TOOLS_DE_BUSCA = /(^|:)(buscar_arquivos|grep_remoto)$/;
+
+function vereditoDoComando(exit: number, stdout: string, stderr: string, origem = ""): string {
+  if (exit === 0) return "ok";
+  if (exit === -124) return "timeout";
+  if (exit === -1) return "queda";
+  const temTexto = !!(stdout ?? "").trim();
+  if (TOOLS_DE_BUSCA.test(origem) && temTexto && !(stderr ?? "").trim()) return "ok";
+  if (!temTexto && !(stderr ?? "").trim()) return "sem-resultado";
+  return "falha";
+}
+
+/* T071 (3.89.0): o PowerShell -EncodedCommand embrulha throw/erro em CLIXML
+   (`#< CLIXML><Objs…<S S="Error">texto</S>`). O ledger guardava o XML cru — 42 linhas nos
+   últimos 30 dias — e quem lê o log via lixo em volta do erro. Aqui o stderr é decodificado
+   ANTES de ir para o banco e para a resposta da tool. */
+function limparStderr(bruto: string): string {
+  const s = String(bruto ?? "");
+  if (!s.includes("#< CLIXML")) return s;
+  const blocos = s.match(/<S S="Error">([\s\S]*?)<\/S>/g) ?? [];
+  if (!blocos.length) return s.replace(/#< CLIXML[\s\S]*?<\/Objs>/, "").trim();
+  const texto = blocos
+    .map((b) => b.replace(/<[^>]*>/g, ""))
+    .join(" ")
+    .replaceAll("_x000D__x000A_", " ")
+    .replaceAll("_x000A_", " ")
+    .replace(/\s+/g, " ")
+    .trim();
+  return texto || s;
+}
+
+/* T071 (3.89.0): o prazo estourado tem dois donos e a mensagem antiga não dizia qual.
+   -124 pode vir do SERVIDOR (espera+8 sem resposta) ou do CLIENTE (ele mata a árvore em
+   espera+2 e marca `[cliente: mata-árvore]`). O texto agora nomeia quem matou e o que fazer. */
+function stderrDePrazo(stderr: string, espera: number, bg: boolean): string {
+  const s = String(stderr ?? "");
+  const cliente = s.includes("mata-árvore");
+  const quem = cliente
+    ? `o cliente da máquina matou o comando no limite de ${espera}s`
+    : `o servidor parou de esperar em ${espera + 8}s`;
+  const dica = bg
+    ? "processo longo aqui não volta: use background=true e leia a saída por arquivo"
+    : espera >= TIMEOUT_MAX
+      ? `teto do servidor (${TIMEOUT_MAX}s): para processo mais longo use background=true`
+      : `aumente timeout= (máx ${TIMEOUT_MAX}s) ou use background=true`;
+  return `PRAZO ESGOTADO: ${quem}. ${dica}.` + (s.trim() ? ` [saída parcial] ${s.trim()}` : "");
+}
+
+/* T071 (3.89.0): descobre o sistema quando o cliente não declara (cliente antigo) e guarda
+   no cadastro — o palpite anterior mandava comando Linux para máquina Windows. */
+async function descobrirSo(l: Ligacao, alvo: string, host: string): Promise<void> {
+  try {
+    const r = await fila(l, 15, "uname -s || ver", false);
+    const t = `${r.stdout}\n${r.stderr}`.toLowerCase();
+    const so = t.includes("windows") || t.includes("microsoft") ? "windows" : t.includes("linux") ? "linux" : "";
+    if (!so) return;
+    l.so = so;
+    await q(`UPDATE maquinas SET so = $3 WHERE tenant = $1 AND host = $2`, [alvo, host, so]);
+    log(`maquinas: SO descoberto ${alvo}|${host} -> ${so}`);
+  } catch {
+    /* sem SO: as tools avisam em vez de mandar o comando da família errada */
+  }
+}
+
+/** T071 (3.89.0): corrige o SO cadastrado quando a saída prova o contrário (marca de Windows). */
+export async function corrigirSo(alvo: string, host: string, so: string): Promise<void> {
+  const l = ligacoes.get(chaveDe(alvo, host));
+  if (l) l.so = so;
+  await q(`UPDATE maquinas SET so = $3 WHERE tenant = $1 AND host = $2`, [alvo, host, so]).catch(() => undefined);
+  log(`maquinas: SO CORRIGIDO ${alvo}|${host} -> ${so}`);
+}
+
+/* T071 (3.89.0): registro por chamada das tools que NÃO passam por shell (search, ingest,
+   chat, painel, rodar_python). Antes elas não deixavam linha nenhuma no ledger — 0 linhas em
+   30 dias — e metade das ferramentas ficava invisível para qualquer revisão de uso. */
+export async function registrarTool(
+  alvo: string,
+  host: string,
+  tool: string,
+  ms: number,
+  ok: boolean,
+  resumo: string,
+): Promise<void> {
+  await q(
+    `INSERT INTO comandos_log (tenant, host, cmd, exit, stdout, stderr, ms, origem, veredito)
+     VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9)`,
+    [alvo, host, `[tool] ${tool}`, ok ? 0 : 1, resumo.slice(0, 4000), ok ? "" : resumo.slice(0, 4000), ms, `tool:${tool}`, ok ? "ok" : "falha"],
+  ).catch((e) => log(`maquinas: registro da tool falhou: ${(e as Error).message}`));
+}
+
 export async function listarLog(alvo: string | null, host: string | null, limite: number) {
   const r = await q<any>(
-    `SELECT tenant, host, cmd, exit, stdout, stderr, ms, origem, criado_em
+    `SELECT tenant, host, cmd, exit, veredito, stdout, stderr, ms, origem, criado_em
      FROM comandos_log WHERE ($1::text IS NULL OR tenant = $1) AND ($2::text IS NULL OR host = $2)
      ORDER BY id DESC LIMIT $3`,
     [alvo, host, Math.min(500, Math.max(1, limite))],
@@ -274,11 +386,17 @@ export async function rodar(
   const resultado = await fila(l, espera, cmd, background);
   const ms = Date.now() - t0;
   const stdout = (resultado.stdout ?? "").slice(0, stdoutMax);
-  const stderr = (resultado.stderr ?? "").slice(0, 8000);
+  /* T071 (3.89.0): CLIXML decodificado e prazo com dono nomeado — antes os dois chegavam
+     crus na tool e no ledger (42 linhas de XML e 37 "mata-árvore" em 30 dias). */
+  const stderrLimpo =
+    resultado.exit === -124
+      ? stderrDePrazo(limparStderr(resultado.stderr ?? ""), espera, background)
+      : limparStderr(resultado.stderr ?? "");
+  const stderr = stderrLimpo.slice(0, 8000);
   await q(
-    `INSERT INTO comandos_log (tenant, host, cmd, exit, stdout, stderr, ms, origem)
-     VALUES ($1,$2,$3,$4,$5,$6,$7,$8)`,
-    [alvo, host, cmd, resultado.exit, stdout.slice(0, 20000), stderr, ms, origem],
+    `INSERT INTO comandos_log (tenant, host, cmd, exit, stdout, stderr, ms, origem, veredito)
+     VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9)`,
+    [alvo, host, cmd, resultado.exit, stdout.slice(0, 20000), stderr, ms, origem, vereditoDoComando(resultado.exit, stdout, stderr, origem)],
   ).catch((e) => log(`maquinas: auditoria falhou: ${(e as Error).message}`));
   /* v3.75: atividade não é conexão. Todo comando despachado carimba a máquina — inclusive
      o que estoura o prazo (-124) e o que o cliente derruba (-1), pois o INSERT acima já
@@ -552,6 +670,10 @@ async function receberOi(ws: WebSocket, oi: OiFrame, httpBase = ""): Promise<voi
   ligacoes.set(chave, lig);
   ws.send(JSON.stringify(tokenNovo ? { ack: "ok", token: tokenNovo } : { ack: "ok" }));
   log(`maquinas: ONLINE ${chave} (so=${lig.so || "?"} user=${lig.user || "?"} vers=${String(oi.v ?? "?")})`);
+  /* T071 (3.89.0): cliente antigo não manda `os` no aperto de mão, e o servidor caía no
+     palpite — mandou comando Linux (`/bin/sh`, `ls`, `ps`) para máquina Windows: 69 comandos,
+     todos vermelhos, até 28/10. Sem `os`, agora o servidor PERGUNTA e guarda a resposta. */
+  if (!lig.so) void descobrirSo(lig, reg.tenant, reg.host);
 
   ws.on("message", (bytes) => {
     let r: any;
