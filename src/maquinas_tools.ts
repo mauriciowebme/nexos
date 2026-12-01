@@ -963,7 +963,6 @@ async function rodarLote(ctx: Ctx, args: Record<string, unknown>): Promise<unkno
         script += "$i = " + n + "\n" + "$r = (cmd.exe /c '" + pq(prefixo + c) + "' 2>&1) | Out-String\n" +
           "$out += ('### ' + $i + ' exit=' + $LASTEXITCODE + [Environment]::NewLine + $r.TrimEnd())\n";
       }
-      script += "$out -join \"`n\"\n";
       cmd = psOut(script);
     } else {
       const envpre = envDentro(env);
