@@ -30,8 +30,18 @@ function bool(name: string, def: boolean): boolean {
   return ["1", "true", "sim", "yes"].includes(raw.trim().toLowerCase());
 }
 
+/**
+ * Tetos do sandbox Python (T064).
+ *
+ * Moram aqui porque a DESCRIÇÃO da ferramenta `rodar_python` precisa citar o número real:
+ * número copiado à mão na descrição envelhece calado e o modelo descobre a parede batendo a
+ * cabeça. O teste v3.87 compara o que a descrição diz com o que o servidor devolve em `tetos`.
+ */
+export const TETO_SANDBOX_SEG = int("NEXOS_SANDBOX_TETO_SEG", 120);
+export const TETO_SANDBOX_MEM_MB = int("NEXOS_SANDBOX_MEM_MB", 512);
+
 export const CONFIG = {
-  versao: "3.86.0",
+  versao: "3.87.0",
   model: process.env.NEXOS_MODEL ?? "nomic-ai/nomic-embed-text-v1.5",
   modelDir: process.env.NEXOS_MODEL_DIR ?? "/app/models",
 

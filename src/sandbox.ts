@@ -28,6 +28,7 @@
  * com a rede fechada e alcança a internet só pelas ferramentas.
  */
 import { execFile, spawn } from "node:child_process";
+import { once } from "node:events";
 import { constants as fsConstants } from "node:fs";
 import { access, appendFile, chmod, chown, mkdir, mkdtemp, readFile, realpath, rm, stat, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
@@ -35,7 +36,7 @@ import path from "node:path";
 import readline from "node:readline";
 import { promisify } from "node:util";
 import type { Usuario } from "./config";
-import { log } from "./config";
+import { log, TETO_SANDBOX_MEM_MB, TETO_SANDBOX_SEG } from "./config";
 import { criarAnexo, type AnexoMeta } from "./anexos";
 import { subirProxy, type DestinoProxy } from "./sandbox_proxy";
 
@@ -47,14 +48,46 @@ const RAIZ = process.env.NEXOS_SCRIPTS_DIR ?? "/app/dados/usuarios";
 const TETO_MB = Number(process.env.NEXOS_SANDBOX_TETO_MB ?? 2048);
 /** Teto de saída devolvida ao modelo (o resto é cortado e sinalizado). */
 const TETO_SAIDA = 120_000;
-/** Tempo máximo de uma execução. */
-const TETO_SEG = 120;
+/** Tempo máximo de uma execução (o número vive em `config.ts` para a descrição da tool ler). */
+const TETO_SEG = TETO_SANDBOX_SEG;
 /** Teto de memória do processo Python (endereço virtual). */
-const TETO_MEM_MB = Number(process.env.NEXOS_SANDBOX_MEM_MB ?? 512);
+const TETO_MEM_MB = TETO_SANDBOX_MEM_MB;
+
+/**
+ * T064 — o texto que explica o estouro.
+ *
+ * Antes, quando o script estourava o tempo, a ferramenta devolvia `erro: ""` mudo: a frase que
+ * explicava o motivo era um `log()` do SERVIDOR, que quem chamou nunca vê — o modelo repetia a
+ * tentativa igual e o turno queimava. Memória chegava como traceback cru, sem dizer o teto nem
+ * o caminho que cabe nele. Estes dois textos são a resposta para o modelo, não para o log.
+ */
+const textoTempo = (seg: number): string =>
+  `[sandbox] TEMPO ESGOTADO: o script passou de ${seg}s e foi encerrado no meio do trabalho. ` +
+  `O que ele ainda nao tinha imprimido nao volta, e o que nao tinha sido gravado nao existe. ` +
+  `Para caber: processe em partes e grave o avanco em scripts/saida (os arquivos continuam la na execucao seguinte), ` +
+  `evite carregar o arquivo inteiro de uma vez, e chame de novo com segundos=<ate 600> se o trabalho for grande por natureza. ` +
+  `Nao repita a mesma chamada com o mesmo script: o resultado vai ser o mesmo.`;
+
+const textoMemoria = (mb: number): string =>
+  `[sandbox] MEMORIA ESGOTADA: o teto do sandbox sao ${mb} MB de endereco virtual por execucao (NEXOS_SANDBOX_MEM_MB) ` +
+  `e o script pediu mais do que isso. O processo parou no meio; o que nao tinha sido impresso nao volta. ` +
+  `Para caber: abra planilha com openpyxl em modo read_only (load_workbook(arquivo, read_only=True)) lendo linha a linha, ` +
+  `escreva com write_only=True, e processe uma aba ou um bloco de linhas por vez. ` +
+  `pandas e numpy reservam muito mais endereco virtual do que usam de RAM, entao para planilha grande prefira openpyxl. ` +
+  `Precisando do arquivo inteiro, divida em varias execucoes: scripts/saida persiste entre elas. ` +
+  `Nao repita a mesma chamada com o mesmo script: o resultado vai ser o mesmo.`;
+
+/** Texto para o caso raro de o processo morrer por sinal (sem ser o nosso relógio). */
+const textoSinal = (): string =>
+  `[sandbox] O PROCESSO PYTHON FOI ENCERRADO POR UM SINAL antes de terminar, sem dizer por que. ` +
+  `Em regra e a memoria do container que se esgotou (o teto por script e ${TETO_MEM_MB} MB). ` +
+  `Reduza o volume de dados da execucao, processe em partes e grave o avanco em scripts/saida.`;
 /** Teto do arquivo que o script entrega na conversa por `nexos.anexar` (vai lido em memória). */
 const TETO_ANEXO_PY = 64 * 1024 * 1024;
 
 export type ChamadaFerramenta = { ferramenta: string; ok: boolean; ms: number };
+
+export type CausaEstouro = "tempo" | "memoria" | "sinal" | null;
 
 export type ResultadoPython = {
   ok: boolean;
@@ -63,6 +96,10 @@ export type ResultadoPython = {
   erro: string;
   truncado: boolean;
   ms: number;
+  /** T064: por que a execução parou (`null` quando ela terminou sozinha). */
+  causa: CausaEstouro;
+  /** T064: os tetos que VALEM nesta execução — a suíte confere contra a descrição da tool. */
+  tetos: { seg: number; mem_mb: number };
   chamadas: ChamadaFerramenta[];
   /** Destinos que passaram (ou foram recusados) pelo proxy de saída. */
   rede: DestinoProxy[];
@@ -153,6 +190,7 @@ function moduloRede(porta: number, escreve: string[], le: string[]): string {
 - ctypes e permitido: sem ele numpy/pandas/openpyxl nao importam.
 """
 import errno as _errno
+import json as _json
 import os as _os
 import sys as _sys
 
@@ -166,6 +204,36 @@ def _avisar(msg):
         _sys.stderr.write("[sandbox] " + msg + "\\n")
     except Exception:
         pass
+
+
+def _avisar_causa(causa):
+    """T064 — avisa o servidor (fd 3) QUAL teto estourou, para a resposta dizer isso ao modelo.
+
+    O traceback sozinho nao diz ao modelo o teto nem o caminho que cabe dentro dele. O texto
+    completo com o remedio nasce no Node (fonte unica do numero); aqui so vai o sinal da causa.
+    O fd 3 e o mesmo da ponte, entao usamos um dup: fechar o nosso nao fecha o da ponte."""
+    try:
+        with _os.fdopen(_os.dup(3), "w", buffering=1, encoding="utf-8") as _p:
+            _p.write(_json.dumps({"tool": "__causa", "args": {"causa": causa}}) + "\\n")
+            _p.flush()
+    except Exception:
+        pass
+
+
+def _estourou_memoria(valor):
+    """MemoryError e o caso obvio; mmap/alloc do numpy estoura como OSError(ENOMEM)."""
+    if isinstance(valor, MemoryError):
+        return True
+    return isinstance(valor, OSError) and getattr(valor, "errno", None) == _errno.ENOMEM
+
+
+_hook_antes = _sys.excepthook
+
+
+def _excepthook(tipo, valor, rastreamento):
+    if _estourou_memoria(valor):
+        _avisar_causa("memoria")
+    _hook_antes(tipo, valor, rastreamento)
 
 
 def _no_new_privs():
@@ -342,6 +410,7 @@ class _Socket(_orig):
 
 _sock.socket = _Socket
 _sys.addaudithook(_auditar)
+_sys.excepthook = _excepthook
 `;
 }
 
@@ -594,6 +663,14 @@ export async function rodarPython(
   let texto = "";
   let erro = "";
   let truncado = false;
+  /* T064 — as duas janelas por onde o estouro chega: o relógio daqui (tempo) e o gancho do
+     sitecustomize pelo fd 3 (memória). Sem elas a ferramenta devolvia `erro: ""` mudo no caso
+     de tempo — a frase que explicava o motivo era um `log()` do servidor, invisível para quem
+     chamou — e o modelo repetia a tentativa igual, queimando o turno. */
+  let estourouTempo = false;
+  let avisouMemoria = false;
+  /** `spawn` falhou (python ausente, permissão): não é estouro, é outra história. */
+  let erroDeSpawn = false;
 
   const juntar = (destino: "saida" | "erro", pedaco: string) => {
     const total = texto.length + erro.length;
@@ -622,6 +699,15 @@ export async function rodarPython(
         nome = String(pedido.tool ?? "");
         if (!nome) throw new Error("pedido sem 'tool'");
         const args = (pedido.args ?? {}) as Record<string, unknown>;
+        /* T064: `__causa` também não é tool — é o filho relatando QUAL teto estourou. Não entra
+           em `chamadas` (não é chamada de ferramenta) e NÃO recebe resposta: o lado Python só
+           escreve e segue para o traceback, e responder num cano já fechado derrubaria o
+           servidor com um 'error' de EPIPE no stdin. */
+        if (nome === "__causa") {
+          if (String(args.causa ?? "") === "memoria") avisouMemoria = true;
+          log(`sandbox: causa relatada pelo script = ${String(args.causa ?? "?")}`);
+          return;
+        }
         /* v3.67: `anexar` não é tool do MCP — é o caminho de volta do arquivo para a conversa. */
         const rotulo = nome === "__anexar" ? "anexar" : nome;
         const r =
@@ -641,6 +727,7 @@ export async function rodarPython(
   const codigoSaida = await new Promise<number | null>((resolve) => {
     const relogio = setTimeout(() => {
       log(`sandbox: script passou de ${teto}s, encerrando`);
+      estourouTempo = true;
       filho.kill("SIGKILL");
     }, teto * 1000);
     filho.on("exit", (c) => {
@@ -649,19 +736,41 @@ export async function rodarPython(
     });
     filho.on("error", (e) => {
       clearTimeout(relogio);
+      erroDeSpawn = true;
       erro += `\n${String(e.message ?? e)}`;
       resolve(null);
     });
   });
 
+  /* T064: o `__causa` do filho sai pelo fd 3 um instante antes de ele morrer. Sem esperar o
+     readline drenar até o EOF, a flag chegava depois da classificação e a causa de memória
+     ficava dependendo só do regex do traceback. Cap de 250ms: se o EOF atrasar, seguimos. */
+  await Promise.race([once(leitor, "close").catch(() => {}), new Promise((r) => setTimeout(r, 250))]);
   leitor.close();
   const destinos = [...proxy.destinos];
   await proxy.fechar().catch(() => {});
   await rm(pasta, { recursive: true, force: true }).catch(() => {});
 
+  /* T064 — dá nome ao motivo da parada e escreve o que fazer para caber. A ordem é a da
+     certeza: tempo (nós matamos, sabemos), memória (o filho relatou pelo fd 3), e por último o
+     cheiro do traceback, para o caso de o gancho não ter rodado (exceção engolida e re-lançada
+     como outro tipo, ou morte antes do sitecustomize). Sinal só entra se não foi erro de spawn.
+     O traceback cru continua na resposta: o texto ACRESCENTA, nunca substitui a prova. */
+  let causa: CausaEstouro = null;
+  if (codigoSaida !== 0 && !erroDeSpawn) {
+    if (estourouTempo) causa = "tempo";
+    else if (avisouMemoria || /MemoryError|Cannot allocate memory|ENOMEM|array is too large/i.test(erro)) causa = "memoria";
+    else if (codigoSaida === null) causa = "sinal";
+  }
+  if (causa === "tempo") erro = `${erro.trimEnd()}\n\n${textoTempo(teto)}`.trimStart();
+  if (causa === "memoria") erro = `${erro.trimEnd()}\n\n${textoMemoria(TETO_MEM_MB)}`.trimStart();
+  if (causa === "sinal") erro = `${erro.trimEnd()}\n\n${textoSinal()}`.trimStart();
+
   return {
     ok: codigoSaida === 0,
     codigo: codigoSaida,
+    causa,
+    tetos: { seg: teto, mem_mb: TETO_MEM_MB },
     saida: texto.trimEnd(),
     erro: erro.trimEnd(),
     truncado,
