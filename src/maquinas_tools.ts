@@ -830,7 +830,7 @@ async function rede(ctx: Ctx, args: Record<string, unknown>): Promise<unknown> {
       corpo =
         "$lin = & ping -n 2 -w 1000 '" + pq(alvo) + "' 2>&1 | ForEach-Object { ($_ -replace '\\s+', ' ').Trim() }\n" +
         "$ok = @($lin | Where-Object { $_ -match 'TTL=|ttl=' })\n" +
-        "$out = if ($ok.Count) { $ok -join \\\"`n\\\" } else { 'SEM_RESPOSTA " + pq(alvo) + " em 2 tentativas de 1s' }\n";
+        "$out = if ($ok.Count) { $ok -join \"`n\" } else { 'SEM_RESPOSTA " + pq(alvo) + " em 2 tentativas de 1s' }\n";
     else if (acao === "dns")
       corpo = "$r = @(Resolve-DnsName '" + pq(alvo) + "' -ErrorAction SilentlyContinue | Select-Object -First 10)\nif ($r.Count -eq 0) { throw 'sem resposta dns para " + pq(alvo) + "' }\n$out = ($r | ForEach-Object { \"DNS $($_.Name) TIPO=$($_.Type) IP=$($_.IPAddress)\" }) -join \"`n\"\n";
     else if (acao === "tracado") corpo = '$out = (tracert -d -w 1000 -h 16 \'' + pq(alvo) + "') -join \"`n\"\n";
