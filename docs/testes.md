@@ -117,17 +117,27 @@ que o segredo some da tela, não que a escrita é idempotente.
 
 ## 9. Estado da suíte hoje
 
-42 blocos nomeados (o runner reporta `tests 43` porque conta o teste-raiz da suíte junto), **693 checagens**
-(somadas na saída real das rodadas de 18/11/2026 — v3.75.0 — **+5** da rodada de 19/11/2026, v3.76.0: o bloco
-`v1.8` foi de 33 a 38 checagens com as travas do T059 b). A corrida inteira custa ~9 min
-de runner e **estoura o teto de 420 s de uma chamada de terminal**: o que fecha o portão são as **três partes**
-por `SO_BLOCOS`, cada uma precedida de `scripts/up-test.sh` (com a imagem já no cache, a subida custa ~50 s):
+47 blocos nomeados (o runner reporta `tests 48` porque conta o teste-raiz da suíte junto), **820 checagens**
+**medidas nas duas rodadas de 30/11/2026 (v3.87.0): 670 na metade de 39 blocos + 150 na de 8** (logs
+`h1_v387.log` / `h2_v387.log`, no cache de scratch da sessão). A conta anterior — 698 checagens em 42 blocos,
+de 19/11 (v3.75.0 +5 do T059 b) — ficou superada: os **+122** são dos blocos acrescentados desde então, entre
+eles o `sandbox-3.87` desta versão (13 checagens). A corrida inteira custa
+~9,5 min de runner e **estoura o teto de 600 s de uma chamada de terminal**: o que fecha o portão são as **três
+partes** por `SO_BLOCOS`, cada uma precedida de `scripts/up-test.sh` (com a imagem já no cache, a subida custa ~50 s):
 
 | Parte | `SO_BLOCOS` (trechos exatos) | Rodada medida |
 |---|---|---|
 | A1 | `v1.8:,MCP: JSON-RPC,v3.36:,v3.37:,v1.10:,arquivos: upload,imagem: OCR,v2.7:,v2.8:,v2.9:` | 10 blocos = 11 testes / 255 checagens em 200 s |
 | A2 | `v3.0:,v3.1:,v3.2:,v3.3:,v3.4:,v3.5:,v3.6:,v3.7:,v3.9:,v3.13.1:,v3.15:` | 11 blocos = 12 testes / 179 checagens em 181 s |
 | B | `v3.8:,v3.18:,v3.19:,v3.60:,v3.23:,v3.24:,v3.42 fala,v3.43:,v3.45:,v3.46:,v3.50:,v3.51:,v3.52:,v3.53:,v3.58:,v3.67:,v3.69:,v3.70 resgate,v3.71 settings,v3.74 guarda,freio de força bruta` | 21 blocos = 22 testes / 254 checagens em 164 s |
+
+**Medido em 30/11/2026 (v3.87.0), outra divisão que também fecha o portão em duas metades:** os blocos mais novos
+(`v3.71` em diante, `explorador`, `freio`) são **baratos** — uma metade de **39 blocos** (os antigos, caros) rodou
+em **541 s** (`pass 40 / fail 0`) e a outra, de **8 blocos**, em **30 s** (`pass 9 / fail 0`). Cabem nas 600 s de
+uma chamada, mas com pouca folga: se aparecer bloco novo caro, volte às três partes da tabela. O filtro aceita
+**qualquer trecho do título**, então o primeiro token de cada bloco (`v1.8:`, `MCP:`, `arquivos:`, `explorador`,
+`freio`) serve de lista compacta — antes de usar, confira que cada token casa com **um só** título (a suíte tem
+títulos que começam iguais, tipo `v3.8:` × `v3.18:`; o `v3.70 resgate` e o `v3.71 settings` são únicos).
 
 **Duas metades não cabem mais** (a divisão de 06/11 estava nos 298 s): medido em 18/11, uma metade de 21 blocos
 foi cortada aos **410 s com 19 blocos concluídos** — os blocos de ingestão/OCR são caros (`v1.8` 56 s,

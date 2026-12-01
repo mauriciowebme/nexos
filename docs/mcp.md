@@ -89,8 +89,27 @@ Medido em 30/10/2026 (v3.50.0), conta **operador** com o controle de máquinas l
 `import nexos` dá as ferramentas como funções (`nexos.web_search(query="...")`,
 `nexos.search(...)`, `nexos.rodar_comando(...)`); `nexos.ferramentas()` lista as disponíveis.
 Cada chamada passa pela mesma checagem de permissão de quem pediu, e volta na resposta com
-nome, ok e tempo. Teto de 120 s (parâmetro `segundos`), saída cortada em 120 KB.
+nome, ok e tempo. Tetos (os mesmos números que a descrição da tool mostra, lidos de
+`src/config.ts`): **120 s** por execução (parâmetro `segundos`, de 5 a 600), **512 MB** de
+espaço virtual por processo (`NEXOS_SANDBOX_MEM_MB`), saída cortada em 120.000 caracteres.
 Só de operador.
+
+**Quando o script para, a resposta diz por quê (3.87.0, T064).** Antes, estouro de tempo
+chegava como `codigo: null` com `erro: ""` (o `SIGKILL` não deixava rastro — a pista só
+existia no log do servidor) e estouro de memória chegava como traceback cru do Python. Agora
+a resposta traz **`causa: "tempo" | "memoria" | "sinal"`** (ou `null`, quando o script terminou
+sozinho) e o `erro` começa nomeando o teto estourado com o remédio junto: tempo → processar
+em partes, gravar avanço em `scripts/saida`, chamar de novo com `segundos=` maior; memória →
+`load_workbook(arquivo, read_only=True)` / `write_only=True`, uma aba ou bloco de linhas por
+vez (pandas e numpy reservam muito mais espaço virtual do que usam de RAM); `sinal` → o
+processo morreu sem dizer por quê, que em regra é a RAM do container acabando (o nexos está
+`MemLimit=0` na VPS). O traceback, quando existe, continua dentro de `erro`, depois do aviso.
+Vem também `tetos: {seg, mem_mb}` — o `seg` é o que valeu naquela chamada. Mecânica por baixo
+(lido em `src/sandbox.ts`): o relógio dos segundos é do próprio Node, que marca a causa e manda
+o `SIGKILL` (`:728-732`); para a memória, um `sys.excepthook` no script avisa o servidor pelo
+fd 3 antes de o traceback subir (`:230-236`), cobrindo `MemoryError` **e** `OSError(ENOMEM)`
+(como numpy/mmap estouram) — o Node espera até 250 ms por esse aviso antes de classificar
+(`:745-749`), e o regex do traceback ficou como reserva.
 
 **Isolamento (v3.53)** — o script roda como um usuário próprio por conta (uid 20000–29999),
 nunca root:
