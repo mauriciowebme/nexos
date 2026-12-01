@@ -5810,6 +5810,86 @@ await bloco(t, "v3.6: máquinas por usuário — hub WS, pareamento, run, escopo
     f.fechar("explorador-3.85");
   });
 
+  /* T064 (dono, 30/11): "quando um erro acontece, o que devo responder?" — o modelo precisa
+     saber QUAL teto estourou e o que fazer para caber. Antes: estouro de TEMPO chegava mudo
+     (`erro: ""`; a frase que explicava era um `log()` do servidor, invisível para quem chamou)
+     e MEMÓRIA chegava como traceback cru, sem dizer o teto nem o caminho que cabe nele. */
+  await bloco(t, "v3.87: T064 — o sandbox diz QUAL teto estourou e o que fazer", async () => {
+    const f = fiscal();
+    const rpcPy = (codigo: string, extras: Record<string, unknown> = {}) =>
+      call("POST", "/mcp", {
+        key: OPKEY,
+        corpo: {
+          jsonrpc: "2.0",
+          id: 1,
+          method: "tools/call",
+          params: { name: "rodar_python", arguments: { codigo, ...extras } },
+        },
+      });
+    const corpo = (r: any) => {
+      const bruto = r.json?.result?.content?.[0]?.text ?? "";
+      try {
+        return JSON.parse(bruto);
+      } catch {
+        return {};
+      }
+    };
+    /* Os tetos moram em src/config.ts. Aqui o contrato é "descrição e resposta batem com o
+       código": mudar o número e esquecer a descrição deixa este bloco vermelho. */
+    const config = readFileSync(join(__dirname, "..", "src", "config.ts"), "utf8");
+    const TETO_SEG = Number(/TETO_SANDBOX_SEG = int\("NEXOS_SANDBOX_TETO_SEG", (\d+)\)/.exec(config)?.[1] ?? 0);
+    const TETO_MEM = Number(/TETO_SANDBOX_MEM_MB = int\("NEXOS_SANDBOX_MEM_MB", (\d+)\)/.exec(config)?.[1] ?? 0);
+    f.check("v3.87 T064 os tetos foram lidos do código (não chutados)", TETO_SEG > 0 && TETO_MEM > 0, `${TETO_SEG}s|${TETO_MEM}MB`);
+
+    /* 1. quem termina sozinho não ganha causa nenhuma — não gritamos à toa */
+    let s = corpo(await rpcPy("print(2+2)"));
+    f.check(
+      "v3.87 T064 script normal: causa nula e os tetos na resposta",
+      s.ok === true && s.causa == null && s.tetos?.mem_mb === TETO_MEM && s.tetos?.seg === TETO_SEG,
+      JSON.stringify(s).slice(0, 240),
+    );
+
+    /* 2. TEMPO: quem mata somos nós. Vale o teto do parâmetro, não o padrão. */
+    s = corpo(await rpcPy("import time\nwhile True:\n    time.sleep(0.05)", { segundos: 6 }));
+    f.check("v3.87 T064 tempo: ok=false e causa=tempo", s.ok === false && s.causa === "tempo", JSON.stringify(s).slice(0, 240));
+    f.check(
+      "v3.87 T064 tempo: nomeia o teto que VALE (o do segundos=6, não o padrão)",
+      /TEMPO ESGOTADO/.test(String(s.erro)) && /passou de 6s/.test(String(s.erro)),
+      String(s.erro).slice(0, 300),
+    );
+    f.check(
+      "v3.87 T064 tempo: receita (partes + scripts/saida + pedir mais tempo)",
+      /scripts\/saida/.test(String(s.erro)) && /segundos=<ate 600>/.test(String(s.erro)) && /Nao repita a mesma chamada/.test(String(s.erro)),
+      String(s.erro).slice(0, 500),
+    );
+    f.check("v3.87 T064 tempo não é vendido como memória", !/MEMORIA ESGOTADA/.test(String(s.erro)), String(s.erro).slice(0, 120));
+
+    /* 3. MEMÓRIA: o filho avisa pelo fd 3 (excepthook) e o texto traz o teto + openpyxl read_only */
+    s = corpo(await rpcPy("x = bytearray(900*1024*1024)\nprint('alocou')"));
+    f.check("v3.87 T064 memoria: causa=memoria", s.ok === false && s.causa === "memoria", JSON.stringify(s).slice(0, 240));
+    f.check(
+      "v3.87 T064 memoria: cita o teto do código e o remédio streaming",
+      /MEMORIA ESGOTADA/.test(String(s.erro)) && String(s.erro).includes(`${TETO_MEM} MB`) && /read_only=True/.test(String(s.erro)),
+      String(s.erro).slice(0, 500),
+    );
+    f.check("v3.87 T064 memoria: o traceback cru continua na resposta (prova não some)", /MemoryError/.test(String(s.erro)), String(s.erro).slice(0, 160));
+    f.check("v3.87 T064 memoria não é vendido como tempo", !/TEMPO ESGOTADO/.test(String(s.erro)), String(s.erro).slice(0, 120));
+
+    /* 4. a descrição da tool carrega os MESMOS números do código: é o texto que o modelo lê
+          ANTES de escrever o script — número velho faz ele escolher o caminho errado na largada */
+    const lista = await call("POST", "/mcp", { key: OPKEY, corpo: { jsonrpc: "2.0", id: 1, method: "tools/list" } });
+    const desc = String((lista.json?.result?.tools ?? []).find((x: any) => x.name === "rodar_python")?.description ?? "");
+    f.check("v3.87 T064 descrição diz o teto de tempo do código", desc.includes(`${TETO_SEG}s`), desc.slice(0, 160));
+    f.check("v3.87 T064 descrição diz o teto de memória do código", desc.includes(`${TETO_MEM} MB`), desc.slice(0, 160));
+    f.check(
+      "v3.87 T064 descrição ensina planilha grande e avisa que a resposta traz a causa",
+      /read_only=True/.test(desc) && /campo causa/.test(desc),
+      desc.slice(0, 300),
+    );
+
+    f.fechar("sandbox-3.87");
+  });
+
   await bloco(t, "freio de força bruta (último: bloqueia o IP)", async () => {
     const f = fiscal();
     for (let i = 0; i < 10; i++) {
