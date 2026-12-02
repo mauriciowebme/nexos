@@ -1078,8 +1078,16 @@ async function gitRemoto(ctx: Ctx, args: Record<string, unknown>): Promise<unkno
         "$gargs = @(" + arr + ")\n" +
         "$oi = & git @gargs 2>&1\n" +
         "$ec = $LASTEXITCODE\n" +
-        "$out = (($oi | Out-String).TrimEnd() + \"`nEXIT=\" + $ec)\n" +
-        "$texto = ($out | Out-String).TrimEnd()\n" +
+        /* PowerShell 5.1 embrulha o stderr de programa externo em ErrorRecord e o
+           Out-String imprime a moldura ("No linha:5 caractere:7 ... CategoryInfo").
+           O texto útil está em .Exception.Message — é ele que vai para a saída. */
+        "$sb = New-Object System.Text.StringBuilder\n" +
+        "foreach ($x in @($oi)) {\n" +
+        "  if ($x -is [System.Management.Automation.ErrorRecord]) { [void]$sb.AppendLine([string]$x.Exception.Message) }\n" +
+        "  else { [void]$sb.AppendLine([string]$x) }\n" +
+        "}\n" +
+        "$out = ($sb.ToString().TrimEnd() + \"`nEXIT=\" + $ec)\n" +
+        "$texto = $out\n" +
         "Write-Output ([Convert]::ToBase64String([Text.Encoding]::UTF8.GetBytes($texto)))\n",
     );
   } else {
