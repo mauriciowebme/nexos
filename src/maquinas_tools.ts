@@ -382,7 +382,10 @@ async function escreverArquivo(ctx: Ctx, args: Record<string, unknown>): Promise
     uploads.delete(chave); // a chave da viagem morreu junto com a escrita
   }
   if (res.exit !== 0) throw new HttpError(502, `escrita falhou (exit=${res.exit}): ${stderrLimpo(res)}`);
-  const ultimo = (saida(ctx.so, res).split("\n").pop() ?? "").trim();
+  /* 3.91.4: quando o shell devolvia uma linha em branco no fim, o "último pedaço"
+     não era o tamanho e a tool respondia bytes_no_arquivo=null mesmo tendo gravado. */
+  const linhas = saida(ctx.so, res).split("\n").map((l) => l.trim()).filter(Boolean);
+  const ultimo = [...linhas].reverse().find((l) => /^\d+$/.test(l)) ?? "";
   return { ok: true, host: ctx.host, caminho, bytes_no_arquivo: /^\d+$/.test(ultimo) ? Number(ultimo) : null, append };
 }
 
@@ -422,6 +425,28 @@ async function buscarArquivos(ctx: Ctx, args: Record<string, unknown>): Promise<
   return { ok: true, host: ctx.host, raiz, nome, conteudo: conteudo || null, total: arquivos.length, truncado: arquivos.length >= mx, arquivos };
 }
 
+/** 3.91.4 — a resposta do grep vinha com ruído que atrapalha quem lê:
+ *  linha de contexto vazia (numerada e sem texto) e a MESMA linha duas vezes
+ *  quando dois achados são vizinhos (a linha do segundo é contexto do primeiro).
+ *  Aqui some o vazio e a repetição; o achado em si nunca é descartado. */
+export function limparSaidaGrep(txt: string): string {
+  const vistas = new Set<string>();
+  const saida: string[] = [];
+  for (const linha of txt.split("\n")) {
+    if (!linha.trim()) continue;
+    const m = /^(.+?):(\d+)([:-])/.exec(linha);
+    if (m) {
+      const resto = linha.slice(m[0].length).replace(/^\|\s?/, "").trim();
+      if (m[3] === "-" && !resto) continue;
+      const chave = `${m[1]}:${m[2]}`;
+      if (vistas.has(chave)) continue;
+      vistas.add(chave);
+    }
+    saida.push(linha);
+  }
+  return saida.join("\n");
+}
+
 async function grepRemoto(ctx: Ctx, args: Record<string, unknown>): Promise<unknown> {
   const raiz = S(args.raiz);
   const padrao = S(args.padrao);
@@ -447,10 +472,12 @@ async function grepRemoto(ctx: Ctx, args: Record<string, unknown>): Promise<unkn
       "foreach ($h in $hits) {\n" +
       /* 3.91.2: a linha de contexto vinha só com "| texto" — em busca de vários
          arquivos não dava para saber de QUAL arquivo era. Agora leva arquivo:linha. */
-      "  $pre = @($h.Context.PreContext)\n" +
+      /* 3.91.4: sem -Context o PreContext é $null e @($null) vira 1 item vazio —
+         saía uma linha "arquivo:linha-| " fantasma antes de cada achado. */
+      "  $pre = @($h.Context.PreContext) | Where-Object { $null -ne $_ }\n" +
       "  for ($i=0; $i -lt $pre.Count; $i++) { $ln = $h.LineNumber - $pre.Count + $i; $sb.Add(('{0}:{1}-| {2}' -f $h.Path, [Math]::Max(1, $ln), $pre[$i])) }\n" +
       '  $sb.Add("$($h.Path):$($h.LineNumber): $($h.Line)")\n' +
-      "  $pos = @($h.Context.PostContext)\n" +
+      "  $pos = @($h.Context.PostContext) | Where-Object { $null -ne $_ }\n" +
       "  for ($i=0; $i -lt $pos.Count; $i++) { $ln = $h.LineNumber + 1 + $i; $sb.Add(('{0}:{1}-| {2}' -f $h.Path, $ln, $pos[$i])) }\n" +
       "}\n" +
       '$out = (($sb -join "`n") + "`nTOTAL=$($hits.Count)")\n',
@@ -462,7 +489,7 @@ async function grepRemoto(ctx: Ctx, args: Record<string, unknown>): Promise<unkn
     );
   }
   const res = await exec(ctx, cmd, esperaDe(args, 120));
-  const achados = saida(ctx.so, res);
+  const achados = limparSaidaGrep(saida(ctx.so, res));
   /* T071 (3.89.0): `grep` que ACHOU saía 502 porque o exit do PowerShell vinha ≠ 0 — a tool
      jogava fora a lista inteira de ocorrências. Agora só é erro quando não há saída nenhuma. */
   if (res.exit !== 0 && !achados.trim())
@@ -1045,16 +1072,28 @@ async function gitRemoto(ctx: Ctx, args: Record<string, unknown>): Promise<unkno
     throw new HttpError(409, `git ${acao} exige confirmar=true (governanca) — nada foi feito`);
   if (!repo) throw new HttpError(422, "repo obrigatorio");
   const path = S(args.path).trim();
+  /* 3.91.4: `path` com dois arquivos ia como UM único caminho e o git respondia
+     "pathspec ... did not match any files". Agora vira uma lista de caminhos
+     (espaço, vírgula ou ponto e vírgula; trecho entre aspas continua inteiro). */
+  const caminhos = (() => {
+    if (Array.isArray(args.path)) return args.path.map((x) => String(x).trim()).filter(Boolean);
+    if (!path) return [] as string[];
+    const out: string[] = [];
+    const re = /"([^"]+)"|'([^']+)'|([^\s,;]+)/g;
+    let m: RegExpExecArray | null;
+    while ((m = re.exec(path))) out.push(m[1] ?? m[2] ?? m[3]);
+    return out;
+  })();
   const ref = S(args.ref).trim();
   const msg = S(args.mensagem);
   let ga: string[];
   if (acao === "status") ga = ["status", "--porcelain", "-b"];
-  else if (acao === "diff") ga = ["diff", ...(path ? ["--", path] : [])];
+  else if (acao === "diff") ga = ["diff", ...(caminhos.length ? ["--", ...caminhos] : [])];
   else if (acao === "log") ga = ["log", "--oneline", "-n", String(Math.max(1, Math.min(50, /^\d+$/.test(ref) ? Number(ref) : 15)))];
   else if (acao === "branches") ga = ["branch", "-a"];
   else if (acao === "add") {
-    if (!path) throw new HttpError(422, "add exige path (caminho relativo no repo)");
-    ga = ["add", "--", path];
+    if (!caminhos.length) throw new HttpError(422, "add exige path (caminho relativo no repo)");
+    ga = ["add", "--", ...caminhos];
   } else if (acao === "commit") {
     if (!msg.trim()) throw new HttpError(422, "commit exige mensagem");
     ga = ["commit", "-m", msg.slice(0, 500)];

@@ -6258,6 +6258,79 @@ await bloco(t, "v3.6: máquinas por usuário — hub WS, pareamento, run, escopo
     f.fechar("ferramentas-3.91");
   });
 
+  await bloco(t, "ferramentas 3.91.4: grep sem linha fantasma e escrita que devolve o tamanho", async () => {
+    const f = fiscal();
+    const CONTAINER = process.env.CONTAINER ?? "";
+
+    /* máquina falsa que devolve o que o Windows devolve de verdade:
+       - resposta de Select-String com contexto VAZIO (linha numerada e sem texto)
+         e com a linha do 2º achado repetida como contexto do 1º
+       - resposta de escrita terminando em linha em branco depois do tamanho */
+    const FAKE = [
+      'const WebSocket=require("/app/node_modules/ws");',
+      'const token=process.env.FA14_TOKEN||"",host=process.env.FA14_HOST||"maq";',
+      'const ws=new WebSocket(process.env.FA14_URL||"ws://127.0.0.1:8000/maquina/ws");',
+      'const dec=(c)=>{const i=c.indexOf("-EncodedCommand");if(i<0)return c;const t=c.slice(i+15).trim();try{return Buffer.from(t,"base64").toString("utf16le")}catch{return c}};',
+      'ws.on("open",()=>ws.send(JSON.stringify({token,host,os:"windows",user:"suite"})));',
+      'ws.on("message",(b)=>{let m={};try{m=JSON.parse(String(b))}catch{return}',
+      'if(typeof m.cmd!=="string")return;',
+      'const c=dec(m.cmd);',
+      'if(c.includes("Select-String")){',
+      'ws.send(JSON.stringify({exit:0,stdout:"C:\\\\d\\\\a.js:10-|\\nC:\\\\d\\\\a.js:11: linha boa\\nC:\\\\d\\\\a.js:11-|\\nC:\\\\d\\\\a.js:12: outra\\nC:\\\\d\\\\a.js:12-|\\nTOTAL=2",stderr:""}));return}',
+      'if(c.includes("git")){const b=Buffer.from(c.replace(/\\s+/g," ").slice(0,900)+"\\nEXIT=0","utf8").toString("base64");ws.send(JSON.stringify({exit:0,stdout:b,stderr:""}));return}',
+      'ws.send(JSON.stringify({exit:0,stdout:"1234\\r\\n\\r\\n",stderr:""}))});',
+      'ws.on("error",()=>{});',
+    ].join("");
+    execFileSync("docker", ["exec", "-i", CONTAINER, "sh", "-c", "cat > /app/maq3914.js"], { input: FAKE });
+    let r = await call("POST", "/maquinas", { key: TESTKEY, corpo: { nome: "ver-3914" } });
+    const par = String(r.json?.token ?? "");
+    execFileSync("docker", ["exec", "-d", CONTAINER, "sh", "-c",
+      `FA14_TOKEN='${par}' FA14_HOST='ver-3914' node /app/maq3914.js`]);
+    const DB = process.env.DBCONTAINER ?? CONTAINER.replace("-nexos-1", "-nexos-db-1").replace("-api-", "-db-");
+    let pronto = "";
+    for (let i = 0; i < 40; i++) {
+      pronto = execFileSync("docker", ["exec", DB, "sh", "-c",
+        "psql -U \"$POSTGRES_USER\" -d \"$POSTGRES_DB\" -tAc \"SELECT coalesce(so,'') FROM maquinas WHERE host='ver-3914'\""],
+        { encoding: "utf8" }).trim();
+      if (pronto === "windows") break;
+      await dormir(300);
+    }
+
+    /* (1) grep: some o contexto vazio e a repetição; o achado fica */
+    r = await call("POST", "/mcp", { key: TESTKEY, corpo: { jsonrpc: "2.0", id: 410, method: "tools/call",
+      params: { name: "grep_remoto", arguments: { host: "ver-3914", raiz: "C:\\d", padrao: "linha" } } } });
+    const txtGrep = String(r.json?.result?.content?.[0]?.text ?? "");
+    const corpoGrep = JSON.parse(txtGrep || "{}");
+    const linhasGrep = String(corpoGrep.resumo ?? "").split("\n");
+    const fantasmas = linhasGrep.filter((l) => /^\S+:\d+-\|\s*$/.test(l));
+    const repetidas = linhasGrep.filter((l, i) => l && linhasGrep.indexOf(l) !== i);
+    f.check("v3.91.4 grep sem linha de contexto vazia",
+      fantasmas.length === 0, `fantasmas=${fantasmas.length} ${fantasmas[0] ?? ""}`);
+    f.check("v3.91.4 grep sem linha repetida entre achados vizinhos",
+      repetidas.length === 0, `${repetidas.length} repetida(s): ${repetidas[0] ?? ""}`);
+    f.check("v3.91.4 grep mantém os dois achados",
+      /linha boa/.test(String(corpoGrep.resumo)) && /outra/.test(String(corpoGrep.resumo)), String(corpoGrep.resumo).slice(0, 120));
+
+    /* (2) escrita: tamanho é lido mesmo com linha em branco no fim da saída */
+    r = await call("POST", "/mcp", { key: TESTKEY, corpo: { jsonrpc: "2.0", id: 411, method: "tools/call",
+      params: { name: "escrever_arquivo", arguments: { host: "ver-3914", caminho: "C:\\d\\novo.txt", conteudo: "abc" } } } });
+    const txtEsc = String(r.json?.result?.content?.[0]?.text ?? "");
+    let esc: any = {};
+    try { esc = JSON.parse(txtEsc); } catch { esc = {}; }
+    f.check("v3.91.4 escrita devolve bytes_no_arquivo (não null)",
+      typeof esc.bytes_no_arquivo === "number" && esc.bytes_no_arquivo === 1234, JSON.stringify(esc).slice(0, 160));
+
+    /* (3) git add com vários caminhos: cada um vai como argumento próprio */
+    r = await call("POST", "/mcp", { key: TESTKEY, corpo: { jsonrpc: "2.0", id: 412, method: "tools/call",
+      params: { name: "git_remoto", arguments: { host: "ver-3914", repo: "C:\\d", acao: "add", path: "a.js b.js" } } } });
+    const txtAdd = String(r.json?.result?.content?.[0]?.text ?? "");
+    f.check("v3.91.4 add com dois caminhos separa cada um",
+      /'a\.js'/.test(txtAdd) && /'b\.js'/.test(txtAdd) && !/a\.js b\.js/.test(txtAdd), txtAdd.slice(0, 200));
+
+    execFileSync("docker", ["exec", CONTAINER, "sh", "-c", "pkill -f '[m]aq3914.js' || true"]);
+    f.fechar("ferramentas-3.91.4");
+  });
+
   await bloco(t, "freio de força bruta (último: bloqueia o IP)", async () => {
     const f = fiscal();
     for (let i = 0; i < 10; i++) {
