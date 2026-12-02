@@ -303,7 +303,13 @@ async function lerArquivo(ctx: Ctx, args: Record<string, unknown>): Promise<unkn
      repetia a mesma chamada pagando 53 s por tentativa. */
   if (res.exit === -124)
     throw new HttpError(504, `leitura sem resposta em 53s — reduza 'limite' (ex.: 200000) ou use 'offset'; nao existe 'timeout' nesta ferramenta`);
-  if (res.exit !== 0) throw new HttpError(502, `leitura falhou (exit=${res.exit}): ${stderrLimpo(res)}`);
+  if (res.exit !== 0) {
+    const txt = stderrLimpo(res) || saida(ctx.so, res);
+    /* 3.91.2: arquivo que não existe é erro de uso (422) — e a mensagem do PowerShell
+       ("Exceção ao chamar OpenRead…") não ajuda ninguém. Medido na JPPC em 02/12. */
+    if (arquivoAusente(txt)) throw new HttpError(422, `ler_arquivo: arquivo nao existe nesta maquina: ${caminho}`);
+    throw new HttpError(502, `leitura falhou (exit=${res.exit}): ${txt}`);
+  }
   const linhas = String(res.stdout).split("\n");
   const cab = (linhas[0] ?? "").trim().split(/\s+/);
   const tamanho = Number(cab[0]);
@@ -439,9 +445,13 @@ async function grepRemoto(ctx: Ctx, args: Record<string, unknown>): Promise<unkn
       " -ErrorAction SilentlyContinue" + sens + ` | Select-Object -First ${mx})\n` +
       "$sb = New-Object System.Collections.Generic.List[string]\n" +
       "foreach ($h in $hits) {\n" +
-      "  foreach ($pre in $h.Context.PreContext) { $sb.Add('  | ' + $pre) }\n" +
+      /* 3.91.2: a linha de contexto vinha só com "| texto" — em busca de vários
+         arquivos não dava para saber de QUAL arquivo era. Agora leva arquivo:linha. */
+      "  $pre = @($h.Context.PreContext)\n" +
+      "  for ($i=0; $i -lt $pre.Count; $i++) { $ln = $h.LineNumber - $pre.Count + $i; $sb.Add(('{0}:{1}-| {2}' -f $h.Path, [Math]::Max(1, $ln), $pre[$i])) }\n" +
       '  $sb.Add("$($h.Path):$($h.LineNumber): $($h.Line)")\n' +
-      "  foreach ($pos in $h.Context.PostContext) { $sb.Add('  | ' + $pos) }\n" +
+      "  $pos = @($h.Context.PostContext)\n" +
+      "  for ($i=0; $i -lt $pos.Count; $i++) { $ln = $h.LineNumber + 1 + $i; $sb.Add(('{0}:{1}-| {2}' -f $h.Path, $ln, $pos[$i])) }\n" +
       "}\n" +
       '$out = (($sb -join "`n") + "`nTOTAL=$($hits.Count)")\n',
     );
@@ -540,8 +550,11 @@ async function editarNoLocal(ctx: Ctx, args: Record<string, unknown>): Promise<u
     cmd = shCmd("python3 -c " + sq(code));
   }
   const res = await exec(ctx, cmd, esperaDe(args, 60));
-  if (res.exit !== 0)
-    throw new HttpError(502, `editar_no_local: ${(saida(ctx.so, res) || stderrLimpo(res)).slice(0, 200)}`);
+  if (res.exit !== 0) {
+    const txt = (saida(ctx.so, res) || stderrLimpo(res)).slice(0, 200);
+    /* 3.91.2: "0 ocorrencias" e "MULTIPLOS" são erro de uso, não servidor — 422 */
+    throw new HttpError(statusEdicaoLocal(txt), `editar_no_local: ${txt}`);
+  }
   return { ok: true, host: ctx.host, caminho, resumo: saida(ctx.so, res).slice(0, 2000) };
 }
 
@@ -1018,6 +1031,11 @@ async function sessao(ctx: Ctx, args: Record<string, unknown>): Promise<unknown>
   return { ok: true, host: ctx.host, sessao: nome, pasta, resumo: `SESSAO ABERTA — use rodar_comando/rodar_lote com sessao="${nome}"` };
 }
 
+/* 3.91.2: o que o git/edição responderam quer dizer — mora em git_veredito.ts
+   (sem dependências) para ser testado direto. */
+import { vereditoGit, statusEdicaoLocal, limparRuidoGit, arquivoAusente } from "./git_veredito.js";
+export { vereditoGit, statusEdicaoLocal, limparRuidoGit, arquivoAusente };
+
 async function gitRemoto(ctx: Ctx, args: Record<string, unknown>): Promise<unknown> {
   const repo = S(args.repo);
   const acao = S(args.acao);
@@ -1049,7 +1067,21 @@ async function gitRemoto(ctx: Ctx, args: Record<string, unknown>): Promise<unkno
   let cmd: string;
   if (ctx.so === "windows") {
     const arr = base.map((x) => `'${pq(x)}'`).join(",");
-    cmd = psOut("[Console]::OutputEncoding=[Text.Encoding]::UTF8\n$gargs = @(" + arr + ")\n$oi = & git @gargs 2>&1\n$out = (($oi | Out-String).TrimEnd() + \"`nEXIT=$LASTEXITCODE\")\n");
+    /* 3.91.2: o psOut liga $ErrorActionPreference='Stop' e isso transformava QUALQUER
+       escrita do git no stderr (aviso de LF/CRLF, "fatal" de repo sem commit) em
+       NativeCommandError — `git diff` e `git log` voltavam 502 sem entregar o texto,
+       mesmo com o git tendo respondido certo. Aqui o git roda com Continue, o código
+       de saída é capturado logo depois e viaja no próprio texto. */
+    cmd = psEncoded(
+      "$ErrorActionPreference='Continue'\n" +
+        "[Console]::OutputEncoding=[Text.Encoding]::UTF8\n" +
+        "$gargs = @(" + arr + ")\n" +
+        "$oi = & git @gargs 2>&1\n" +
+        "$ec = $LASTEXITCODE\n" +
+        "$out = (($oi | Out-String).TrimEnd() + \"`nEXIT=\" + $ec)\n" +
+        "$texto = ($out | Out-String).TrimEnd()\n" +
+        "Write-Output ([Convert]::ToBase64String([Text.Encoding]::UTF8.GetBytes($texto)))\n",
+    );
   } else {
     cmd = shCmd(`{ git ${base.map(sq).join(" ")} 2>&1; echo "EXIT=$?"; } | tail -c 60000`);
   }
@@ -1058,12 +1090,11 @@ async function gitRemoto(ctx: Ctx, args: Record<string, unknown>): Promise<unkno
      É erro de uso, não de servidor: 422 curto, sem ruído. O PS sai != 0 por causa do
      NativeCommandError, então a detecção tem de vir ANTES do 502. */
   const brutoErro = semRuidoPs(`${saida(ctx.so, res)}\n${stderrLimpo(res, 800)}`);
-  if (/not a git repository|not a git dir|n[ãa]o [ée] um reposit[óo]rio/i.test(brutoErro))
-    throw new HttpError(422, `git_remoto: '${repo}' nao e repositorio git (nenhum .git encontrado) — nada foi executado`);
-  /* v3.43: máquina SEM git instalado (DESKTOP-0NTAOUP) devolvia 502 com o CLIXML cru
-     ("&amp; : O termo 'git' não é reconhecido"). É ambiente, não servidor: 422 curto. */
-  if (/n[ãa]o [ée] reconhecid|not recognized|command not found/i.test(brutoErro))
+  const veredito = vereditoGit(brutoErro);
+  if (veredito === "sem-git")
     throw new HttpError(422, `git_remoto: git nao esta instalado nesta maquina — nada foi executado`);
+  if (veredito === "nao-repo")
+    throw new HttpError(422, `git_remoto: '${repo}' nao e repositorio git (nenhum .git encontrado) — nada foi executado`);
   if (res.exit !== 0) throw new HttpError(502, `git_remoto falhou (exit=${res.exit}): ${brutoErro.slice(0, 200)}`);
   let txt = saida(ctx.so, res);
   let exitCode = -1;
@@ -1072,10 +1103,17 @@ async function gitRemoto(ctx: Ctx, args: Record<string, unknown>): Promise<unkno
     exitCode = Number(txt.slice(i + 5).trim());
     txt = txt.slice(0, i).replace(/\s+$/, "");
   }
+  /* 3.91.2: o aviso de fim de linha do Windows entrava no meio do diff. É ruído do
+     git, não resultado: sai da entrega (a edição preserva o EOL de qualquer forma). */
+  txt = limparRuidoGit(txt);
   /* T043: pasta que não é repositório virava 502 com o CLIXML cru do PowerShell na cara.
      É erro de uso, não de servidor: 422 curto, sem ruído. */
-  if (exitCode !== 0 && /not a git repository|not a git dir|n[ãa]o [ée] um reposit[óo]rio/i.test(txt))
+  if (exitCode !== 0 && vereditoGit(txt) === "nao-repo")
     throw new HttpError(422, `git_remoto: '${repo}' nao e repositorio git (nenhum .git encontrado) — nada foi executado`);
+  /* 3.91.2: repo recém-criado (git init sem primeiro commit) fazia o `log` estourar com
+     o fatal cru do git na cara do usuário. Repo vazio é estado normal: devolve vazio. */
+  if (exitCode !== 0 && acao === "log" && vereditoGit(txt) === "sem-commit")
+    return { ok: true, host: ctx.host, acao, exit: 0, saida: "", aviso: "repositorio ainda sem commits (git init sem primeiro commit)" };
   return { ok: exitCode === 0, host: ctx.host, acao, exit: exitCode, saida: txt.slice(0, 60000) };
 }
 

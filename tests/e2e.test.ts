@@ -1452,8 +1452,16 @@ test("nexos v2 — suíte completa", async (t) => {
     const chaveFinal80 = String(r.json?.chave ?? "");
     r = await call("POST", "/usuarios/suite-chave/chave", { key: TESTKEY });
     f.check("v3.80: o comum NÃO troca a chave de outra conta (403)", r.status === 403, r.texto.slice(0, 140));
-    r = await call("GET", "/gavetas", { key: chaveFinal80 });
-    f.check("v3.80: a recusa não derrubou a chave do dono", r.status === 200, r.status);
+    /* T070 (3.91.2): a recarga do cache é disparada logo depois do COMMIT, sem
+       esperar o SELECT — a janela de ~25 ms é contrato conhecido (tests/t070.test.ts).
+       Aqui a checagem era instantânea e caía nessa janela de vez em quando. Retry
+       curto, teto de 300 ms, como o T070 documenta. */
+    let rFinal80 = await call("GET", "/gavetas", { key: chaveFinal80 });
+    for (let t = 0; t < 6 && rFinal80.status !== 200; t++) {
+      await new Promise((ok) => setTimeout(ok, 50));
+      rFinal80 = await call("GET", "/gavetas", { key: chaveFinal80 });
+    }
+    f.check("v3.80: a recusa não derrubou a chave do dono", rFinal80.status === 200, rFinal80.status);
     r = await call("DELETE", "/usuarios/suite-chave", { key: OPKEY });
     f.check("v3.80: limpeza da conta de teste de chave", r.status === 200, r.texto.slice(0, 140));
 
