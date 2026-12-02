@@ -629,6 +629,8 @@ export const TOOLS: Tool[] = [
       texto: { type: "string", description: "texto para acao=escrever" },
       incluir_texto: { type: "boolean", description: "listar tambem elementos de texto (rotulos, itens) — para LER a tela, nao clicar" },
       espera: { type: "integer", description: "segundos esperando a janela aparecer (0..30)" },
+      pagina: { type: "integer", description: "listar: qual pagina (1 = primeira; padrao 1)" },
+      limite: { type: "integer", description: "listar: elementos por pagina (padrao 40, max 120)" },
       }, required: ["host", "acao", "janela"] },
   },
   {

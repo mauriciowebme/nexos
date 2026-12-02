@@ -1533,7 +1533,10 @@ async function guiUia(ctx: Ctx, args: Record<string, unknown>): Promise<unknown>
   if (nome) partes.push(`-nome64 '${pq(b64a(nome))}'`);
   if (texto) partes.push(`-texto64 '${pq(b64a(texto))}'`);
   if (args.incluir_texto) partes.push("-tx 1");
-  const res = await exec(ctx, psEncoded("$ErrorActionPreference='Stop'\n" + partes.join(" ") + "\n"), esperaDe(args, 90), 2000);
+  const qtd = Math.max(1, Math.min(120, Math.trunc(Number(args.limite ?? 40)) || 40));
+  const pagina = Math.max(1, Math.trunc(Number(args.pagina ?? 1)) || 1);
+  if (acao === "listar") partes.push(`-ini ${(pagina - 1) * qtd} -qtd ${qtd}`);
+  const res = await exec(ctx, psEncoded("$ErrorActionPreference='Stop'\n" + partes.join(" ") + "\n"), esperaDe(args, 90), 60000);
   if (res.exit !== 0) throw new HttpError(422, stderrLimpo(res, 400) || `script de GUI falhou (exit=${res.exit})`);
   const txt = saida(ctx.so, res);
   if (acao !== "listar") return { ok: true, host: ctx.host, acao, resumo: txt };
@@ -1548,9 +1551,17 @@ async function guiUia(ctx: Ctx, args: Record<string, unknown>): Promise<unknown>
       ativo: (c[2] ?? "") === "True", padroes: c[3] ?? "", retangulo: c[4] ?? "",
     }];
   });
+  /* v3.91.1: a listagem vem paginada — a saida da maquina era cortada em 2000 chars e uma
+     janela grande (Chrome: 183 controles) voltava pela metade, com o ultimo item quebrado. */
+  const total = Number(/elementos:\s*(\d+)/.exec(cab)?.[1] ?? elementos.length);
+  const mais = total > elementos.length;
   return {
     ok: true, host: ctx.host, acao, janela: cab, elementos,
-    resumo: `${cab} — ${elementos.length} elemento(s); clique/escreva por indice ou por nome`,
+    total,
+    resumo:
+      `${cab} — ${elementos.length} de ${total} elemento(s)` +
+      (mais ? `; ha mais: use pagina=${Math.floor((elementos[0]?.indice ?? 0) / Math.max(1, elementos.length)) + 2} (limite=${elementos.length}) para ver o resto` : "") +
+      `; clique/escreva por indice ou por nome`,
   };
 }
 

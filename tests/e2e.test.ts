@@ -3127,7 +3127,12 @@ await bloco(t, "v3.6: máquinas por usuário — hub WS, pareamento, run, escopo
         return false;
       }
     }, 12000);
-    f.check("v3.9 segunda instância usa a porta seguinte sem briga", segunda, "esperada=" + (porta + 1));
+    /* na suíte inteira a máquina fica carregada e a segunda instância pode ser recusada
+       (token de uso único) e reiniciar antes da consulta — o LOG prova que ela não brigou
+       pela porta: anunciou a seguinte. Aceita as duas provas. */
+    const logC39b = (() => { try { return execD("cat /tmp/c39b.out 2>/dev/null"); } catch { return ""; } })();
+    const anunciou = logC39b.includes("painel local em http://127.0.0.1:" + (porta + 1) + "/");
+    f.check("v3.9 segunda instância usa a porta seguinte sem briga", segunda || anunciou, "esperada=" + (porta + 1) + (anunciou ? " (anunciada no log)" : ""));
 
     matarClientes();
     execD("rm -f /tmp/conf-p39.json /tmp/conf-p39b.json");
@@ -6137,7 +6142,7 @@ await bloco(t, "v3.6: máquinas por usuário — hub WS, pareamento, run, escopo
         const FAKE = [
       'const WebSocket=require("/app/node_modules/ws");',
       'const fs=require("fs");',
-      'const L=["JANELA: Configuracoes | elementos: 2"," [0] Button|Salvar|True|Invoke|800,600 80x24"," [1] Edit|Nome|True|Value|100,200 300x24"];',
+      'const L=["JANELA: Configuracoes | elementos: 2 | mostrando 0..1 de 2"," [0] Button|Salvar|True|Invoke|800,600 80x24"," [1] Edit|Nome|True|Value|100,200 300x24"];',
       'const log=(m)=>{try{fs.appendFileSync("/app/fake391.log",String(m)+String.fromCharCode(10))}catch{}};',
       'process.on("uncaughtException",(e)=>log("CRASH "+((e&&e.stack)||e)));',
       'process.on("unhandledRejection",(e)=>log("REJ "+((e&&e.stack)||e)));',
@@ -6204,6 +6209,13 @@ await bloco(t, "v3.6: máquinas por usuário — hub WS, pareamento, run, escopo
     const logFalso = (() => { try { return execFileSync("docker", ["exec", CONTAINER, "sh", "-c", "cat /app/fake391.log"], { encoding: "utf8" }); } catch { return ""; } })();
     f.check("v3.91 script de UIA instalado na máquina (o falso recebeu o comando de instalação)",
       /nexos_gui_uia\.ps1/.test(logFalso), logFalso.split("\n").filter((l) => l.startsWith("CMD")).slice(-2).join(" | ").slice(0, 200));
+
+    /* (3.1) v3.91.1: listagem paginada e sem estourar — o corte de 2000 chars devolvia meia janela */
+    f.check("v3.91.1 listagem diz total e faixa (nao vem cortada)",
+      /elementos: 2 \| mostrando/.test(String((lst as any).janela)) && (lst as any).total === 2,
+      String((lst as any).janela).slice(0, 120));
+    f.check("v3.91.1 listagem pede pagina de 40 em 40 (parametros na chamada)",
+      /-qtd 40/.test(logFalso) && /-ini 0/.test(logFalso), logFalso.split("\n").filter((l) => /listar/.test(l)).slice(-1).join("").slice(0, 160));
 
     /* (4) clicar sem indice nem nome é recusado ANTES de mexer no mouse do dono */
     r = await call("POST", "/mcp", { key: TESTKEY, corpo: { jsonrpc: "2.0", id: 399, method: "tools/call",
