@@ -5,12 +5,16 @@
  * passa pelo funil único `rodar()` (interruptor geral, dono da máquina, fila, timeout,
  * auditoria). Nomes idênticos aos do túnel: quem usava o túnel usa igual.
  *
- * Fase 2 (ficam no túnel por enquanto): capturar_tela, gui, gui_uia, processo_longo,
- * baixar_arquivo, navegador — dependem de recursos do agente Go que o cliente Node
- * ainda não tem.
+ * Fase 2 concluída em 3.91.0: capturar_tela, baixar_arquivo, gui e gui_uia foram portados do
+ * túnel; ficam de fora `processo_longo` (o rodar_comando com background cobre) e `navegador`
+ * (CDP nativo depende de recurso do cliente Go que o cliente Node não tem).
  */
-import { randomBytes } from "node:crypto";
+import { randomBytes, createHash } from "node:crypto";
+import { existsSync, writeFileSync } from "node:fs";
+import { join } from "node:path";
+import { tmpdir } from "node:os";
 import { HttpError } from "./errors";
+import { GUI_UIA_PS } from "./gui_uia_ps";
 import type { Usuario } from "./config";
 import { rodar, alvoMaquina, soConectado, httpBaseDaMaquina, criarRecebimento, consumirRecebimento, corrigirSo } from "./maquinas";
 import { abrirAnexo, chaveDoEnvio, criarAnexo, idDoEnvio, mimePorNome, MAX_ANEXO, type AnexoMeta } from "./anexos";
@@ -1248,18 +1252,62 @@ async function capturarTela(ctx: Ctx, args: Record<string, unknown>): Promise<un
         "$bmp = New-Object System.Drawing.Bitmap $b.Width, $b.Height\n" +
         "$g = [System.Drawing.Graphics]::FromImage($bmp)\n" +
         "$g.CopyFromScreen($b.Location, [System.Drawing.Point]::Empty, $b.Size)\n" +
-        `$p = ${tmp}\n` +
-        "$bmp.Save($p, [System.Drawing.Imaging.ImageFormat]::Jpeg)\n" +
-        "$g.Dispose(); $bmp.Dispose()\n" +
-        "Write-Output $p\n",
+        /* v3.90.0 — com a estação na tela de login o CopyFromScreen devolve um quadro TODO
+           preto e a tool respondia "TELA CAPTURADA": parecia sucesso e não mostrava nada.
+           Agora o bloqueio (LogonUI) e o brilho (amostra 40×24) são medidos ANTES de salvar;
+           bloqueada ou preta, o script devolve SEM_IMAGEM e a resposta vira ok:false com o
+           motivo — nunca um anexo preto vendido como captura. */
+        "$bloq = 0; if (Get-Process LogonUI -ErrorAction SilentlyContinue) { $bloq = 1 }\n" +
+        "$max = 0\n" +
+        "$px = [Math]::Max(1, [int]($b.Width / 40)); $py = [Math]::Max(1, [int]($b.Height / 24))\n" +
+        "for ($x = 0; $x -lt $b.Width; $x += $px) { for ($y = 0; $y -lt $b.Height; $y += $py) {\n" +
+        "  $c = $bmp.GetPixel($x, $y); $v = [Math]::Max($c.R, [Math]::Max($c.G, $c.B)); if ($v -gt $max) { $max = $v } } }\n" +
+        "$preto = 0; if ($max -le 8) { $preto = 1 }\n" +
+        "Write-Output ('BLOQ=' + $bloq + ' PRETO=' + $preto + ' MAX=' + $max)\n" +
+        "Write-Output ('GEO=' + [int]$b.X + ',' + [int]$b.Y + ',' + [int]$b.Width + ',' + [int]$b.Height + ' PT=' + $bmp.Width + 'x' + $bmp.Height)\n" +
+        "if ($bloq -eq 1 -or $preto -eq 1) { $g.Dispose(); $bmp.Dispose(); Write-Output 'SEM_IMAGEM' } else {\n" +
+        `  $p = ${tmp}\n` +
+        "  $bmp.Save($p, [System.Drawing.Imaging.ImageFormat]::Jpeg)\n" +
+        "  $g.Dispose(); $bmp.Dispose()\n" +
+        "  Write-Output $p\n" +
+        "}\n",
     );
     const res = await exec(ctx, cmd, esperaDe(args, 60), 2000);
-    const caminho = saida(ctx.so, res).split("\n").pop()?.trim() ?? "";
+    const linhas = saida(ctx.so, res).split("\n").map((l) => l.trim()).filter(Boolean);
+    const caminho = linhas[linhas.length - 1] ?? "";
     if (res.exit !== 0 || !caminho) throw new HttpError(422, `nao consegui capturar a tela: ${stderrLimpo(res, 160)}`);
+    const flag = linhas.find((l) => l.startsWith("BLOQ=")) ?? "";
+    const bloqueada = /BLOQ=1/.test(flag);
+    const preto = /PRETO=1/.test(flag);
+    if (caminho === "SEM_IMAGEM" || bloqueada || preto) {
+      const brilho = Number((flag.match(/MAX=(\d+)/) ?? [])[1] ?? -1);
+      return {
+        ok: false, host: ctx.host, tela,
+        motivo: bloqueada ? "tela_bloqueada" : "quadro_preto",
+        tela_bloqueada: bloqueada, quadro_preto: preto, brilho_max: brilho,
+        resumo: bloqueada
+          ? "TELA BLOQUEADA — a maquina esta na tela de login (LogonUI) e a captura sai toda preta. Sem imagem util: destrave a maquina e tente de novo."
+          : `QUADRO PRETO — nenhum pixel aceso (brilho maximo ${brilho}/255): monitor desligado, app em tela preta ou sessao sem desktop. Sem imagem util.`,
+        dica: "Sem destravar a maquina: janelas (listar) mostra as janelas abertas e seus titulos; rodar_comando/processos mostram o que esta rodando.",
+      };
+    }
     const nome = `tela-${new Date().toISOString().replace(/[:.]/g, "-")}.jpg`;
     const meta = await enviarParaServidor(ctx, caminho, nome, "image/jpeg");
     await exec(ctx, psEncoded(`Remove-Item -LiteralPath '${pq(caminho)}' -Force -ErrorAction SilentlyContinue`), 20, 200);
-    return { ok: true, host: ctx.host, tela, anexo: meta, resumo: `TELA CAPTURADA (${Math.round(meta.bytes / 1024)} KB) — a imagem vai na conversa` };
+    /* v3.91: guarda a malha do print — é o que deixa `gui` clicar em coordenada de print
+       (origem='print') sem adivinhar escala. Só conta print BEM-SUCEDIDO e recente. */
+    const geo = /GEO=(-?\d+),(-?\d+),(\d+),(\d+)\s+PT=(\d+)x(\d+)/.exec(saida(ctx.so, res));
+    if (geo) {
+      ultimoPrint.set(ctx.host, {
+        ts: Date.now(), x: Number(geo[1]), y: Number(geo[2]), w: Number(geo[3]), h: Number(geo[4]),
+        pw: Number(geo[5]), ph: Number(geo[6]),
+      });
+    }
+    return {
+      ok: true, host: ctx.host, tela, anexo: meta,
+      resumo: `TELA CAPTURADA (${Math.round(meta.bytes / 1024)} KB) — a imagem vai na conversa`,
+      coordenadas: "para clicar em cima do print use gui com origem='print' e x,y na imagem mostrada",
+    };
   }
   /* Linux: precisa de X/Wayland com sessão gráfica */
   const tmp = `/tmp/nexos_tela_${Date.now()}.jpg`;
@@ -1408,12 +1456,189 @@ async function sha256DeArquivo(caminho: string): Promise<string> {
 
 /* ------------------------------------------------------------------ dispatch */
 
+/* ------------------------------------------------ GUI: clicar e digitar (v3.91)
+ * Portado do tunel aposentado com o comportamento provado em rua:
+ *  - `gui_uia` age por ELEMENTO (UI Automation): lista os controles da janela com indice,
+ *    nome, estado e padroes, e clica/escreve pelo indice ou por nome unico. Nao depende de
+ *    foco nem de DPI e funciona com a tela bloqueada (UIA nao precisa de desktop visivel).
+ *  - `gui` injeta entrada por COORDENADA (user32): clicar/duplo/digitar/teclas. Com
+ *    `origem: "print"` a coordenada vem do ultimo `capturar_tela` bem-sucedido da maquina.
+ * Preferir `gui_uia`; `gui` e para o que nao expoe UIA (jogo, tela 3D, app legado).
+ */
+
+/** geometria do ultimo print BEM-SUCEDIDO por host: clicar em coordenada de print sem
+ *  adivinhar escala/DPI. Vence em 15 min (print velho engana). */
+const ultimoPrint = new Map<
+  string,
+  { ts: number; x: number; y: number; w: number; h: number; pw: number; ph: number }
+>();
+
+/** versao do script de UIA ja instalada em cada host (uma instalacao por processo/versao) */
+const guiUiaInstalado = new Map<string, string>();
+
+/** instala o script de UIA na maquina pelo canal /maquina/u e devolve a expressao PS do caminho */
+async function instalarGuiUia(ctx: Ctx): Promise<string> {
+  const alvo = "(Join-Path $env:TEMP 'nexos_gui_uia.ps1')";
+  const hash = createHash("sha256").update(GUI_UIA_PS).digest("hex").slice(0, 12);
+  if (guiUiaInstalado.get(ctx.host) === hash) return alvo;
+  const base = ctx.httpBase();
+  if (!base) throw new HttpError(500, "maquina conectou sem Host de retorno — sem canal para instalar o script de GUI");
+  const arquivo = join(tmpdir(), `nexos_gui_uia_${hash}.ps1`);
+  if (!existsSync(arquivo)) writeFileSync(arquivo, GUI_UIA_PS, "utf8");
+  const chave = criarUploadDeArquivo(arquivo, `nexos_gui_uia_${hash}.ps1`, Buffer.byteLength(GUI_UIA_PS), ctx.host);
+  const url = `${base}/maquina/u?k=${chave}&host=${encodeURIComponent(ctx.host)}`;
+  const cmd = psEncoded(
+    "$ErrorActionPreference='Stop'\n" +
+      "$arq = Join-Path $env:TEMP 'nexos_gui_uia.ps1'\n" +
+      `curl.exe -sS --fail --retry 2 -o $arq '${pq(url)}'\n` +
+      "if ($LASTEXITCODE -ne 0) { throw 'download do script de GUI falhou (curl ' + $LASTEXITCODE + ')' }\n" +
+      "$sha = (Get-FileHash $arq -Algorithm SHA256).Hash.ToLower()\n" +
+      "Write-Output ('SHA256=' + $sha + ' BYTES=' + (Get-Item $arq).Length)\n",
+  );
+  const res = await exec(ctx, cmd, 90, 4000);
+  if (res.exit !== 0) throw new HttpError(422, `nao consegui instalar o script de GUI: ${stderrLimpo(res, 200)}`);
+  const baixado = saida(ctx.so, res);
+  if (!/^[0-9a-f]{64}$/i.test((/SHA256=([0-9a-f]+)/i.exec(baixado)?.[1] ?? ""))) {
+    throw new HttpError(502, `script de GUI nao chegou inteiro: ${baixado.slice(0, 120) || "sem resposta do Get-FileHash"}`);
+  }
+  guiUiaInstalado.set(ctx.host, hash);
+  return alvo;
+}
+
+async function guiUia(ctx: Ctx, args: Record<string, unknown>): Promise<unknown> {
+  const acao = S(args.acao).toLowerCase();
+  if (!["listar", "clicar", "escrever"].includes(acao)) {
+    throw new HttpError(422, "acao deve ser listar, clicar ou escrever");
+  }
+  const janela = S(args.janela);
+  if (!janela) throw new HttpError(422, "janela obrigatoria (trecho do titulo — janelas com acao=listar mostra os titulos)");
+  const texto = S(args.texto);
+  if (acao === "escrever" && !texto) throw new HttpError(422, "escrever exige texto");
+  if (ctx.so !== "windows") throw new HttpError(422, `gui_uia so roda em Windows (host ${ctx.host} e ${ctx.so})`);
+  const bruto = args.indice;
+  const idx = bruto === undefined || bruto === null || bruto === "" ? -1 : Math.trunc(Number(bruto));
+  const nome = S(args.nome);
+  if (acao !== "listar" && !(Number.isFinite(idx) && idx >= 0) && !nome) {
+    throw new HttpError(422, "clicar/escrever exigem indice (o de listar) ou nome do elemento");
+  }
+  const arq = await instalarGuiUia(ctx);
+  const b64a = (s: string) => Buffer.from(s, "utf8").toString("base64");
+  const espera = Math.max(0, Math.min(30, Number(args.espera ?? 0) || 0));
+  const partes = [
+    `& ${arq} -acao '${pq(acao)}'`,
+    `-janela64 '${pq(b64a(janela))}'`,
+    `-espera ${espera}`,
+    `-idx ${Number.isFinite(idx) ? idx : -1}`,
+  ];
+  if (nome) partes.push(`-nome64 '${pq(b64a(nome))}'`);
+  if (texto) partes.push(`-texto64 '${pq(b64a(texto))}'`);
+  if (args.incluir_texto) partes.push("-tx 1");
+  const res = await exec(ctx, psEncoded("$ErrorActionPreference='Stop'\n" + partes.join(" ") + "\n"), esperaDe(args, 90), 2000);
+  if (res.exit !== 0) throw new HttpError(422, stderrLimpo(res, 400) || `script de GUI falhou (exit=${res.exit})`);
+  const txt = saida(ctx.so, res);
+  if (acao !== "listar") return { ok: true, host: ctx.host, acao, resumo: txt };
+  const linhas = txt.split("\n").map((l) => l.trim()).filter(Boolean);
+  const cab = linhas[0] ?? "";
+  const elementos = linhas.slice(1).flatMap((ln) => {
+    const m = /^\[(\d+)\]\s*(.*)$/.exec(ln);
+    if (!m) return [];
+    const c = m[2].split("|");
+    return [{
+      indice: Number(m[1]), tipo: c[0] ?? "", nome: c[1] ?? "",
+      ativo: (c[2] ?? "") === "True", padroes: c[3] ?? "", retangulo: c[4] ?? "",
+    }];
+  });
+  return {
+    ok: true, host: ctx.host, acao, janela: cab, elementos,
+    resumo: `${cab} — ${elementos.length} elemento(s); clique/escreva por indice ou por nome`,
+  };
+}
+
+/** teclas aceitas por `gui` (mesma tabela do tunel) */
+const VK: Record<string, number> = {
+  ctrl: 0x11, shift: 0x10, alt: 0x12, win: 0x5b, enter: 0x0d, tab: 0x09, esc: 0x1b,
+  espaco: 0x20, dir: 0x27, esq: 0x25, cima: 0x26, baixo: 0x28, home: 0x24, fim: 0x23,
+  del: 0x2e, backspace: 0x08,
+};
+for (let i = 1; i <= 12; i++) VK[`f${i}`] = 0x6f + i;
+
+async function gui(ctx: Ctx, args: Record<string, unknown>): Promise<unknown> {
+  const acao = S(args.acao).toLowerCase();
+  if (!["clicar", "duplo", "digitar", "teclas"].includes(acao)) {
+    throw new HttpError(422, "acao deve ser clicar, duplo, digitar ou teclas");
+  }
+  if (ctx.so !== "windows") throw new HttpError(422, `gui so roda em Windows (host ${ctx.host} e ${ctx.so})`);
+  const cab =
+    "Add-Type -Namespace Win32 -Name GU -MemberDefinition '" +
+    '[System.Runtime.InteropServices.DllImport("user32.dll")] public static extern bool SetProcessDPIAware(); ' +
+    '[DllImport("user32.dll")] public static extern bool SetCursorPos(int x, int y); ' +
+    '[DllImport("user32.dll")] public static extern void mouse_event(int f, int dx, int dy, int d, IntPtr e); ' +
+    '[DllImport("user32.dll")] public static extern void keybd_event(byte vk, byte sc, int f, IntPtr e);\'\n' +
+    "[void][Win32.GU]::SetProcessDPIAware()\n";
+  let corpo = "";
+  if (acao === "clicar" || acao === "duplo") {
+    let x = Number(args.x);
+    let y = Number(args.y);
+    if (!Number.isFinite(x) || !Number.isFinite(y) || x < 0 || y < 0) {
+      throw new HttpError(422, "clicar/duplo exigem x e y (coordenadas REAIS da tela, ou origem='print')");
+    }
+    let marca = "";
+    if (S(args.origem).toLowerCase() === "print") {
+      const cap = ultimoPrint.get(ctx.host);
+      if (!cap || Date.now() - cap.ts > 15 * 60_000) {
+        throw new HttpError(422, "origem='print' exige um capturar_tela desta maquina nos ultimos 15 min (o print define a malha) — capture antes, ou passe coordenadas reais");
+      }
+      const px = x;
+      const py = y;
+      x = Math.round(cap.x + (px * cap.w) / cap.pw);
+      y = Math.round(cap.y + (py * cap.h) / cap.ph);
+      marca = ` (do print ${px},${py})`;
+    }
+    const botao = S(args.botao).toLowerCase() === "direito" ? "direito" : "esquerda";
+    const [down, up] = botao === "esquerda" ? [2, 4] : [8, 16];
+    const vezes = acao === "duplo" ? 2 : 1;
+    corpo += `[void][Win32.GU]::SetCursorPos(${Math.trunc(x)}, ${Math.trunc(y)})\n`;
+    for (let i = 0; i < vezes; i++) {
+      corpo +=
+        `[Win32.GU]::mouse_event(${down},0,0,0,[IntPtr]::Zero)\n` +
+        `[Win32.GU]::mouse_event(${up},0,0,0,[IntPtr]::Zero)\n` +
+        "Start-Sleep -Milliseconds 60\n";
+    }
+    corpo += `$out = '${acao.toUpperCase()} ${Math.trunc(x)},${Math.trunc(y)} botao ${botao}${pq(marca)}'\n`;
+  } else if (acao === "digitar") {
+    const texto = S(args.texto);
+    if (!texto) throw new HttpError(422, "digitar exige texto");
+    corpo +=
+      `Set-Clipboard -Value '${pq(texto)}'\n` +
+      "[Win32.GU]::keybd_event(17,0,0,[IntPtr]::Zero)\n" +
+      "[Win32.GU]::keybd_event(86,0,0,[IntPtr]::Zero)\n" +
+      "[Win32.GU]::keybd_event(86,0,2,[IntPtr]::Zero)\n" +
+      "[Win32.GU]::keybd_event(17,0,2,[IntPtr]::Zero)\n" +
+      `$out = 'DIGITADO ${texto.length} chars (colado via Ctrl+V)'\n`;
+  } else {
+    const combo = S(args.teclas).toLowerCase().split("+").map((p) => p.trim()).filter(Boolean);
+    const vks = combo.map((p) => {
+      if (VK[p] !== undefined) return VK[p];
+      if (p.length === 1 && /[a-z0-9]/.test(p)) return p.toUpperCase().charCodeAt(0);
+      throw new HttpError(422, `tecla desconhecida: ${p} (ctrl/alt/shift/win/enter/tab/esc/espaco/dir/esq/cima/baixo/home/fim/del/backspace/f1-f12/letra/numero)`);
+    });
+    if (!vks.length) throw new HttpError(422, "teclas vazio (ex.: 'ctrl+s')");
+    for (const vk of vks) corpo += `[Win32.GU]::keybd_event(${vk},0,0,[IntPtr]::Zero)\n`;
+    for (const vk of [...vks].reverse()) corpo += `[Win32.GU]::keybd_event(${vk},0,2,[IntPtr]::Zero)\n`;
+    corpo += `$out = 'TECLAS ${pq(S(args.teclas))}'\n`;
+  }
+  const res = await exec(ctx, psOut(cab + corpo), esperaDe(args, 45), 2000);
+  if (res.exit !== 0) throw new HttpError(422, stderrLimpo(res, 300) || `gui falhou (exit=${res.exit})`);
+  return { ok: true, host: ctx.host, acao, resumo: saida(ctx.so, res) };
+}
+
 export const NOMES_MAQUINA_TOOLS = [
   "listar_arquivos", "ler_arquivo", "escrever_arquivo", "buscar_arquivos", "grep_remoto",
   "editar_no_local", "estado_maquina", "processos", "janelas", "area_transferencia",
   "falar", "abrir", "servicos", "eventos", "rede", "esperar_arquivo", "power",
   "rodar_lote", "sessao", "git_remoto", "metricas",
   "capturar_tela", "baixar_arquivo", "copiar_arquivo", "enviar_para_maquina",
+  "gui", "gui_uia",
 ] as const;
 
 type Fn = (ctx: Ctx, args: Record<string, unknown>) => Promise<unknown>;
@@ -1425,7 +1650,7 @@ const TABELA: Record<string, Fn> = {
   esperar_arquivo: esperarArquivo, power, rodar_lote: rodarLote, sessao, git_remoto: gitRemoto,
   metricas: (ctx) => metricas(ctx),
   capturar_tela: capturarTela, baixar_arquivo: baixarArquivo, copiar_arquivo: copiarArquivo,
-  enviar_para_maquina: enviarParaMaquina,
+  enviar_para_maquina: enviarParaMaquina, gui, gui_uia: guiUia,
 };
 
 /** plataforma: ao vivo (hub) > gravada (DB) > windows (nunca chutar sh num PC) */

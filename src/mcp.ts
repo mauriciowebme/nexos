@@ -609,12 +609,42 @@ export const TOOLS: Tool[] = [
   },
   {
     name: "capturar_tela",
-    description: "Tira print da tela da maquina e manda a imagem para a CONVERSA (o dono ve e baixa). Windows: tela 1..4. Linux: precisa de sessao grafica (import/gnome-screenshot/scrot).",
+    description: "Tira print da tela da maquina e manda a imagem para a CONVERSA (o dono ve e baixa). Windows: tela 1..4. Linux: precisa de sessao grafica (import/gnome-screenshot/scrot). Com a maquina na tela de login (bloqueada) a captura sai toda preta: nesse caso a resposta vem ok:false com motivo=tela_bloqueada (ou quadro_preto) e NAO manda imagem — diga ao dono que a maquina esta bloqueada em vez de descrever uma tela que nao foi vista.",
     inputSchema: { type: "object", properties: {
       timeout: { type: "integer", description: "segundos de espera (padrao 60, max 900)" },
       host: { type: "string" },
       tela: { type: "integer", description: "monitor (1 = principal; padrao 1)" },
       }, required: ["host"] },
+  },
+  {
+    name: "gui_uia",
+    description: "GUI por ELEMENTO (Windows, UI Automation): lista os controles de uma janela (botao, caixa, combo, item, aba) com indice, nome e padroes, e clica/escreve PELO INDICE ou PELO NOME — sem chutar coordenada. Preferir SEMPRE a gui quando a janela e conhecida: nao depende de foco nem de DPI e funciona com a tela bloqueada (UIA nao precisa de desktop visivel). Fluxo: acao=listar (janela='trecho do titulo'; incluir_texto=true tambem mostra rotulos/listas para leitura) -> acao=clicar ou escrever com indice (ou nome unico). Nome ambiguo volta erro listando os candidatos: use indice. A maquina continua sob uso do dono — avise antes de agir.",
+    inputSchema: { type: "object", properties: {
+      timeout: { type: "integer", description: "segundos de espera (padrao 90, max 900)" },
+      host: { type: "string" },
+      acao: { type: "string", enum: ["listar", "clicar", "escrever"], description: "listar (padrao do fluxo), clicar ou escrever" },
+      janela: { type: "string", description: "trecho do titulo da janela (ex.: 'nexos', 'Configuracoes'); janelas com acao=listar mostra os titulos" },
+      indice: { type: "integer", description: "indice do elemento vindo de listar" },
+      nome: { type: "string", description: "nome do elemento (use quando for unico; ambiguo volta erro com os candidatos)" },
+      texto: { type: "string", description: "texto para acao=escrever" },
+      incluir_texto: { type: "boolean", description: "listar tambem elementos de texto (rotulos, itens) — para LER a tela, nao clicar" },
+      espera: { type: "integer", description: "segundos esperando a janela aparecer (0..30)" },
+      }, required: ["host", "acao", "janela"] },
+  },
+  {
+    name: "gui",
+    description: "GUI por COORDENADA (Windows, user32): clicar, duplo clique, digitar (colando via Ctrl+V) ou mandar teclas ('ctrl+s', 'alt+f4', 'enter'). Use para o que NAO expoe UI Automation (jogo, tela 3D, app legado) — para janela normal prefira gui_uia, que acerta por elemento. x,y sao coordenadas REAIS da tela; com origem='print' sao as coordenadas da ultima capturar_tela da maquina (ate 15 min) e a malha/DPI e convertida sozinha. Mexe no mouse/teclado do dono: avise antes de agir.",
+    inputSchema: { type: "object", properties: {
+      timeout: { type: "integer", description: "segundos de espera (padrao 45, max 900)" },
+      host: { type: "string" },
+      acao: { type: "string", enum: ["clicar", "duplo", "digitar", "teclas"] },
+      x: { type: "integer", description: "para clicar/duplo" },
+      y: { type: "integer", description: "para clicar/duplo" },
+      origem: { type: "string", enum: ["tela", "print"], description: "tela (padrao) = coordenada real; print = coordenada da ultima captura" },
+      botao: { type: "string", enum: ["esquerda", "direito"], description: "botao do clique (padrao esquerda)" },
+      texto: { type: "string", description: "para acao=digitar" },
+      teclas: { type: "string", description: "para acao=teclas, ex.: 'ctrl+s', 'alt+tab', 'enter'" },
+      }, required: ["host", "acao"] },
   },
   {
     name: "baixar_arquivo",

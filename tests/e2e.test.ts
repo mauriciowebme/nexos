@@ -379,7 +379,7 @@ test("nexos v2 — suíte completa", async (t) => {
     f.fechar("v1.8");
   });
 
-  await bloco(t, "MCP: JSON-RPC stateless com as 55 tools", async () => {
+  await bloco(t, "MCP: JSON-RPC stateless com as 57 tools", async () => {
     const f = fiscal();
     const H = { key: TESTKEY };
     const rpc = (id: unknown, method: string, params?: unknown, key: string | null = TESTKEY) =>
@@ -451,11 +451,13 @@ test("nexos v2 — suíte completa", async (t) => {
       "buscar_conversas", "ler_conversa",
       /* v3.84: habilidades da conta (atalhos) — gerir + ler sob demanda */
       "gerir_habilidades", "ler_habilidade",
+      /* v3.91: GUI — clicar e digitar na tela do Windows */
+      "gui", "gui_uia",
     ].sort();
     /* v3.36 — a lista passou a dizer a verdade da CONTA: as 5 de operador saem para o comum */
     const SO_OPERADOR_336 = ["listar_usuarios", "criar_usuario", "apagar_usuario", "esquecimento", "gerir_mcp"];
     const ESPERADAS_COMUM = ESPERADAS.filter((n) => !SO_OPERADOR_336.includes(n)).sort();
-    f.check("tools/list da conta comum traz as 55 (as 5 de operador ficam fora)", JSON.stringify(nomes) === JSON.stringify(ESPERADAS_COMUM), `${nomes.length}: ${nomes.filter((n: string) => !ESPERADAS_COMUM.includes(n)).join(", ")}`);
+    f.check("tools/list da conta comum traz as 57 (as 5 de operador ficam fora)", JSON.stringify(nomes) === JSON.stringify(ESPERADAS_COMUM), `${nomes.length}: ${nomes.filter((n: string) => !ESPERADAS_COMUM.includes(n)).join(", ")}`);
 
     r = await rpc(5, "tools/call", { name: "health" }, null);
     f.check("tools/call sem Bearer -> 401", r.status === 401 && "error" in (r.json ?? {}), r.texto.slice(0, 150));
@@ -651,12 +653,12 @@ test("nexos v2 — suíte completa", async (t) => {
     r = await call("PATCH", "/config/mcp/usuarios", { key: OPKEY, corpo: { ativo: false } });
     f.check("operador desliga o MCP das contas", r.status === 200 && r.json?.usuarios_habilitado === false, r.texto.slice(0, 160));
     f.check("com o MCP desligado a conta comum não vê ferramenta nenhuma", (await lista(TESTKEY)).length === 0, (await lista(TESTKEY)).length);
-    f.check("o operador continua entrando (para poder reverter)", (await lista(OPKEY)).length === 61, (await lista(OPKEY)).length);
+    f.check("o operador continua entrando (para poder reverter)", (await lista(OPKEY)).length === 63, (await lista(OPKEY)).length);
     r = await call("POST", "/mcp", { key: TESTKEY, corpo: { jsonrpc: "2.0", id: 8, method: "tools/call", params: { name: "health", arguments: {} } } });
     f.check("chamada da conta comum com MCP desligado: 403 com o motivo", r.status === 403 && /desligado/.test(r.texto), r.texto.slice(0, 160));
 
     r = await call("PATCH", "/config/mcp/usuarios", { key: OPKEY, corpo: { ativo: true } });
-    f.check("religado, a conta comum volta a ver as 53", r.status === 200 && (await lista(TESTKEY)).length === 55, (await lista(TESTKEY)).length);
+    f.check("religado, a conta comum volta a ver as 57", r.status === 200 && (await lista(TESTKEY)).length === 57, (await lista(TESTKEY)).length);
     r = await call("GET", "/config/mcp", { key: OPKEY });
     f.check("a config do admin mostra o interruptor", r.json?.usuarios_habilitado === true, JSON.stringify(r.json).slice(0, 120));
 
@@ -2908,7 +2910,7 @@ await bloco(t, "v3.6: máquinas por usuário — hub WS, pareamento, run, escopo
     f.check("desligado: MCP rodar_comando recusa com a mesma frase", txtBloq.includes("409") && txtBloq.includes("DESLIGADO"), txtBloq.slice(0, 140));
     r = await call("POST", "/mcp", { key: OPKEY, corpo: { jsonrpc: "2.0", id: 90, method: "tools/list" } });
     const nomesOff = ((r.json?.result?.tools ?? []) as any[]).map((t) => t.name);
-    f.check("desligado: as 26 ferramentas de máquina somem do tools/list MCP", !nomesOff.includes("rodar_comando") && !nomesOff.includes("listar_arquivos") && !nomesOff.includes("capturar_tela") && nomesOn.includes("listar_arquivos") && nomesOff.length === nomesOn.length - 26, { on: nomesOn.length, off: nomesOff.length });
+    f.check("desligado: as 28 ferramentas de máquina somem do tools/list MCP", !nomesOff.includes("rodar_comando") && !nomesOff.includes("listar_arquivos") && !nomesOff.includes("capturar_tela") && !nomesOff.includes("gui_uia") && nomesOn.includes("listar_arquivos") && nomesOff.length === nomesOn.length - 28, { on: nomesOn.length, off: nomesOff.length });
     r = await call("PATCH", "/config/mcp/maquinas", { key: OPKEY, corpo: { ativo: true } });
     r = await call("POST", "/maquinas/maq-mcp/run", { key: TESTKEY, corpo: { cmd: "echo liberado" } });
     f.check("religado: executa normal de novo", r.json?.stdout === "liberado", r.texto.slice(0, 140));
@@ -6038,6 +6040,202 @@ await bloco(t, "v3.6: máquinas por usuário — hub WS, pareamento, run, escopo
     }
     f.check("v3.89 tool sem shell registra a própria chamada (origem tool:list_docs)", depois > antes, `${antes}->${depois}`);
     f.fechar("ferramentas-3.89");
+  });
+
+  await bloco(t, "ferramentas 3.90: captura de tela não finge sucesso com a máquina bloqueada", async () => {
+    const f = fiscal();
+    const CONTAINER = process.env.CONTAINER ?? "";
+    const psql = (sql: string) =>
+      execFileSync("docker", ["exec", process.env.DBCONTAINER ?? CONTAINER.replace("-api-", "-db-"), "sh", "-c",
+        `psql -U "$POSTGRES_USER" -d "$POSTGRES_DB" -tAc "${sql}"`], { encoding: "utf8" }).trim();
+
+    /* máquina falsa: decodifica o -EncodedCommand e, quando o script é o da captura,
+       responde o cabeçalho de sonda (BLOQ/PRETO/MAX) + SEM_IMAGEM — o caso real da
+       estação bloqueada, em que o CopyFromScreen devolve um quadro todo preto. */
+    const FAKE = [
+      'const WebSocket=require("/app/node_modules/ws");',
+      'const fs=require("fs");',
+      'const token=process.env.FQ0_TOKEN||"",host=process.env.FQ0_HOST||"maq";',
+      'const modo=()=>{try{return fs.readFileSync("/app/modo390.txt","utf8").trim()}catch{return "bloq"}};',
+      'const ws=new WebSocket(process.env.FQ0_URL||"ws://127.0.0.1:8000/maquina/ws");',
+      'const dec=(c)=>{const i=c.indexOf("-EncodedCommand");if(i<0)return c;const t=c.slice(i+15).trim();try{return Buffer.from(t,"base64").toString("utf16le")}catch{return c}};',
+      'ws.on("open",()=>ws.send(JSON.stringify({token,host,os:"win32 10.0.26200",user:"suite"})));',
+      'ws.on("message",(b)=>{let m={};try{m=JSON.parse(String(b))}catch{return}',
+      'if(typeof m.cmd!=="string")return;',
+      'const c=dec(m.cmd);',
+      'if(c.includes("BLOQ=")){const linha=modo()==="preto"?"BLOQ=0 PRETO=1 MAX=3":"BLOQ=1 PRETO=1 MAX=0";ws.send(JSON.stringify({exit:0,stdout:linha+"\\r\\nSEM_IMAGEM\\r\\n",stderr:""}));return}',
+      'ws.send(JSON.stringify({exit:0,stdout:"ECO:"+c.slice(0,40),stderr:""}))});',
+      'ws.on("error",()=>{});',
+    ].join("");
+    execFileSync("docker", ["exec", "-i", CONTAINER, "sh", "-c", "cat > /app/maq390.js && echo bloq > /app/modo390.txt"], { input: FAKE });
+    let r = await call("POST", "/maquinas", { key: TESTKEY, corpo: { nome: "ver-390" } });
+    const par = String(r.json?.token ?? "");
+    execFileSync("docker", ["exec", "-d", CONTAINER, "sh", "-c",
+      `FQ0_TOKEN='${par}' FQ0_HOST='ver-390' node /app/maq390.js`]);
+    let soMaq = "";
+    for (let i = 0; i < 40; i++) {
+      soMaq = psql("SELECT so FROM maquinas WHERE host='ver-390'");
+      if (soMaq === "windows") break;
+      await dormir(300);
+    }
+    f.check("v3.90 máquina falsa conectada como windows", soMaq.startsWith("win"), soMaq || "(vazio)");
+
+    /* (1) bloqueada: ok:false com motivo, SEM anexo — nunca um print preto "de sucesso" */
+    r = await call("POST", "/mcp", { key: TESTKEY, corpo: { jsonrpc: "2.0", id: 395, method: "tools/call",
+      params: { name: "capturar_tela", arguments: { host: "ver-390" } } } });
+    const txtCap = String(r.json?.result?.content?.[0]?.text ?? "");
+    let cap: any = {};
+    try { cap = JSON.parse(txtCap); } catch { cap = {}; }
+    f.check("v3.90 tela bloqueada responde ok:false com motivo=tela_bloqueada",
+      cap.ok === false && cap.motivo === "tela_bloqueada" && cap.tela_bloqueada === true,
+      JSON.stringify(cap).slice(0, 220));
+    f.check("v3.90 tela bloqueada NÃO manda imagem e manda destravar",
+      !cap.anexo && /BLOQUEADA/.test(String(cap.resumo)) && /destrave/.test(String(cap.resumo)),
+      String(cap.resumo).slice(0, 180));
+
+    /* (2) o script que vai para a máquina mede bloqueio (LogonUI) e brilho antes de salvar */
+    const cmdLedger = psql("SELECT cmd FROM comandos_log WHERE host='ver-390' AND origem='mcp:capturar_tela' ORDER BY id DESC LIMIT 1");
+    const mEnc = /-EncodedCommand\s+([A-Za-z0-9+/=]+)/.exec(cmdLedger);
+    const script = mEnc ? Buffer.from(mEnc[1], "base64").toString("utf16le") : "";
+    f.check("v3.90 script sonda LogonUI, mede brilho e devolve SEM_IMAGEM",
+      /LogonUI/.test(script) && /PRETO=/.test(script) && /SEM_IMAGEM/.test(script) && /GetPixel/.test(script),
+      script.replace(/\s+/g, " ").slice(0, 200));
+
+    /* (3) quadro preto sem bloqueio (monitor desligado): motivo próprio, com o brilho medido */
+    execFileSync("docker", ["exec", CONTAINER, "sh", "-c", "echo preto > /app/modo390.txt"]);
+    await dormir(300);
+    r = await call("POST", "/mcp", { key: TESTKEY, corpo: { jsonrpc: "2.0", id: 396, method: "tools/call",
+      params: { name: "capturar_tela", arguments: { host: "ver-390" } } } });
+    let cap2: any = {};
+    try { cap2 = JSON.parse(String(r.json?.result?.content?.[0]?.text ?? "")); } catch { cap2 = {}; }
+    f.check("v3.90 quadro preto responde motivo=quadro_preto com o brilho medido",
+      cap2.ok === false && cap2.motivo === "quadro_preto" && Number(cap2.brilho_max) === 3,
+      JSON.stringify(cap2).slice(0, 220));
+
+    /* (4) a descrição avisa o contrato novo (o modelo lê isso antes de chamar) */
+    const lista = await call("POST", "/mcp", { key: TESTKEY, corpo: { jsonrpc: "2.0", id: 1, method: "tools/list" } });
+    const desc = String((lista.json?.result?.tools ?? []).find((x: any) => x.name === "capturar_tela")?.description ?? "");
+    f.check("v3.90 descrição diz que bloqueada = ok:false sem imagem",
+      /tela_bloqueada/.test(desc) && /ok:false/.test(desc) && /bloqueada/.test(desc), desc.slice(0, 200));
+
+    execFileSync("docker", ["exec", CONTAINER, "sh", "-c", "pkill -f '[m]aq390.js' || true"]);
+    f.fechar("ferramentas-3.90");
+  });
+
+  await bloco(t, "ferramentas 3.91: clicar e digitar — gui_uia por elemento e gui por coordenada", async () => {
+    const f = fiscal();
+    const CONTAINER = process.env.CONTAINER ?? "";
+    const psql = (sql: string) =>
+      execFileSync("docker", ["exec", process.env.DBCONTAINER ?? CONTAINER.replace("-api-", "-db-"), "sh", "-c",
+        `psql -U "$POSTGRES_USER" -d "$POSTGRES_DB" -tAc "${sql}"`], { encoding: "utf8" }).trim();
+
+    /* máquina falsa que obedece ao contrato das duas tools novas:
+       - comando com curl.exe = instalação do script (responde SHA256 de 64 hex)
+       - script de UIA com -janela64 de "__ERRO__" = erro do PowerShell (nome ambíguo)
+       - script de UIA normal = listagem de 2 controles em base64
+       - script de gui (mouse_event) = confirmação em base64 */
+        const FAKE = [
+      'const WebSocket=require("/app/node_modules/ws");',
+      'const fs=require("fs");',
+      'const L=["JANELA: Configuracoes | elementos: 2"," [0] Button|Salvar|True|Invoke|800,600 80x24"," [1] Edit|Nome|True|Value|100,200 300x24"];',
+      'const log=(m)=>{try{fs.appendFileSync("/app/fake391.log",String(m)+String.fromCharCode(10))}catch{}};',
+      'process.on("uncaughtException",(e)=>log("CRASH "+((e&&e.stack)||e)));',
+      'process.on("unhandledRejection",(e)=>log("REJ "+((e&&e.stack)||e)));',
+      'const token=process.env.FQ1_TOKEN||"",host=process.env.FQ1_HOST||"maq";',
+      'const ws=new WebSocket(process.env.FQ1_URL||"ws://127.0.0.1:8000/maquina/ws");',
+      'const dec=(c)=>{const i=c.indexOf("-EncodedCommand");if(i<0)return c;const t=c.slice(i+15).trim();try{return Buffer.from(t,"base64").toString("utf16le")}catch{return c}};',
+      'const b64=(x)=>Buffer.from(x,"utf8").toString("base64");',
+      'const b64d=(x)=>{try{return Buffer.from(x,"base64").toString("utf8")}catch{return ""}};',
+      'ws.on("open",()=>{log("OPEN");ws.send(JSON.stringify({token,host,os:"win32 10.0.26200",user:"suite"}))});',
+      'ws.on("message",(b)=>{try{',
+      ' let m={};try{m=JSON.parse(String(b))}catch{return}',
+      ' if(typeof m.cmd!=="string")return;',
+      ' const c=dec(m.cmd);log("CMD "+c.slice(0,240));',
+      ' if(c.indexOf("curl.exe")>=0){ws.send(JSON.stringify({exit:0,stdout:"SHA256="+"a".repeat(64)+" BYTES=6791\\r\\n",stderr:""}));return}',
+      ' if(c.indexOf("nexos_gui_uia.ps1")>=0){',
+      '  const mj=/-janela64 \'([^\']+)\'/.exec(c);const jan=mj?b64d(mj[1]):"";',
+      '  if(jan.indexOf("__ERRO__")>=0){ws.send(JSON.stringify({exit:1,stdout:"",stderr:"nome ambiguo: ok | OK / OK2"}));return}',
+      '  if(c.indexOf("listar")>=0){ws.send(JSON.stringify({exit:0,stdout:b64(L.map((x)=>x.trim()).join(String.fromCharCode(10)))+String.fromCharCode(13,10),stderr:""}));return}',
+      '  ws.send(JSON.stringify({exit:0,stdout:b64("CLICADO(UIA Invoke) [0] Button|Salvar")+String.fromCharCode(13,10),stderr:""}));return}',
+      ' if(c.indexOf("mouse_event")>=0){ws.send(JSON.stringify({exit:0,stdout:b64("CLICADO 100,200 botao esquerda")+String.fromCharCode(13,10),stderr:""}));return}',
+      ' ws.send(JSON.stringify({exit:0,stdout:"ECO",stderr:""}))',
+      '}catch(e){log("ERRO "+((e&&e.stack)||e));try{ws.send(JSON.stringify({exit:1,stdout:"",stderr:"fake erro: "+String(e)}))}catch{}}});',
+      'ws.on("close",(c,r)=>log("CLOSE "+c+" "+String(r)));',
+      'ws.on("error",(e)=>log("WSERR "+String(e)));',
+    ].join("");
+    execFileSync("docker", ["exec", "-i", CONTAINER, "sh", "-c", "cat > /app/maq391.js"], { input: FAKE });
+    let r = await call("POST", "/maquinas", { key: TESTKEY, corpo: { nome: "ver-391" } });
+    const par = String(r.json?.token ?? "");
+    execFileSync("docker", ["exec", "-d", CONTAINER, "sh", "-c",
+      `FQ1_TOKEN='${par}' FQ1_HOST='ver-391' node /app/maq391.js`]);
+    let soMaq = "";
+    for (let i = 0; i < 40; i++) {
+      soMaq = psql("SELECT so FROM maquinas WHERE host='ver-391'");
+      if (soMaq === "windows") break;
+      await dormir(300);
+    }
+    f.check("v3.91 máquina falsa conectada como windows", soMaq.startsWith("win"), soMaq || "(vazio)");
+
+    /* (1) as duas tools existem no tools/list, com os campos que o modelo precisa ver */
+    r = await call("POST", "/mcp", { key: TESTKEY, corpo: { jsonrpc: "2.0", id: 397, method: "tools/list" } });
+    const tools = (r.json?.result?.tools ?? []) as any[];
+    const uia = tools.find((x) => x.name === "gui_uia");
+    const guiDef = tools.find((x) => x.name === "gui");
+    f.check("v3.91 gui_uia e gui aparecem no tools/list", !!uia && !!guiDef, `uia=${!!uia} gui=${!!guiDef}`);
+    f.check("v3.91 gui_uia exige janela e tem acao listar|clicar|escrever",
+      JSON.stringify(uia?.inputSchema?.required ?? []).includes("janela") &&
+        JSON.stringify(uia?.inputSchema?.properties?.acao?.enum ?? []).includes("escrever"),
+      JSON.stringify(uia?.inputSchema?.required ?? []));
+    f.check("v3.91 gui tem origem print e teclas no schema",
+      JSON.stringify(guiDef?.inputSchema?.properties?.origem?.enum ?? []).includes("print") &&
+        !!guiDef?.inputSchema?.properties?.teclas, "schema do gui");
+
+    /* (2) listar: os controles voltam com indice, nome e padroes (é o que se clica depois) */
+    r = await call("POST", "/mcp", { key: TESTKEY, corpo: { jsonrpc: "2.0", id: 398, method: "tools/call",
+      params: { name: "gui_uia", arguments: { host: "ver-391", acao: "listar", janela: "Configuracoes" } } } });
+    let lst: any = {};
+    try { lst = JSON.parse(String(r.json?.result?.content?.[0]?.text ?? "")); } catch { lst = {}; }
+    f.check("v3.91 gui_uia listar devolve elementos com indice, nome e padroes",
+      lst.ok === true && Array.isArray(lst.elementos) && lst.elementos.length === 2 &&
+        lst.elementos[0].nome === "Salvar" && lst.elementos[0].padroes === "Invoke" && lst.elementos[1].indice === 1,
+      JSON.stringify(lst).slice(0, 240));
+
+    /* (3) o script de UIA foi instalado pelo canal /maquina/u (fica em TEMP da máquina) */
+    const logFalso = (() => { try { return execFileSync("docker", ["exec", CONTAINER, "sh", "-c", "cat /app/fake391.log"], { encoding: "utf8" }); } catch { return ""; } })();
+    f.check("v3.91 script de UIA instalado na máquina (o falso recebeu o comando de instalação)",
+      /nexos_gui_uia\.ps1/.test(logFalso), logFalso.split("\n").filter((l) => l.startsWith("CMD")).slice(-2).join(" | ").slice(0, 200));
+
+    /* (4) clicar sem indice nem nome é recusado ANTES de mexer no mouse do dono */
+    r = await call("POST", "/mcp", { key: TESTKEY, corpo: { jsonrpc: "2.0", id: 399, method: "tools/call",
+      params: { name: "gui_uia", arguments: { host: "ver-391", acao: "clicar", janela: "Configuracoes" } } } });
+    const txtSemIdx = String(r.json?.result?.content?.[0]?.text ?? "");
+    f.check("v3.91 clicar sem indice/nome recusa com instrução", /indice|nome/i.test(txtSemIdx) && /422/.test(txtSemIdx), txtSemIdx.slice(0, 160));
+
+    /* (5) erro do PowerShell chega legível (nome ambíguo lista os candidatos) */
+    r = await call("POST", "/mcp", { key: TESTKEY, corpo: { jsonrpc: "2.0", id: 400, method: "tools/call",
+      params: { name: "gui_uia", arguments: { host: "ver-391", acao: "clicar", janela: "__ERRO__", nome: "ok" } } } });
+    const txtAmb = String(r.json?.result?.content?.[0]?.text ?? "");
+    f.check("v3.91 nome ambíguo volta com os candidatos", /ambiguo/.test(txtAmb) && /OK2/.test(txtAmb), txtAmb.slice(0, 160));
+
+    /* (6) gui por coordenada: exige x,y; origem=print exige captura recente da máquina */
+    r = await call("POST", "/mcp", { key: TESTKEY, corpo: { jsonrpc: "2.0", id: 401, method: "tools/call",
+      params: { name: "gui", arguments: { host: "ver-391", acao: "clicar" } } } });
+    const txtSemXY = String(r.json?.result?.content?.[0]?.text ?? "");
+    f.check("v3.91 gui sem x,y recusa e ensina origem=print", /x e y/.test(txtSemXY) && /origem='print'/.test(txtSemXY), txtSemXY.slice(0, 160));
+    r = await call("POST", "/mcp", { key: TESTKEY, corpo: { jsonrpc: "2.0", id: 402, method: "tools/call",
+      params: { name: "gui", arguments: { host: "ver-391", acao: "clicar", x: 10, y: 10, origem: "print" } } } });
+    const txtSemCap = String(r.json?.result?.content?.[0]?.text ?? "");
+    f.check("v3.91 origem=print sem captura recente recusa com o motivo", /capturar_tela/.test(txtSemCap) && /15 min/.test(txtSemCap), txtSemCap.slice(0, 180));
+
+    /* (7) coordenada real: clica e devolve o que fez */
+    r = await call("POST", "/mcp", { key: TESTKEY, corpo: { jsonrpc: "2.0", id: 403, method: "tools/call",
+      params: { name: "gui", arguments: { host: "ver-391", acao: "clicar", x: 100, y: 200 } } } });
+    let cli: any = {};
+    try { cli = JSON.parse(String(r.json?.result?.content?.[0]?.text ?? "")); } catch { cli = {}; }
+    f.check("v3.91 gui clicar responde o que fez", cli.ok === true && /CLICADO 100,200/.test(String(cli.resumo)), JSON.stringify(cli).slice(0, 160));
+
+    execFileSync("docker", ["exec", CONTAINER, "sh", "-c", "pkill -f '[m]aq391.js' || true"]);
+    f.fechar("ferramentas-3.91");
   });
 
   await bloco(t, "freio de força bruta (último: bloqueia o IP)", async () => {
