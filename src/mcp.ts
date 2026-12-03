@@ -73,6 +73,30 @@ function resumoDoResultado(r: unknown): string {
   }
 }
 
+/* T071 (3.92.0): o ledger das tools sem shell guardava só o resultado — nos erros de
+   parâmetro ("passe url ou base64", 2 de 8 chamadas de analisar_imagem) não dava para
+   saber o que o modelo tinha mandado. Aqui vão as CHAVES e o tamanho de cada valor,
+   nunca o valor de texto: o ledger não pode virar depósito de segredo (chave de
+   provedor, token de pareamento, pergunta do chat). Número e booleano vão inteiros —
+   são ajuste (k, timeout, background), não conteúdo. */
+function resumoDosArgs(args: Record<string, unknown>): string {
+  try {
+    const partes = Object.entries(args ?? {}).map(([k, v]) => {
+      const tam =
+        typeof v === "string" ? `${v.length}ch`
+        : Array.isArray(v) ? `${v.length}it`
+        : v === null || v === undefined ? "vazio"
+        : typeof v === "number" || typeof v === "boolean" ? String(v)
+        : typeof v === "object" ? `${Object.keys(v as object).length}chaves`
+        : typeof v;
+      return `${k}=${tam}`;
+    });
+    return partes.length ? `args{${partes.join(",")}} ` : "";
+  } catch {
+    return "";
+  }
+}
+
 async function executarComRegistro(
   name: string,
   args: Record<string, unknown>,
@@ -83,12 +107,13 @@ async function executarComRegistro(
   const alvo = user?.tenant ?? "";
   const host = String((args as Record<string, unknown>)?.host ?? "servidor");
   const semShell = !eDeMaquina(name);
+  const dosArgs = resumoDosArgs(args);
   try {
     const r = await executarTool(name, args, user, deps);
-    if (semShell) void registrarTool(alvo, host, name, Date.now() - t0, true, resumoDoResultado(r));
+    if (semShell) void registrarTool(alvo, host, name, Date.now() - t0, true, dosArgs + resumoDoResultado(r));
     return r;
   } catch (e) {
-    if (semShell) void registrarTool(alvo, host, name, Date.now() - t0, false, (e as Error)?.message ?? String(e));
+    if (semShell) void registrarTool(alvo, host, name, Date.now() - t0, false, dosArgs + ((e as Error)?.message ?? String(e)));
     throw e;
   }
 }
@@ -396,7 +421,7 @@ export const TOOLS: Tool[] = [
   {
     name: "web_search",
     description:
-      "Busca na INTERNET (não na memória): devolve títulos, links e trechos dos resultados. Use quando a pergunta for sobre fato atual, notícia, preço, versão de software ou algo que não está na memória — e diga de onde veio. Se quiser ler uma página inteira, chame web_open com a url.",
+      "Busca na INTERNET (não na memória): devolve títulos, links e trechos dos resultados, e a fonte de onde vieram. Use quando a pergunta for sobre fato atual, notícia, preço, versão de software ou algo que não está na memória — e diga de onde veio. Tenta Brave; se estiver bloqueado, cai em notícia (Bing/Google News) e por último no DuckDuckGo, que é busca geral. Assunto que não é notícia pode não ter item nas fontes de notícia — por isso existe o fallback geral. Se nenhuma fonte devolver item, a tool diz 'busca indisponivel' com o motivo de cada uma: nesse caso use web_open com uma URL conhecida. Se quiser ler uma página inteira, chame web_open com a url.",
     inputSchema: {
       type: "object",
       properties: {
@@ -1239,7 +1264,12 @@ async function executarTool(
         String(args.host ?? ""),
         cmdEnrolado,
         args.timeout === undefined || args.timeout === null ? undefined : Number(args.timeout),
-        "mcp",
+        /* T071 (3.92.0): origem nomeada. Com "mcp" seco o rodar() não reconhecia
+           envelope e media o base64 (sessão/env) pelo teto de 4000 do TEXTO do
+           usuário — 1665 chars de texto viravam 4910 de envelope e a tool recusava
+           com 422 (medido ao vivo na JPPC em 03/12). Com o nome, o teto é o de
+           envelope (60000) e o ledger diz qual tool foi. */
+        "mcp:rodar_comando",
         20000,
         false,
       );

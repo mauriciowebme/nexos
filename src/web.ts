@@ -157,6 +157,44 @@ export function lerRss(xml: string, k: number): ResultadoWeb[] {
   return out;
 }
 
+/** DuckDuckGo (html): busca GERAL — o fallback que serve quando o assunto não é notícia.
+ *  O link vem embrulhado no redirecionador do DDG (uddg=), e anúncio não é resultado. */
+export function lerDuckDuckGo(html: string, k: number): ResultadoWeb[] {
+  const out: ResultadoWeb[] = [];
+  const re = /<a\b([^>]*\bclass="result__a"[^>]*)>([\s\S]*?)<\/a>/gi;
+  let m: RegExpExecArray | null;
+  while ((m = re.exec(html))) {
+    if (/result--ad/i.test(html.slice(Math.max(0, m.index - 200), m.index))) continue;
+    const href = /href="([^"]*)"/i.exec(m[1])?.[1] ?? "";
+    const url = urlRealDdg(entidades(href));
+    if (!/^https?:\/\//i.test(url)) continue;
+    const titulo = limparEspacos(htmlParaTexto(m[2]));
+    if (!titulo) continue;
+    const adiante = html.slice(m.index + m[0].length, m.index + m[0].length + 3000);
+    const sn = /<a[^>]*class="result__snippet"[^>]*>([\s\S]*?)<\/a>/i.exec(adiante);
+    out.push({
+      titulo,
+      url,
+      resumo: limparEspacos(htmlParaTexto(sn?.[1] ?? "")).slice(0, 400),
+    });
+    if (out.length >= k) break;
+  }
+  return out;
+}
+
+/** O DDG embrulha o link num redirecionador: a URL real vai no parâmetro uddg=. */
+function urlRealDdg(href: string): string {
+  const m = /[?&]uddg=([^&]+)/i.exec(href);
+  if (m) {
+    try {
+      return decodeURIComponent(m[1]);
+    } catch {
+      return href;
+    }
+  }
+  return href.startsWith("//") ? `https:${href}` : href;
+}
+
 /** Bing News embrulha o link num redirecionador com a URL real no parâmetro url=. */
 function urlDoItem(url: string) {
   if (/bing\.com\/news\/apiclick/i.test(url)) {
@@ -222,6 +260,20 @@ export async function buscarWeb(args: {
     } catch (e) {
       falhas.push(`${nome}: ${(e as Error).message}`);
     }
+  }
+
+  /* T071 (3.92.0): busca GERAL por último. Medido em produção (03/12): brave devolvia
+     429 e as duas fontes de notícia respondiam "sem itens" para assunto que não é
+     notícia — 3 de 3 chamadas de web_search falharam e a tool não tinha para onde cair. */
+  try {
+    const r = await baixar(`https://html.duckduckgo.com/html/?q=${encodeURIComponent(q)}`);
+    if (r.status === 200) {
+      const achados = lerDuckDuckGo(r.texto, k);
+      if (achados.length) return { query: base, fonte: "duckduckgo", resultados: achados };
+      falhas.push(`duckduckgo: sem itens (${r.bytes} bytes)`);
+    } else falhas.push(`duckduckgo: http ${r.status}`);
+  } catch (e) {
+    falhas.push(`duckduckgo: ${(e as Error).message}`);
   }
 
   throw new Error(`busca indisponivel agora (${falhas.join(" | ")}). Tente de novo em instantes ou use web_open com uma URL conhecida.`);

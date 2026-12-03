@@ -15,6 +15,7 @@ import {
   listarLog,
   listarMaquinas,
   mudarMaquina,
+  registrarPainel,
   rodar,
 } from "./maquinas";
 import { consumirUpload, consumirUploadDeArquivo, toolMaquina } from "./maquinas_tools";
@@ -228,6 +229,42 @@ export function criarApp(): FastifyInstance {
     }
     if (req.method === "OPTIONS") {
       reply.code(204).send();
+    }
+  });
+
+  /* T071 (3.92.0): o PAINEL também deixa linha por chamada no ledger (origem
+     painel:<rota>). Antes só o MCP registrava: 186 mensagens em 23 conversas do chat
+     do painel e ZERO linhas no ledger (medido em produção em 03/12). O resumo traz as
+     chaves do corpo e o HTTP — nunca o conteúdo, para o log não virar depósito do
+     texto do dono nem de segredo. Registro é fire-and-forget: nunca derruba resposta. */
+  const ROTAS_PAINEL: Record<string, string> = {
+    "/chat": "chat",
+    "/chat/stream": "chat_stream",
+    "/chat/tarefa": "chat_tarefa",
+    "/search": "search",
+    "/ingest": "ingest",
+    "/arquivos": "arquivos",
+  };
+  app.addHook("onResponse", async (req, reply) => {
+    try {
+      const rota = ROTAS_PAINEL[String(req.routeOptions?.url ?? "")];
+      if (!rota || req.method !== "POST") return;
+      const u = usuario(req);
+      const corpo = (req.body ?? {}) as Record<string, unknown>;
+      const chaves = Object.entries(corpo)
+        .map(([k, v]) =>
+          `${k}=${typeof v === "string" ? `${v.length}ch` : Array.isArray(v) ? `${v.length}it` : v === null ? "vazio" : typeof v}`,
+        )
+        .join(",");
+      void registrarPainel(
+        alvoMaquina(u),
+        rota,
+        Math.round(Number(reply.elapsedTime ?? 0)),
+        reply.statusCode < 400,
+        `args{${chaves}} http=${reply.statusCode}`,
+      );
+    } catch {
+      /* sem usuário (401) ou corpo estranho: não há o que registrar */
     }
   });
 

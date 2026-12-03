@@ -2870,7 +2870,9 @@ await bloco(t, "v3.6: máquinas por usuário — hub WS, pareamento, run, escopo
     const rodMcp = JSON.parse(r.json?.result?.content?.[0]?.text ?? "{}");
     f.check("MCP rodar_comando executa e audita origem mcp", rodMcp?.stdout === "via-mcp", JSON.stringify(rodMcp).slice(0, 140));
     r = await call("GET", "/maquinas/log?limit=1", { key: TESTKEY });
-    f.check("log traz a execução vinda do MCP", r.json?.log?.[0]?.origem === "mcp", JSON.stringify(r.json?.log?.[0] ?? {}).slice(0, 120));
+    /* v3.92: a origem passou a NOMEAR a tool (mcp:rodar_comando) — com "mcp" seco o
+       rodar() não reconhecia o envelope e media o base64 pelo teto de 4000 do texto. */
+    f.check("log traz a execução vinda do MCP e nomeia a tool", r.json?.log?.[0]?.origem === "mcp:rodar_comando", JSON.stringify(r.json?.log?.[0] ?? {}).slice(0, 120));
     r = await mcp(3, "maquinas_online", {}, OPKEY);
     const onlMcp = JSON.parse(r.json?.result?.content?.[0]?.text ?? "{}");
     const onlHosts = (onlMcp?.maquinas ?? []).map((m: any) => m.tenant + "/" + m.host);
@@ -6689,6 +6691,137 @@ await bloco(t, "v3.6: máquinas por usuário — hub WS, pareamento, run, escopo
 
     execFileSync("docker", ["exec", CONTAINER, "sh", "-c", "pkill -f '[m]aq3919.js' || true"]);
     f.fechar("ferramentas-3.91.9");
+  });
+
+  await bloco(t, "ferramentas 3.92: envelope medido certo, recusa e painel no ledger, busca com fallback geral", async () => {
+    const f = fiscal();
+    const CONTAINER = process.env.CONTAINER ?? "";
+    const DB = process.env.DBCONTAINER ?? CONTAINER.replace("-nexos-1", "-nexos-db-1").replace("-api-", "-db-");
+    const psql = (sql: string) =>
+      execFileSync("docker", ["exec", DB, "sh", "-c",
+        `psql -U "$POSTGRES_USER" -d "$POSTGRES_DB" -tAc "${sql}"`], { encoding: "utf8" }).trim();
+    const conta = (where: string) => Number(psql(`SELECT count(*) FROM comandos_log WHERE ${where}`));
+    const esperaLinha = async (where: string, antes: number) => {
+      let n = antes;
+      for (let i = 0; i < 25; i++) {
+        n = conta(where);
+        if (n > antes) break;
+        await dormir(200);
+      }
+      return n;
+    };
+
+    /* máquina falsa: ecoa sem executar nada (o que interessa aqui é o servidor) */
+    const FAKE = [
+      'const WebSocket=require("/app/node_modules/ws");',
+      'const token=process.env.FA392_TOKEN||"",host=process.env.FA392_HOST||"maq";',
+      'const ws=new WebSocket(process.env.FA392_URL||"ws://127.0.0.1:8000/maquina/ws");',
+      'ws.on("open",()=>ws.send(JSON.stringify({token,host,os:"windows",user:"suite"})));',
+      'ws.on("message",(b)=>{let m={};try{m=JSON.parse(String(b))}catch{return}',
+      'if(typeof m.cmd!=="string")return;',
+      'ws.send(JSON.stringify({exit:0,stdout:"ECO-392",stderr:""}))});',
+      'ws.on("error",()=>{});',
+    ].join("");
+    execFileSync("docker", ["exec", "-i", CONTAINER, "sh", "-c", "cat > /app/maq392.js"], { input: FAKE });
+    let r = await call("POST", "/maquinas", { key: TESTKEY, corpo: { nome: "ver-392" } });
+    const par = String(r.json?.token ?? "");
+    execFileSync("docker", ["exec", "-d", CONTAINER, "sh", "-c",
+      `FA392_TOKEN='${par}' FA392_HOST='ver-392' node /app/maq392.js`]);
+    let pronto = "";
+    for (let i = 0; i < 40; i++) {
+      pronto = psql("SELECT coalesce(so,'') FROM maquinas WHERE host='ver-392'");
+      if (pronto === "windows") break;
+      await dormir(300);
+    }
+    const mcp = (id: number, name: string, args: Record<string, unknown>) =>
+      call("POST", "/mcp", { key: TESTKEY, corpo: { jsonrpc: "2.0", id, method: "tools/call", params: { name, arguments: args } } });
+    const texto = (x: any) => String(x.json?.result?.content?.[0]?.text ?? "");
+
+    /* (1) env grande + cmd curto: o teto é o do ENVELOPE. Medido na JPPC em 03/12:
+       1665 chars de texto viravam 4910 de envelope e a tool recusava com 422
+       "cmd longo demais (teto 4000)" — a origem "mcp" seca não era reconhecida. */
+    r = await mcp(520, "rodar_comando", { host: "ver-392", cmd: "echo envelope-ok", env: { SUITE_GRANDE: "x".repeat(3000) } });
+    const t1 = texto(r);
+    f.check("v3.92 rodar_comando com env grande passa (teto mede o envelope, não o texto)",
+      r.status === 200 && r.json?.result?.isError !== true && t1.includes("ECO-392"), `${r.status} ${t1.slice(0, 140)}`);
+
+    /* (2) o ledger nomeia a tool — antes era um "mcp" seco, sem dizer qual foi */
+    const orig = psql("SELECT coalesce(origem,'') FROM comandos_log WHERE host='ver-392' ORDER BY id DESC LIMIT 1");
+    f.check("v3.92 ledger diz qual tool foi (origem mcp:rodar_comando)", orig === "mcp:rodar_comando", orig);
+
+    /* (3) envelope acima do teto de 60000 é recusado COM o teto certo na mensagem.
+       A contagem de linhas é tirada ANTES da chamada: medir depois conta a própria
+       recusa como "já existia" e a checagem de incremento fica vermelha à toa. */
+    const antesTeto = conta("host='ver-392' AND veredito='falha'");
+    r = await mcp(521, "rodar_comando", { host: "ver-392", cmd: "echo x", env: { SUITE_ENORME: "y".repeat(50000) } });
+    const t2 = texto(r);
+    f.check("v3.92 envelope gigante é recusado pelo teto de 60000 (não pelo de 4000)",
+      /cmd longo demais/.test(t2) && /teto 60000/.test(t2), t2.slice(0, 160));
+
+    /* (4) recusa ANTES de executar deixa linha (antes: zero — a revisão ficava cega) */
+    const depoisTeto = await esperaLinha("host='ver-392' AND veredito='falha'", antesTeto);
+    const motivoTeto = psql("SELECT coalesce(stderr,'') FROM comandos_log WHERE host='ver-392' AND veredito='falha' ORDER BY id DESC LIMIT 1");
+    f.check("v3.92 recusa do teto é registrada no ledger com o motivo",
+      depoisTeto > antesTeto && /cmd longo demais/.test(motivoTeto), `${antesTeto}->${depoisTeto} ${motivoTeto.slice(0, 90)}`);
+
+    /* (5) máquina fora do ar também é recusa registrada */
+    const antesFora = conta("host='nao-existe-392'");
+    r = await mcp(522, "rodar_comando", { host: "nao-existe-392", cmd: "echo x" });
+    const depoisFora = await esperaLinha("host='nao-existe-392'", antesFora);
+    const motivoFora = psql("SELECT coalesce(stderr,'') FROM comandos_log WHERE host='nao-existe-392' ORDER BY id DESC LIMIT 1");
+    f.check("v3.92 máquina fora do ar: recusa registrada com o motivo",
+      depoisFora > antesFora && /fora do ar/.test(motivoFora), `${antesFora}->${depoisFora} ${motivoFora.slice(0, 90)}`);
+
+    /* (6) o PAINEL registra por chamada — 186 mensagens em 23 conversas e zero linhas
+       no ledger (medido em produção em 03/12). */
+    const antesP = conta("origem='painel:search'");
+    const consulta = "consulta-da-suite-392";
+    r = await call("POST", "/search", { key: TESTKEY, corpo: { query: consulta, k: 3 } });
+    const depoisP = await esperaLinha("origem='painel:search'", antesP);
+    f.check("v3.92 painel registra a chamada (origem painel:search)", r.status === 200 && depoisP > antesP, `${r.status} ${antesP}->${depoisP}`);
+
+    /* (7) o resumo traz as CHAVES e o HTTP, nunca o conteúdo do dono */
+    const resumoP = psql("SELECT coalesce(stdout,'') FROM comandos_log WHERE origem='painel:search' ORDER BY id DESC LIMIT 1");
+    f.check("v3.92 resumo do painel tem chaves+http e NÃO vaza o texto da consulta",
+      /args\{/.test(resumoP) && /query=/.test(resumoP) && /http=200/.test(resumoP) && !resumoP.includes(consulta), resumoP.slice(0, 160));
+
+    /* (8) sem chave não há dono: não registra (e não derruba a resposta) */
+    const antesAnon = conta("origem='painel:search'");
+    r = await call("POST", "/search", { key: "", corpo: { query: consulta, k: 3 } });
+    await dormir(600);
+    f.check("v3.92 chamada do painel sem chave não cria linha no ledger",
+      r.status === 401 && conta("origem='painel:search'") === antesAnon, `${r.status} ${antesAnon}->${conta("origem='painel:search'")}`);
+
+    /* (9) tool sem shell: o resumo agora diz o que o modelo mandou (chaves+tamanho).
+       Nos 2 erros de parâmetro de analisar_imagem não dava para saber o que veio. */
+    const segredo = "SEGREDO-NAO-VAZA-392";
+    const antesI = conta("origem='tool:ingest'");
+    r = await mcp(523, "ingest", { doc_id: "suite-392", title: "suite", content: segredo });
+    const depoisI = await esperaLinha("origem='tool:ingest'", antesI);
+    const resumoI = psql("SELECT coalesce(stdout,'') FROM comandos_log WHERE origem='tool:ingest' ORDER BY id DESC LIMIT 1");
+    f.check("v3.92 tool sem shell registra as chaves dos args (content=Nch)",
+      depoisI > antesI && /args\{/.test(resumoI) && /content=\d+ch/.test(resumoI), `${antesI}->${depoisI} ${resumoI.slice(0, 140)}`);
+    f.check("v3.92 o valor do conteúdo NÃO vai para o ledger (segredo não vaza)",
+      !resumoI.includes(segredo) && !psql("SELECT coalesce(string_agg(coalesce(stdout,'') || coalesce(stderr,''),' '),'') FROM comandos_log WHERE origem='tool:ingest'").includes(segredo),
+      resumoI.slice(0, 140));
+    await mcp(524, "delete_doc", { doc_id: "suite-392" });
+
+    /* (10) busca GERAL: brave devolvia 429 e as fontes de notícia respondiam "sem itens"
+       para assunto que não é notícia — 3 de 3 chamadas de web_search falharam na JPPC. */
+    let achou = 0;
+    let fonte = "";
+    for (const q of ["nexos techupsistemas", "prisma postgres unaccent"]) {
+      r = await mcp(525, "web_search", { query: q, k: 3 });
+      try {
+        const j = JSON.parse(texto(r));
+        if ((j.resultados ?? []).length) { achou = j.resultados.length; fonte = String(j.fonte ?? ""); break; }
+      } catch { /* resposta de erro: tenta a próxima consulta */ }
+    }
+    f.check("v3.92 web_search acha resultado para assunto que não é notícia (fallback geral)",
+      achou > 0, `fonte=${fonte || "(nenhuma)"} n=${achou}`);
+
+    execFileSync("docker", ["exec", CONTAINER, "sh", "-c", "pkill -f '[m]aq392.js' || true"]);
+    f.fechar("ferramentas-3.92");
   });
 
   await bloco(t, "freio de força bruta (último: bloqueia o IP)", async () => {

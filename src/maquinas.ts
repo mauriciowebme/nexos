@@ -334,12 +334,44 @@ export async function registrarTool(
   ms: number,
   ok: boolean,
   resumo: string,
+  origem?: string,
 ): Promise<void> {
   await q(
     `INSERT INTO comandos_log (tenant, host, cmd, exit, stdout, stderr, ms, origem, veredito)
      VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9)`,
-    [alvo, host, `[tool] ${tool}`, ok ? 0 : 1, resumo.slice(0, 4000), ok ? "" : resumo.slice(0, 4000), ms, `tool:${tool}`, ok ? "ok" : "falha"],
+    [alvo, host, `[tool] ${tool}`, ok ? 0 : 1, resumo.slice(0, 4000), ok ? "" : resumo.slice(0, 4000), ms, origem ?? `tool:${tool}`, ok ? "ok" : "falha"],
   ).catch((e) => log(`maquinas: registro da tool falhou: ${(e as Error).message}`));
+}
+
+/* T071 (3.92.0): o PAINEL também deixa linha por chamada. Antes só o MCP registrava:
+   186 mensagens em 23 conversas do chat do painel e ZERO linhas no ledger (medido em
+   produção em 03/12) — a revisão de uso não enxergava por onde o dono mais usa. */
+export async function registrarPainel(
+  alvo: string,
+  rota: string,
+  ms: number,
+  ok: boolean,
+  resumo: string,
+): Promise<void> {
+  await registrarTool(alvo, "servidor", rota, ms, ok, resumo, `painel:${rota}`);
+}
+
+/* T071 (3.92.0): recusa ANTES de executar também deixa linha. O 422 do teto, o
+   interruptor desligado e a máquina fora do ar não chegavam ao ledger (medido: a
+   chamada recusada em 03/12 não deixou linha nenhuma) — a revisão ficava cega
+   justo para o que o servidor recusou. */
+async function registrarRecusa(
+  alvo: string,
+  host: string,
+  cmd: string,
+  origem: string,
+  motivo: string,
+): Promise<void> {
+  await q(
+    `INSERT INTO comandos_log (tenant, host, cmd, exit, stdout, stderr, ms, origem, veredito)
+     VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9)`,
+    [alvo, host, cmd.slice(0, 2000), 1, "", motivo.slice(0, 4000), 0, origem, "falha"],
+  ).catch((e) => log(`maquinas: registro da recusa falhou: ${(e as Error).message}`));
 }
 
 export async function listarLog(alvo: string | null, host: string | null, limite: number) {
@@ -364,7 +396,10 @@ export async function rodar(
   stdoutMax = 20000,
   background = false,
 ): Promise<{ exit: number; stdout: string; stderr: string; truncado: boolean; ms: number; host: string }> {
-  if (typeof cmd !== "string" || !cmd.trim()) throw new HttpError(422, "cmd é obrigatório");
+  if (typeof cmd !== "string" || !cmd.trim()) {
+    await registrarRecusa(alvo, host, String(cmd ?? ""), origem, "cmd é obrigatório");
+    throw new HttpError(422, "cmd é obrigatório");
+  }
   /* T044: comandos montados pelo servidor (lote/sessão/env) chegam codificados em base64
      UTF-16LE e inflam ~11x — o teto tem de ser o do envelope, não o do texto do usuário. */
   /* v3.49.3 — o teto de 4000 é para o TEXTO do usuário; todo comando montado por uma tool
@@ -373,14 +408,26 @@ export async function rodar(
      4022 chars" e a ferramenta parava de funcionar. */
   const envelope = origem.startsWith("tool ") || origem.includes(":");
   const teto = envelope ? 60000 : 4000;
-  if (cmd.length > teto) throw new HttpError(422, `cmd longo demais: ${cmd.length} chars (teto ${teto})`);
-  if (!controleCache) throw new HttpError(409, "controle das maquinas DESLIGADO (Configuracoes > Ferramentas (MCP)) — nenhuma execucao aceita: chat, MCP ou REST");
+  if (cmd.length > teto) {
+    const motivo = `cmd longo demais: ${cmd.length} chars (teto ${teto})`;
+    await registrarRecusa(alvo, host, cmd, origem, motivo);
+    throw new HttpError(422, motivo);
+  }
+  if (!controleCache) {
+    const motivo = "controle das maquinas DESLIGADO (Configuracoes > Ferramentas (MCP)) — nenhuma execucao aceita: chat, MCP ou REST";
+    await registrarRecusa(alvo, host, cmd, origem, motivo);
+    throw new HttpError(409, motivo);
+  }
   const espera = background
     ? TIMEOUT_BG
     : Math.min(TIMEOUT_MAX, Math.max(1, Number(timeoutSeg ?? TIMEOUT_PADRAO) || TIMEOUT_PADRAO));
   const chave = chaveDe(alvo, host);
   const l = ligacoes.get(chave);
-  if (!l) throw new HttpError(404, "máquina fora do ar (nenhum cliente conectado com esse nome)");
+  if (!l) {
+    const motivo = "máquina fora do ar (nenhum cliente conectado com esse nome)";
+    await registrarRecusa(alvo, host, cmd, origem, motivo);
+    throw new HttpError(404, motivo);
+  }
 
   const t0 = Date.now();
   const resultado = await fila(l, espera, cmd, background);
