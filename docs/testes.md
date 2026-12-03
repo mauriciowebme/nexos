@@ -117,20 +117,25 @@ que o segredo some da tela, não que a escrita é idempotente.
 
 ## 9. Estado da suíte hoje
 
-56 blocos nomeados (o runner reporta `tests N+1` porque conta o teste-raiz da suíte junto), **898 checagens**
-**medidas em 03/12/2026 (v3.91.9), nas quatro partes abaixo: 377 + 228 + 213 + 80, `fail 0` em todas** (logs
-`runA1.log` / `runA2.log` / `runA3B1.log` / `runB2.log`, no cache de scratch da sessão). A conta anterior — 883
-checagens em 54 blocos (v3.91.7) — ficou superada pelos blocos `ferramentas 3.91.8` (11 checks) e
-`ferramentas 3.91.9` (4 checks). A corrida inteira custa ~14 min de runner (363 + 277 + 94 + 107 s) e **estoura o
+57 blocos nomeados (o runner reporta `tests N+1` porque conta o teste-raiz da suíte junto), **909 checagens**
+**medidas em 03/12/2026 (v3.92.0), nas quatro partes abaixo: 377 + 228 + 213 + 91, `fail 0` em todas** (logs
+`run392A1.log` / `run392A2b.log` / `run392A3.log` / `run392B2b.log`, no cache de scratch da sessão). A conta
+anterior — 898 checagens em 56 blocos (v3.91.9) — ficou superada pelo bloco `ferramentas 3.92` (11 checks).
+A corrida inteira custa ~12 min de runner (287 + 260 + 68 + 83 s) e **estoura o
 teto de 600 s de uma chamada de terminal**: o que fecha o portão são as **quatro partes** por `SO_BLOCOS`, **cada
 uma precedida de `scripts/up-test.sh`** (volume novo, banco zerado; com a imagem no cache a subida custa ~50 s):
 
-| Parte | `SO_BLOCOS` (trechos exatos) | Rodada medida (03/12, v3.91.9) |
+| Parte | `SO_BLOCOS` (trechos exatos) | Rodada medida (03/12, v3.92.0) |
 |---|---|---|
-| A1 | `v1.8:,MCP: JSON-RPC,v3.36:,v3.37:,v1.10:,arquivos: upload,imagem: OCR,v2.7:,v2.8:,v2.9:,v3.0:,v3.1:,v3.2:,v3.3:,v3.4:,v3.5:` | 16 blocos = 17 testes / **377** checagens em **363 s** |
-| A2 | `v3.6:,v3.7:,v3.9:,v3.13.1:,v3.15:,v3.8:,v3.18:,v3.19:,v3.60:,v3.23:,v3.24:,v3.42 fala,v3.43:,v3.45:,v3.46:,v3.50:` | 16 blocos = 17 testes / **228** checagens em **277 s** |
-| A3+B1 | `v3.51:,v3.52:,v3.53:,v3.58:,v3.67:,v3.69:,v3.70 resgate,v3.71 settings,v3.74 guarda,v3.81,v3.83,v3.84,explorador,v3.87` | 14 blocos = 15 testes / **213** checagens em **94 s** |
-| B2 | `ferramentas 3.88,ferramentas 3.89,ferramentas 3.90,ferramentas 3.91,freio` | 10 blocos = 11 testes / **80** checagens em **107 s** (`ferramentas 3.91` pega 3.91, 3.91.4, 3.91.5, 3.91.7, 3.91.8 e 3.91.9; o `freio` é o ÚLTIMO) |
+| A1 | `v1.8:,MCP: JSON-RPC,v3.36:,v3.37:,v1.10:,arquivos: upload,imagem: OCR,v2.7:,v2.8:,v2.9:,v3.0:,v3.1:,v3.2:,v3.3:,v3.4:,v3.5:` | 16 blocos = 17 testes / **377** checagens em **287 s** |
+| A2 | `v3.6:,v3.7:,v3.9:,v3.13.1:,v3.15:,v3.8:,v3.18:,v3.19:,v3.60:,v3.23:,v3.24:,v3.42 fala,v3.43:,v3.45:,v3.46:,v3.50:` | 16 blocos = 17 testes / **228** checagens em **260 s** |
+| A3+B1 | `v3.51:,v3.52:,v3.53:,v3.58:,v3.67:,v3.69:,v3.70 resgate,v3.71 settings,v3.74 guarda,v3.81,v3.83,v3.84,explorador,v3.87` | 14 blocos = 15 testes / **213** checagens em **68 s** |
+| B2 | `ferramentas 3.88,ferramentas 3.89,ferramentas 3.90,ferramentas 3.91,ferramentas 3.92,freio` | 11 blocos = 12 testes / **91** checagens em **83 s** (`ferramentas 3.91` pega 3.91, 3.91.4, 3.91.5, 3.91.7, 3.91.8 e 3.91.9; `ferramentas 3.92` é o bloco do envelope/ledger/fallback; o `freio` é o ÚLTIMO) |
+
+**Contagem de ledger se mede ANTES da chamada que provoca o efeito (medido 03/12, v3.92.0).** O bloco
+`ferramentas 3.92` tirava o `count(*)` das linhas de recusa DEPOIS de disparar a recusa: a própria linha já
+estava contada, o incremento dava `1 -> 1` e a checagem ficou vermelha com o produto certo (o motivo da
+recusa estava na linha, literal). Regra: em teste de "apareceu uma linha nova", o antes é antes do estímulo.
 
 **Cada parte precisa do `up-test.sh` ANTES — repetir o filtro no mesmo container dá vermelho falso.** Medido em
 03/12: a parte A1 re-rodada sem subir de novo caiu em **194 ms** com `429 muitas tentativas de chave; tente de
