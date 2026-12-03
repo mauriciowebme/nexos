@@ -1507,28 +1507,41 @@
   .rail .nav-item svg {
     @apply h-[19px] w-[19px];
   }
-  .rail .nav-seta {
+  /* a seta do grupo só tem sentido com os nomes à vista */
+  .rail:not(.rail-aberto) .nav-seta {
     display: none;
   }
   .rail-grupo {
     @apply relative w-full;
   }
-  /* v3.93 — Configurações: as seções abrem num flyout FORA do trilho (vai para o body,
-     via portal). Dentro dele o quadrinho era recortado pela rolagem do menu. */
-  .nav-flyout {
-    position: fixed;
-    z-index: 60;
+  /* v3.94 — Configurações: submenu INLINE (árvore embaixo do pai), sem quadrinho flutuante.
+     Abre/fecha animando a ALTURA (grid 0fr → 1fr): nada de max-height chutado, e o menu
+     não ganha barra horizontal porque tudo cabe na largura da barra. */
+  .nav-sub {
+    display: grid;
+    grid-template-rows: 0fr;
+    opacity: 0;
+    transition: grid-template-rows 0.2s ease, opacity 0.16s ease;
+  }
+  .nav-sub-aberto {
+    grid-template-rows: 1fr;
+    opacity: 1;
+  }
+  .nav-sub-caixa {
+    overflow: hidden;
+    min-height: 0;
+  }
+  .rail .nav-rail {
+    margin: 2px 2px 4px 15px;
+  }
+  .rail .nav-filho {
+    min-height: 36px;
+    font-size: 12.5px;
+    border-radius: 8px;
+  }
+  .rail-aberto .nav-seta {
     display: flex;
-    flex-direction: column;
-    gap: 2px;
-    min-width: 196px;
-    max-height: calc(100dvh - 16px);
-    overflow-y: auto;
-    padding: 6px;
-    border: 1px solid var(--borda, #232c3a);
-    border-radius: 10px;
-    background: var(--sup-3, #1d2532);
-    box-shadow: 0 10px 30px rgba(0, 0, 0, 0.45);
+    color: var(--txt3);
   }
   /* v3.83: trilho aberto (208 px) — os nomes voltam a aparecer e a marca ganha o "nexos".
      Fechado continua exatamente como era (64 px, só ícone). */

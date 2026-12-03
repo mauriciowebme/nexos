@@ -1,5 +1,4 @@
 import { useCallback, useEffect, useState } from "react";
-import { createPortal } from "react-dom";
 import { useSessao } from "./hooks/useSessao";
 import { Login } from "./components/Login";
 import { Gavetas } from "./components/Gavetas";
@@ -225,69 +224,12 @@ export default function App() {
       setSujo(false);
       setVista(destino);
       setMenuAberto(false);
+      /* v3.94: o submenu de Configurações é inline — sai da seção, fecha o grupo */
+      if (destino !== "config") setCfgAberto(false);
     },
     [sujo, sessao.logado, sessao.sessao.operador, controleMaq],
   );
 
-  const cliqueConfig = useCallback(() => {
-    if (vista === "config") setCfgAberto((v) => !v);
-    else {
-      navegar("config");
-      setCfgAberto(true);
-    }
-  }, [vista, navegar]);
-
-  /* v3.93 — o submenu de Configurações é um flyout FORA do trilho.
-     Dentro dele, o quadrinho era cortado pela rolagem do menu (overflow-y: auto corta
-     os dois eixos): o filho existia e não aparecia, e sobrava uma barra horizontal no
-     pé do trilho (visto no print do dono, 03/12). Agora ele é desenhado no body,
-     ancorado na borda direita do item — nada do menu o recorta. */
-  const [cfgFly, setCfgFly] = useState<{ top: number; left: number } | null>(null);
-  const medirCfg = useCallback(() => {
-    /* o trilho é montado duas vezes (fixo no desktop, gaveta no celular): mede o visível */
-    const alvo = Array.from(document.querySelectorAll<HTMLElement>('[data-menu="config"]')).find(
-      (el) => el.offsetParent !== null,
-    );
-    if (!alvo) {
-      setCfgFly(null);
-      return;
-    }
-    const r = alvo.getBoundingClientRect();
-    const altura = SECOES_CFG.length * 44 + 12;
-    const top = Math.max(8, Math.min(r.top - 4, window.innerHeight - altura - 8));
-    setCfgFly({ top, left: Math.round(r.right + 6) });
-  }, []);
-  useEffect(() => {
-    if (!cfgAberto) {
-      setCfgFly(null);
-      return;
-    }
-    medirCfg();
-    const fora = (e: MouseEvent) => {
-      const alvo = e.target as HTMLElement | null;
-      if (alvo?.closest(".nav-flyout") || alvo?.closest('[data-menu="config"]')) return;
-      setCfgAberto(false);
-    };
-    const esc = (e: KeyboardEvent) => {
-      if (e.key === "Escape") setCfgAberto(false);
-    };
-    window.addEventListener("resize", medirCfg);
-    window.addEventListener("scroll", medirCfg, true);
-    window.addEventListener("mousedown", fora);
-    window.addEventListener("keydown", esc);
-    return () => {
-      window.removeEventListener("resize", medirCfg);
-      window.removeEventListener("scroll", medirCfg, true);
-      window.removeEventListener("mousedown", fora);
-      window.removeEventListener("keydown", esc);
-    };
-  }, [cfgAberto, medirCfg]);
-
-  /* v3.81 — estado das conversas: hooks ANTES do return do login (ordem de hooks fixa) */
-  /* v3.81 — a conversa aberta. null = rascunho (a primeira mensagem cria a conversa no
-     servidor); trocar de gaveta zera a escolha, porque a conversa é de uma gaveta. */
-  const [conversaSel, setConversaSel] = useState<number | null>(null);
-  const [recargaConversas, setRecargaConversas] = useState(0);
   /* v3.83 (dono, 27/11): o trilho de 64 px escondia os nomes e nem o "nexos" aparecia.
      Agora ele abre para 208 px e lembra a escolha (localStorage). */
   const [railAberto, setRailAberto] = useState(() => {
@@ -300,6 +242,29 @@ export default function App() {
       return novo;
     });
   };
+  /* v3.94 (dono, 03/12: "que negócio feio e estranho, faz um menu decente"):
+     sem quadrinho flutuante. As seções são um submenu INLINE — abrem indentadas
+     embaixo de Configurações, dentro da própria barra, com filete-guia e o item
+     atual marcado. Na gaveta do celular o pai só abre o grupo (navegar fecharia
+     a gaveta); no trilho recolhido, o clique expande a barra primeiro. */
+  const cliqueConfig = useCallback(() => {
+    if (menuAberto) {
+      setCfgAberto((v) => !v);
+      return;
+    }
+    if (!railAberto) {
+      setRailAberto(true);
+      try { localStorage.setItem("mr_rail", "1"); } catch { /* modo privado */ }
+    }
+    setCfgAberto((v) => (vista === "config" ? !v : true));
+    if (vista !== "config") navegar("config");
+  }, [vista, navegar, railAberto, menuAberto]);
+
+  /* v3.81 — estado das conversas: hooks ANTES do return do login (ordem de hooks fixa) */
+  /* v3.81 — a conversa aberta. null = rascunho (a primeira mensagem cria a conversa no
+     servidor); trocar de gaveta zera a escolha, porque a conversa é de uma gaveta. */
+  const [conversaSel, setConversaSel] = useState<number | null>(null);
+  const [recargaConversas, setRecargaConversas] = useState(0);
   const [resetChat, setResetChat] = useState(0);
   const [listaAberta, setListaAberta] = useState(false);
   useEffect(() => {
@@ -415,41 +380,49 @@ export default function App() {
               {IC[m.icone]}
             </svg>
             {rotulo}
+            {m.id === "config" && (
+              <span className={"nav-seta" + (cfgAberto ? " nav-seta-on" : "")} aria-hidden="true">
+                <svg className="h-3.5 w-3.5" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round">
+                  <path d="M9 18l6-6-6-6" />
+                </svg>
+              </span>
+            )}
           </button>
         );
         if (m.id !== "config") return botao;
-        /* as seções de Configurações abrem num flyout à direita do trilho — fora dele,
-           senão a rolagem do menu recorta o quadrinho (v3.93) */
+        /* v3.94 — submenu INLINE (árvore indentada dentro da própria barra). O quadrinho
+           flutuante da 3.93 resolvia o recorte, mas ficou feio e fora do padrão: agora o
+           grupo abre embaixo do pai, com filete-guia, animação de altura e a seção atual
+           marcada. Fechado na gaveta? Não: no celular o pai só abre o grupo. */
+        const subAberto = cfgAberto && railAberto;
         return (
           <div key="config-grupo" className="rail-grupo">
             {botao}
-            {cfgAberto && cfgFly &&
-              createPortal(
-                <div
-                  className="nav-flyout"
-                  role="menu"
-                  aria-label="seções de Configurações"
-                  style={{ top: cfgFly.top, left: cfgFly.left }}
-                >
-                  {SECOES_CFG.map(([id, secRotulo]) => (
-                    <button
-                      key={"cfg-filho-" + id}
-                      data-menu-filho={id}
-                      role="menuitem"
-                      aria-current={vista === "config" && abaConfig === id ? "page" : undefined}
-                      className={"nav-filho" + (vista === "config" && abaConfig === id ? " nav-filho-on" : "")}
-                      onClick={() => {
-                        navegar("config");
-                        setAbaConfig(id);
-                        setCfgAberto(false);
-                      }}
-                    >
-                      {secRotulo}
-                    </button>
-                  ))}
-                </div>,
-                document.body,
-              )}
+            <div className={"nav-sub" + (subAberto ? " nav-sub-aberto" : "")} aria-hidden={!subAberto}>
+              <div className="nav-sub-caixa">
+                <div className="nav-rail" role="menu" aria-label="seções de Configurações">
+                  {SECOES_CFG.map(([id, secRotulo]) => {
+                    const on = vista === "config" && abaConfig === id;
+                    return (
+                      <button
+                        key={"cfg-filho-" + id}
+                        data-menu-filho={id}
+                        role="menuitem"
+                        tabIndex={subAberto ? 0 : -1}
+                        aria-current={on ? "page" : undefined}
+                        className={"nav-filho" + (on ? " nav-filho-on" : "")}
+                        onClick={() => {
+                          setAbaConfig(id);
+                          if (vista !== "config") navegar("config");
+                        }}
+                      >
+                        {secRotulo}
+                      </button>
+                    );
+                  })}
+                </div>
+              </div>
+            </div>
           </div>
         );
       })}
