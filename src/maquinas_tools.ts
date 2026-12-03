@@ -905,6 +905,14 @@ async function rede(ctx: Ctx, args: Record<string, unknown>): Promise<unknown> {
   /* T043: `info` aceitava `alvo` e ignorava — agora filtra as linhas (IP, interface, gateway
      ou DNS que contenham o valor). Sem casar nada, 422 em vez de devolver tudo como resposta. */
   let resumo = txt.slice(0, 20000);
+  /* 3.91.5: `portas` aceitava `alvo` e ignorava — despejava TODAS as portas. Agora
+     filtra as linhas por endereco ou numero da porta (quem procura a 8099 nao
+     precisa ler outras 40). Sem casar nada, 422 em vez de devolver tudo. */
+  if (acao === "portas" && alvo) {
+    const filtradas = resumo.split("\n").filter((l) => l.toLowerCase().includes(alvo.toLowerCase()));
+    if (!filtradas.length) throw new HttpError(422, `rede portas: nenhuma porta em escuta casa com '${alvo}'`);
+    resumo = filtradas.join("\n");
+  }
   if (acao === "info" && alvo) {
     const filtradas = resumo.split("\n").filter((l) => l.toLowerCase().includes(alvo.toLowerCase()));
     if (!filtradas.length) throw new HttpError(422, `rede info: nenhuma interface/rota/DNS casa com '${alvo}'`);
@@ -1041,7 +1049,9 @@ async function sessao(ctx: Ctx, args: Record<string, unknown>): Promise<unknown>
     secs.delete(nome);
     return { ok: true, resumo: `SESSAO FECHADA: ${nome}` };
   }
-  const pasta = S(args.pasta).trim();
+  /* 3.91.5: metade das pessoas (eu incluso) chama de "diretorio" — aceita os dois
+     nomes; "pasta" continua vencendo quando vem preenchido. */
+  const pasta = S(args.pasta).trim() || S(args.diretorio).trim();
   if (!pasta) throw new HttpError(422, "abrir exige pasta (diretorio que ja existe na maquina)");
   const cmd = ctx.so === "windows"
     ? psOut(`$p = '${pq(pasta)}'\nif (-not (Test-Path -LiteralPath $p -PathType Container)) { throw ('pasta nao encontrada: ' + $p) }\ntry { $s = (New-Object -ComObject Scripting.FileSystemObject).GetFolder($p).ShortPath } catch { $s = $p }\nif (-not (Test-Path -LiteralPath $s -PathType Container)) { $s = $p }\n$out = 'EXISTE|' + $s\n`)
@@ -1066,7 +1076,7 @@ export { vereditoGit, statusEdicaoLocal, limparRuidoGit, arquivoAusente };
 async function gitRemoto(ctx: Ctx, args: Record<string, unknown>): Promise<unknown> {
   const repo = S(args.repo);
   const acao = S(args.acao);
-  if (!["status", "diff", "log", "branches", "add", "commit", "push", "checkout"].includes(acao))
+  if (!["init", "status", "diff", "log", "branches", "add", "commit", "push", "checkout"].includes(acao))
     throw new HttpError(422, "acao invalida");
   if ((acao === "commit" || acao === "push" || acao === "checkout") && !args.confirmar)
     throw new HttpError(409, `git ${acao} exige confirmar=true (governanca) — nada foi feito`);
@@ -1098,11 +1108,15 @@ async function gitRemoto(ctx: Ctx, args: Record<string, unknown>): Promise<unkno
     if (!msg.trim()) throw new HttpError(422, "commit exige mensagem");
     ga = ["commit", "-m", msg.slice(0, 500)];
   } else if (acao === "push") ga = ["push", ...(ref ? ["origin", ref] : [])];
+  /* 3.91.5: comecar repositorio exigia `rodar_comando` so para o `git init` — a
+     tool nao tinha a acao. `git init <pasta>` tambem cria a pasta que faltar. */
+  else if (acao === "init") ga = ["init"];
   else {
     if (!ref) throw new HttpError(422, "checkout exige ref (branch)");
     ga = ["checkout", ref];
   }
-  const base = ["-C", repo, ...ga];
+  /* init: `git init <repo>` (cria a pasta se faltar); o resto roda dentro do repo */
+  const base = acao === "init" ? ["init", repo] : ["-C", repo, ...ga];
   let cmd: string;
   if (ctx.so === "windows") {
     const arr = base.map((x) => `'${pq(x)}'`).join(",");

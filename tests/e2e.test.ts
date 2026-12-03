@@ -6331,6 +6331,109 @@ await bloco(t, "v3.6: máquinas por usuário — hub WS, pareamento, run, escopo
     f.fechar("ferramentas-3.91.4");
   });
 
+  await bloco(t, "ferramentas 3.91.5: git init, portas filtradas, sessao por diretorio e OCR do anexo", async () => {
+    const f = fiscal();
+    const CONTAINER = process.env.CONTAINER ?? "";
+
+    /* máquina falsa com o que o Windows devolve de verdade:
+       - Get-NetTCPConnection: duas portas em escuta (8099 e 445)
+       - Test-Path/ShortPath da sessao: pasta existe
+       - git: devolve a linha de comando normalizada (para conferir os argumentos) */
+    const FAKE = [
+      'const WebSocket=require("/app/node_modules/ws");',
+      'const token=process.env.FA15_TOKEN||"",host=process.env.FA15_HOST||"maq";',
+      'const ws=new WebSocket(process.env.FA15_URL||"ws://127.0.0.1:8000/maquina/ws");',
+      'const dec=(c)=>{const i=c.indexOf("-EncodedCommand");if(i<0)return c;const t=c.slice(i+15).trim();try{return Buffer.from(t,"base64").toString("utf16le")}catch{return c}};',
+      'ws.on("open",()=>ws.send(JSON.stringify({token,host,os:"windows",user:"suite"})));',
+      'ws.on("message",(b)=>{let m={};try{m=JSON.parse(String(b))}catch{return}',
+      'if(typeof m.cmd!=="string")return;',
+      'const c=dec(m.cmd);',
+      'if(c.includes("Get-NetTCPConnection")){',
+      'ws.send(JSON.stringify({exit:0,stdout:"LISTEN 127.0.0.1:8099 PID=18400 node\\nLISTEN 0.0.0.0:445 PID=4 System",stderr:""}));return}',
+      'if(c.includes("ShortPath")){',
+      'ws.send(JSON.stringify({exit:0,stdout:"EXISTE|C:\\\\d",stderr:""}));return}',
+      'if(c.includes("git")){const b=Buffer.from(c.replace(/\\s+/g," ").slice(0,900)+"\\nEXIT=0","utf8").toString("base64");ws.send(JSON.stringify({exit:0,stdout:b,stderr:""}));return}',
+      'ws.send(JSON.stringify({exit:0,stdout:"1234\\r\\n",stderr:""}))});',
+      'ws.on("error",()=>{});',
+    ].join("");
+    execFileSync("docker", ["exec", "-i", CONTAINER, "sh", "-c", "cat > /app/maq3915.js"], { input: FAKE });
+    let r = await call("POST", "/maquinas", { key: TESTKEY, corpo: { nome: "ver-3915" } });
+    const par = String(r.json?.token ?? "");
+    execFileSync("docker", ["exec", "-d", CONTAINER, "sh", "-c",
+      `FA15_TOKEN='${par}' FA15_HOST='ver-3915' node /app/maq3915.js`]);
+    const DB = process.env.DBCONTAINER ?? CONTAINER.replace("-nexos-1", "-nexos-db-1").replace("-api-", "-db-");
+    let pronto = "";
+    for (let i = 0; i < 40; i++) {
+      pronto = execFileSync("docker", ["exec", DB, "sh", "-c",
+        "psql -U \"$POSTGRES_USER\" -d \"$POSTGRES_DB\" -tAc \"SELECT coalesce(so,'') FROM maquinas WHERE host='ver-3915'\""],
+        { encoding: "utf8" }).trim();
+      if (pronto === "windows") break;
+      await dormir(300);
+    }
+
+    /* (1) git init: a tool cria o repositório (antes só com rodar_comando) */
+    r = await call("POST", "/mcp", { key: TESTKEY, corpo: { jsonrpc: "2.0", id: 413, method: "tools/call",
+      params: { name: "git_remoto", arguments: { host: "ver-3915", repo: "C:\\novo", acao: "init" } } } });
+    const txtInit = String(r.json?.result?.content?.[0]?.text ?? r.texto ?? "");
+    f.check("v3.91.5 git_remoto aceita acao=init", !/acao invalida/.test(txtInit) && /init/.test(txtInit), txtInit.slice(0, 200));
+    f.check("v3.91.5 init roda 'git init <repo>' (sem -C)", /'init'/.test(txtInit) && /novo/.test(txtInit) && !/'-C'/.test(txtInit), txtInit.slice(0, 240));
+
+    /* (2) rede portas: o alvo filtra (antes despejava todas as portas) */
+    r = await call("POST", "/mcp", { key: TESTKEY, corpo: { jsonrpc: "2.0", id: 414, method: "tools/call",
+      params: { name: "rede", arguments: { host: "ver-3915", acao: "portas", alvo: "8099" } } } });
+    const txtPortas = String(r.json?.result?.content?.[0]?.text ?? "");
+    const corpoPortas = JSON.parse(txtPortas || "{}");
+    const resumoPortas = String(corpoPortas.resumo ?? "");
+    f.check("v3.91.5 portas com alvo mostra so a porta pedida", /8099/.test(resumoPortas) && !/445/.test(resumoPortas), resumoPortas.slice(0, 160));
+
+    /* (3) sessao: "diretorio" funciona igual a "pasta" */
+    r = await call("POST", "/mcp", { key: TESTKEY, corpo: { jsonrpc: "2.0", id: 415, method: "tools/call",
+      params: { name: "sessao", arguments: { host: "ver-3915", acao: "abrir", nome: "s3915", diretorio: "C:\\d" } } } });
+    const txtSess = String(r.json?.result?.content?.[0]?.text ?? "");
+    const corpoSess = JSON.parse(txtSess || "{}");
+    f.check("v3.91.5 sessao abrir aceita 'diretorio'", corpoSess.ok === true && /SESSAO ABERTA/.test(String(corpoSess.resumo ?? "")), txtSess.slice(0, 200));
+
+    /* (4) analisar_imagem: anexo da conversa vai direto ao OCR (sem base64 gigante) */
+    r = await call("POST", "/mcp", { key: TESTKEY, corpo: { jsonrpc: "2.0", id: 416, method: "tools/call",
+      params: { name: "analisar_imagem", arguments: { anexo_id: "naoexiste3915" } } } });
+    const txtSem = String(r.json?.result?.content?.[0]?.text ?? "");
+    f.check("v3.91.5 analisar_imagem com anexo inexistente -> anexo nao encontrado",
+      /anexo não encontrado/.test(txtSem) && !/passe url/.test(txtSem), txtSem.slice(0, 200));
+
+    /* PNG 8x8 branco de verdade (gerado por zlib+CRC): um PNG quebrado provaria o
+       caminho mas nao o OCR — o header precisa estar valido para o leitor aceitar. */
+    const png = Buffer.from("iVBORw0KGgoAAAANSUhEUgAAAAgAAAAICAIAAABLbSncAAAAD0lEQVR4nGP4jwMwDC0JALoev0Ewkwr8AAAAAElFTkSuQmCC", "base64");
+    const idPng = `ocr${Date.now().toString(16)}${Math.random().toString(16).slice(2, 8)}`.slice(0, 28);
+    const up = await fetch(`${BASE}/anexos/enviar?${new URLSearchParams({ id: idPng, offset: "0", total: String(png.length), nome: "print.png", mime: "image/png" })}`, {
+      method: "POST",
+      headers: { Authorization: "B" + "earer " + TESTKEY, "content-type": "application/octet-stream" },
+      body: new Uint8Array(png),
+      signal: AbortSignal.timeout(60000),
+    });
+    f.check("v3.91.5 anexo de imagem aceito no envio", up.status === 201, up.status);
+    r = await call("POST", "/mcp", { key: TESTKEY, corpo: { jsonrpc: "2.0", id: 417, method: "tools/call",
+      params: { name: "analisar_imagem", arguments: { anexo_id: idPng } } } });
+    const txtOcr = String(r.json?.result?.content?.[0]?.text ?? "");
+    /* o OCR pode estar fora do ar no ambiente de teste; o que se prova aqui é que o
+       anexo foi ENCONTRADO e lido (não cai em "passe url" nem em "anexo não encontrado") */
+    f.check("v3.91.5 analisar_imagem le o anexo por id (chega ao OCR)",
+      !/passe url/.test(txtOcr) && !/anexo não encontrado/.test(txtOcr) && /anexo|OCR|texto|ilegivel|sem texto/.test(txtOcr), txtOcr.slice(0, 240));
+
+    /* (5) troca de chave vale no mesmo instante — sem a janela de ~25 ms da recarga */
+    r = await call("POST", "/usuarios", { key: OPKEY, corpo: { nome: "suite-chave-3915", papel: "usuario" } });
+    const chaveVelha15 = String(r.json?.chave ?? "");
+    r = await call("POST", "/usuarios/suite-chave-3915/chave", { key: OPKEY });
+    const chaveNova15 = String(r.json?.chave ?? "");
+    const velha = await call("GET", "/gavetas", { key: chaveVelha15 });
+    const nova = await call("GET", "/gavetas", { key: chaveNova15 });
+    f.check("v3.91.5 troca de chave vale na hora (velha 401, nova 200)",
+      velha.status === 401 && nova.status === 200, `${velha.status}/${nova.status}`);
+    await call("DELETE", "/usuarios/suite-chave-3915", { key: OPKEY });
+
+    execFileSync("docker", ["exec", CONTAINER, "sh", "-c", "pkill -f '[m]aq3915.js' || true"]);
+    f.fechar("ferramentas-3.91.5");
+  });
+
   await bloco(t, "freio de força bruta (último: bloqueia o IP)", async () => {
     const f = fiscal();
     for (let i = 0; i < 10; i++) {

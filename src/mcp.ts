@@ -17,7 +17,7 @@ import {
   uploadArquivo,
 } from "./service";
 import { enqueueIngest } from "./ingest";
-import { abrirAnexo, criarAnexo, listarAnexos } from "./anexos";
+import { abrirAnexo, criarAnexo, lerAnexo, listarAnexos } from "./anexos";
 import fsp from "node:fs/promises";
 import { CONFIG } from "./config";
 import { healthAtual } from "./ferramentas";
@@ -130,11 +130,12 @@ export const TOOLS: Tool[] = [
   {
     name: "analisar_imagem",
     description:
-      "Le o TEXTO de uma imagem (print, foto, captura de tela) por OCR local. Passe url (http/https) ou base64. Devolve o texto reconhecido, o motor e o tempo. Teto 8MB. Para o modelo VER a imagem (descrever, analisar), o usuario cola no chat e ela vai como visao nativa.",
+      "Le o TEXTO de uma imagem (print, foto, captura de tela) por OCR local. Passe url (http/https), anexo_id (arquivo que ja esta na conversa, ex.: print de capturar_tela ou baixar_arquivo) ou base64. Devolve o texto reconhecido, o motor e o tempo. Teto 8MB. Para o modelo VER a imagem (descrever, analisar), o usuario cola no chat e ela vai como visao nativa.",
     inputSchema: {
       type: "object",
       properties: {
         url: { type: "string", description: "endereco http(s) da imagem" },
+        anexo_id: { type: "string", description: "id de anexo ja existente (print de capturar_tela, arquivo de baixar_arquivo, upload) — evita base64 gigante" },
         base64: { type: "string", description: "imagem em base64, com ou sem o prefixo data:" },
       },
     },
@@ -813,7 +814,7 @@ export const TOOLS: Tool[] = [
     inputSchema: { type: "object", properties: {
       host: { type: "string" },
       acao: { type: "string", enum: ["ping", "dns", "tracado", "portas", "espera_porta", "info"] },
-      alvo: { type: "string", description: "host/URL; em espera_porta: a porta (ex.: 5173); em info: filtra as linhas por IP, interface, gateway ou DNS" },
+      alvo: { type: "string", description: "host/URL; em espera_porta: a porta (ex.: 5173); em portas: filtra por endereco ou numero da porta; em info: filtra as linhas por IP, interface, gateway ou DNS" },
       timeout: { type: "integer", description: "espera_porta: segundos (padrao 30, max 900)" },
       }, required: ["host", "acao"] },
   },
@@ -854,17 +855,18 @@ export const TOOLS: Tool[] = [
       host: { type: "string" },
       acao: { type: "string", enum: ["abrir", "listar", "fechar"] },
       nome: { type: "string", description: "id da sessao (padrao: padrao)" },
-      pasta: { type: "string", description: "abrir: diretorio que ja existe" },
+      pasta: { type: "string", description: "abrir: diretorio que ja existe (aceita tambem o nome diretorio)" },
+      diretorio: { type: "string", description: "apelido de pasta (mesmo efeito)" },
       }, required: ["host", "acao"] },
   },
   {
     name: "git_remoto",
-    description: "Git numa pasta da maquina remota com saida estruturada: status, diff, log, branches. ESCRITA GATEADA: add aceita path; commit/push/checkout exigem confirmar=true (governanca).",
+    description: "Git numa pasta da maquina remota com saida estruturada: init (cria o repositorio e a pasta se faltar), status, diff, log, branches. ESCRITA GATEADA: add aceita path; commit/push/checkout exigem confirmar=true (governanca).",
     inputSchema: { type: "object", properties: {
       timeout: { type: "integer", description: "segundos de espera (padrao 60, max 900)" },
       host: { type: "string" },
       repo: { type: "string", description: "caminho do repositorio na maquina" },
-      acao: { type: "string", enum: ["status", "diff", "log", "branches", "add", "commit", "push", "checkout"] },
+      acao: { type: "string", enum: ["init", "status", "diff", "log", "branches", "add", "commit", "push", "checkout"] },
       path: { type: "string" },
       mensagem: { type: "string" },
       ref: { type: "string", description: "checkout: branch; log: quantos" },
@@ -929,9 +931,10 @@ type Row = Record<string, any>;
 
 /** v3.41 — imagem → texto por OCR local. A visao de verdade (modelo olhando) acontece
  *  quando a pessoa cola a imagem no chat; aqui o alvo e extrair texto de print/foto. */
-async function analisarImagem(args: Row) {
+async function analisarImagem(args: Row, user: Usuario) {
   if (!ocrDisponivel()) throw new Error("OCR fora do ar no servidor (o mesmo servico do embedder)");
   const url = String(args.url ?? "").trim();
+  const anexoId = String(args.anexo_id ?? "").trim();
   const b64Cru = String(args.base64 ?? "").trim();
   let buf: Buffer;
   let origem: string;
@@ -939,12 +942,19 @@ async function analisarImagem(args: Row) {
     if (!/^https?:\/\//i.test(url)) throw new Error("url precisa ser http(s)");
     buf = (await baixarImagem(url)).buffer;
     origem = url;
+  } else if (anexoId) {
+    /* 3.91.5: print que a propria maquina mandou (capturar_tela/baixar_arquivo) nao
+       tinha caminho de volta ao OCR — so url ou base64 gigante (que chegava corrompido).
+       Agora o anexo da conversa pode ser lido direto do disco do servidor. */
+    const a = await lerAnexo(anexoId, user);
+    buf = a.dados;
+    origem = `anexo ${anexoId} (${a.nome})`;
   } else if (b64Cru) {
     buf = Buffer.from(b64Cru.replace(/^data:[^;]+;base64,/, "").replace(/\s+/g, ""), "base64");
     if (!buf.length) throw new Error("base64 invalido");
     origem = "base64";
   } else {
-    throw new Error("passe url ou base64");
+    throw new Error("passe url, anexo_id ou base64");
   }
   if (buf.length > 8 * 1024 * 1024)
     throw new Error(`imagem de ${(buf.length / 1024 / 1024).toFixed(1)}MB passa do teto de 8MB`);
@@ -1013,7 +1023,7 @@ async function executarTool(
     case "health":
       return deps.health();
     case "analisar_imagem":
-      return analisarImagem(args);
+      return analisarImagem(args, user);
     case "mostrar_tela":
       /* valida e normaliza; a camada do chat (ferramentas.ts) lê o HTML por fora do texto */
       return montarTela({ titulo: args.titulo, html: args.html });
