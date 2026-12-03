@@ -1529,10 +1529,14 @@
   }
   .nav-sub-caixa {
     overflow: hidden;
-    min-height: 0;
   }
+  /* a linha-guia nasce no centro do ícone do pai (x=27) e o texto do filho cai
+     exatamente no x do texto do pai (47px) — medido no navegador */
   .rail .nav-rail {
-    margin: 2px 2px 4px 15px;
+    margin: 2px 2px 4px 19px;
+  }
+  .rail .nav-filho {
+    padding-left: 9px;
   }
   .rail .nav-filho {
     min-height: 36px;
