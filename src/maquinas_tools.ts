@@ -1958,7 +1958,14 @@ async function processoBg(ctx: Ctx, args: Record<string, unknown>): Promise<unkn
               `curl.exe -sS --fail --retry 2 -o $sc '${url}'\n` +
               "if ($LASTEXITCODE -ne 0) { Remove-Item $sc -Force -ErrorAction SilentlyContinue; throw 'download do comando falhou' }\n" +
               "$log = Join-Path $d ($id + '.log')\n$err = Join-Path $d ($id + '.err')\n" +
-              "$p = Start-Process -FilePath 'cmd.exe' -ArgumentList '/d','/c',('\"' + $sc + '\"') -RedirectStandardOutput $log -RedirectStandardError $err -WindowStyle Hidden -PassThru\n" +
+              /* 3.91.8: a redireção mora num wrapper .cmd, NÃO no Start-Process. Com
+                 -RedirectStandardOutput o filho herda o cano de stdout do cliente e o túnel
+                 só responde quando o comando acaba (medido na JPPC: ping -n 20 segurou a
+                 chamada 22 s; ping -n 45, 46 s). Sem -Redirect*, Start-Process devolve em
+                 ~0,7 s e o cmd do wrapper grava o log/err sozinho. */
+              "$run = Join-Path $d ($id + '.run.cmd')\n" +
+              "Set-Content -LiteralPath $run -Value ('@\"' + $sc + '\" > \"' + $log + '\" 2> \"' + $err + '\"') -Encoding ASCII\n" +
+              "$p = Start-Process -FilePath 'cmd.exe' -ArgumentList '/d','/c',$run -WindowStyle Hidden -PassThru\n" +
               "Set-Content -LiteralPath (Join-Path $d ($id + '.pid')) -Value $p.Id -Encoding ASCII\n" +
               "$out = 'INICIADO id=' + $id + ' pid=' + $p.Id + ' log=' + $log\n",
           ), 60)
@@ -2050,7 +2057,11 @@ async function processoBg(ctx: Ctx, args: Record<string, unknown>): Promise<unkn
           "$ErrorActionPreference='Continue'\n" +
             "function Ler-Pedaco([string]$p, [int]$o, [int]$m) {\n" +
             "  if (-not (Test-Path -LiteralPath $p -PathType Leaf)) { return @(0,0,'') }\n" +
-            "  $fs = [System.IO.File]::OpenRead($p); $t = $fs.Length\n" +
+            /* 3.91.8: FileShare.ReadWrite — o cmd.exe do job segura o log aberto sem
+               compartilhar leitura; OpenRead estourava "está sendo usado por outro
+               processo" e a tool devolvia log VAZIO justo enquanto o processo rodava
+               (medido na JPPC). Com ReadWrite o pedaço sai na hora (200 de 347 bytes). */
+            "  $fs = [System.IO.File]::Open($p,[System.IO.FileMode]::Open,[System.IO.FileAccess]::Read,[System.IO.FileShare]::ReadWrite); $t = $fs.Length\n" +
             "  if ($o -ge $t) { $fs.Close(); return @($t,0,'') }\n" +
             "  [void]$fs.Seek($o,[System.IO.SeekOrigin]::Begin)\n" +
             "  $buf = New-Object byte[] $m; $n = 0\n" +

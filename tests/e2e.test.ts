@@ -6565,6 +6565,77 @@ await bloco(t, "v3.6: máquinas por usuário — hub WS, pareamento, run, escopo
     f.fechar("ferramentas-3.91.7");
   });
 
+  await bloco(t, "ferramentas 3.91.8: segundo plano que não bloqueia e log de processo vivo", async () => {
+    const f = fiscal();
+    const CONTAINER = process.env.CONTAINER ?? "";
+    /* A máquina falsa GUARDA cada script recebido (/app/cmds3918.txt). Os dois defeitos da
+       3.91.7 moravam no script que o servidor manda para o Windows — ecoar resposta pronta
+       não os pegava (a suíte passou e a JPPC mediu 22 s de espera num ping -n 20). Aqui o
+       juiz lê o script de verdade e confere a forma que a medição ao vivo provou. */
+    const FAKE = [
+      'const fs=require("fs");const WebSocket=require("/app/node_modules/ws");',
+      'const token=process.env.FA18_TOKEN||"",host=process.env.FA18_HOST||"maq";',
+      'const ws=new WebSocket(process.env.FA18_URL||"ws://127.0.0.1:8000/maquina/ws");',
+      'const dec=(c)=>{const i=c.indexOf("-EncodedCommand");if(i<0)return c;const t=c.slice(i+15).trim();try{return Buffer.from(t,"base64").toString("utf16le")}catch{return c}};',
+      'const b64=(s)=>Buffer.from(s,"utf8").toString("base64");',
+      'const envia=(o)=>ws.send(JSON.stringify(o));',
+      'ws.on("open",()=>ws.send(JSON.stringify({token,host,os:"windows",user:"suite"})));',
+      'ws.on("message",(b)=>{let m={};try{m=JSON.parse(String(b))}catch{return}',
+      'if(typeof m.cmd!=="string")return;',
+      'const c=dec(m.cmd);',
+      'try{fs.appendFileSync("/app/cmds3918.txt","\\n===SCRIPT===\\n"+c)}catch{}',
+      'if(c.includes("Start-Process")){const id=(/\\$id = \'([a-f0-9]+)\'/.exec(c)||[])[1]||"deadbeef";envia({exit:0,stdout:b64("INICIADO id="+id+" pid=4321 log=C:\\\\Temp\\\\nexos_bg\\\\"+id+".log"),stderr:""});return}',
+      'if(c.includes("Ler-Pedaco")){envia({exit:0,stdout:"LOG 347 200\\n"+b64("Resposta de 127.0.0.1")+"\\nERR 0 0\\n\\nPID 4321 1",stderr:""});return}',
+      'if(c.includes("taskkill")){envia({exit:0,stdout:"MORTO 4321 0",stderr:""});return}',
+      'envia({exit:0,stdout:"1234\\r\\n",stderr:""})});',
+      'ws.on("error",()=>{});',
+    ].join("");
+    execFileSync("docker", ["exec", "-i", CONTAINER, "sh", "-c", "rm -f /app/cmds3918.txt; cat > /app/maq3918.js"], { input: FAKE });
+    let r = await call("POST", "/maquinas", { key: TESTKEY, corpo: { nome: "ver-3918" } });
+    const par = String(r.json?.token ?? "");
+    execFileSync("docker", ["exec", "-d", CONTAINER, "sh", "-c",
+      `FA18_TOKEN='${par}' FA18_HOST='ver-3918' node /app/maq3918.js`]);
+    const DB = process.env.DBCONTAINER ?? CONTAINER.replace("-nexos-1", "-nexos-db-1").replace("-api-", "-db-");
+    let pronto = "";
+    for (let i = 0; i < 40; i++) {
+      pronto = execFileSync("docker", ["exec", DB, "sh", "-c",
+        "psql -U \"$POSTGRES_USER\" -d \"$POSTGRES_DB\" -tAc \"SELECT coalesce(so,'') FROM maquinas WHERE host='ver-3918'\""],
+        { encoding: "utf8" }).trim();
+      if (pronto === "windows") break;
+      await dormir(300);
+    }
+    const rpc = (id: number, name: string, args: Record<string, unknown>) =>
+      call("POST", "/mcp", { key: TESTKEY, corpo: { jsonrpc: "2.0", id, method: "tools/call", params: { name, arguments: args } } });
+    const corpo = (x: any) => { try { return JSON.parse(String(x.json?.result?.content?.[0]?.text ?? "{}")); } catch { return {}; } };
+
+    /* o ciclo completo: iniciar devolve na hora, saida le o log ENQUANTO o processo vive */
+    r = await rpc(490, "rodar_comando", { host: "ver-3918", cmd: "ping -n 45 127.0.0.1", background: true });
+    const bg = corpo(r);
+    f.check("v3.91.8 background devolve id+pid (o wrapper não segura a chamada)", bg.ok === true && typeof bg.id === "string" && bg.id.length > 0 && bg.pid === 4321, JSON.stringify(bg).slice(0, 200));
+    r = await rpc(491, "processo_bg", { host: "ver-3918", acao: "saida", id: String(bg.id ?? ""), offset: 0, limite: 200 });
+    const vivo = corpo(r);
+    f.check("v3.91.8 saida le o log de processo VIVO (antes vinha vazio)", vivo.ok === true && vivo.vivo === true && vivo.log?.lidos === 200 && /Resposta de 127/.test(String(vivo.log?.texto ?? "")), JSON.stringify(vivo).slice(0, 220));
+    f.check("v3.91.8 saida pagina o log e diz onde continuar", vivo.log?.offset === 0 && vivo.log?.fim === false && vivo.log?.proximo_offset === 200, JSON.stringify(vivo.log ?? {}).slice(0, 160));
+    r = await rpc(492, "processo_bg", { host: "ver-3918", acao: "matar", id: String(bg.id ?? "") });
+    f.check("v3.91.8 matar encerra e confere que morreu", corpo(r).ok === true && corpo(r).vivo === false, JSON.stringify(corpo(r)).slice(0, 160));
+
+    /* o juiz agora le os SCRIPTS que o servidor mandou — é onde os defeitos moravam */
+    const scripts = execFileSync("docker", ["exec", CONTAINER, "sh", "-c", "cat /app/cmds3918.txt"], { encoding: "utf8" })
+      .split("===SCRIPT===").map((s: string) => s.trim()).filter(Boolean);
+    const iniciar = scripts.find((s: string) => s.includes("Start-Process")) ?? "";
+    const lerLog = scripts.find((s: string) => s.includes("Ler-Pedaco")) ?? "";
+    f.check("v3.91.8 iniciar NÃO usa -RedirectStandardOutput/-Error (o filho herdava o cano do cliente)", iniciar.length > 0 && !iniciar.includes("-RedirectStandard"), iniciar.slice(0, 200));
+    f.check("v3.91.8 iniciar grava o wrapper .run.cmd (a redireção mora dentro do cmd)", iniciar.includes("$run = Join-Path $d ($id + '.run.cmd')") && iniciar.includes("Set-Content -LiteralPath $run"), iniciar.slice(0, 200));
+    f.check("v3.91.8 wrapper tem a forma @\"cmd\" > \"log\" 2> \"err\"", iniciar.includes("'@\"' + $sc + '\" > \"' + $log + '\" 2> \"' + $err + '\"'"), iniciar.slice(0, 240));
+    f.check("v3.91.8 Start-Process chama o wrapper sem -Redirect* (devolve em ~0,7 s)", iniciar.includes("-ArgumentList '/d','/c',$run -WindowStyle Hidden -PassThru"), iniciar.slice(0, 240));
+    f.check("v3.91.8 o pid gravado é o do wrapper (taskkill /T leva a arvore junto)", iniciar.includes("($id + '.pid')") && iniciar.includes("-Value $p.Id"), iniciar.slice(0, 200));
+    f.check("v3.91.8 Ler-Pedaco abre com FileShare.ReadWrite (o cmd segura o log aberto)", lerLog.includes("[System.IO.FileShare]::ReadWrite"), lerLog.slice(0, 200));
+    f.check("v3.91.8 Ler-Pedaco não usa mais OpenRead (estourava em log de processo vivo)", lerLog.length > 0 && !lerLog.includes("OpenRead"), lerLog.slice(0, 200));
+
+    execFileSync("docker", ["exec", CONTAINER, "sh", "-c", "pkill -f '[m]aq3918.js' || true"]);
+    f.fechar("ferramentas-3.91.8");
+  });
+
   await bloco(t, "freio de força bruta (último: bloqueia o IP)", async () => {
     const f = fiscal();
     for (let i = 0; i < 10; i++) {
