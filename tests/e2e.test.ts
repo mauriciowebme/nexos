@@ -6352,6 +6352,7 @@ await bloco(t, "v3.6: máquinas por usuário — hub WS, pareamento, run, escopo
       'ws.send(JSON.stringify({exit:0,stdout:"LISTEN 127.0.0.1:8099 PID=18400 node\\nLISTEN 0.0.0.0:445 PID=4 System",stderr:""}));return}',
       'if(c.includes("ShortPath")){',
       'ws.send(JSON.stringify({exit:0,stdout:"EXISTE|C:\\\\d",stderr:""}));return}',
+      'if(c.includes("semsaida")){ws.send(JSON.stringify({exit:0,stdout:"",stderr:""}));return}',
       'if(c.includes("git")){const b=Buffer.from(c.replace(/\\s+/g," ").slice(0,900)+"\\nEXIT=0","utf8").toString("base64");ws.send(JSON.stringify({exit:0,stdout:b,stderr:""}));return}',
       'ws.send(JSON.stringify({exit:0,stdout:"1234\\r\\n",stderr:""}))});',
       'ws.on("error",()=>{});',
@@ -6377,6 +6378,13 @@ await bloco(t, "v3.6: máquinas por usuário — hub WS, pareamento, run, escopo
     const txtInit = String(r.json?.result?.content?.[0]?.text ?? r.texto ?? "");
     f.check("v3.91.5 git_remoto aceita acao=init", !/acao invalida/.test(txtInit) && /init/.test(txtInit), txtInit.slice(0, 200));
     f.check("v3.91.5 init roda 'git init <repo>' (sem -C)", /'init'/.test(txtInit) && /novo/.test(txtInit) && !/'-C'/.test(txtInit), txtInit.slice(0, 240));
+
+    /* (2b) máquina sem devolver o número: o tamanho vem do que o servidor enviou */
+    r = await call("POST", "/mcp", { key: TESTKEY, corpo: { jsonrpc: "2.0", id: 4121, method: "tools/call",
+      params: { name: "escrever_arquivo", arguments: { host: "ver-3915", caminho: "C:\\d\\semsaida.txt", conteudo: "abc" } } } });
+    let escSem: any = {};
+    try { escSem = JSON.parse(String(r.json?.result?.content?.[0]?.text ?? "{}")); } catch { escSem = {}; }
+    f.check("v3.91.6 sem numero da maquina, bytes vem do conteudo enviado", escSem.bytes_no_arquivo === 3, JSON.stringify(escSem).slice(0, 160));
 
     /* (2) rede portas: o alvo filtra (antes despejava todas as portas) */
     r = await call("POST", "/mcp", { key: TESTKEY, corpo: { jsonrpc: "2.0", id: 414, method: "tools/call",

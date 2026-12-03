@@ -386,7 +386,16 @@ async function escreverArquivo(ctx: Ctx, args: Record<string, unknown>): Promise
      não era o tamanho e a tool respondia bytes_no_arquivo=null mesmo tendo gravado. */
   const linhas = saida(ctx.so, res).split("\n").map((l) => l.trim()).filter(Boolean);
   const ultimo = [...linhas].reverse().find((l) => /^\d+$/.test(l)) ?? "";
-  return { ok: true, host: ctx.host, caminho, bytes_no_arquivo: /^\d+$/.test(ultimo) ? Number(ultimo) : null, append };
+  /* 3.91.6: a linha do tamanho vem da máquina e falha de vez em quando (medido ~1 em 5
+     escritas na JPPC: stdout voltava sem o número e a tool respondia null mesmo tendo
+     gravado). Sem `append` a gravação é WriteAllBytes do conteúdo que o servidor mandou
+     — o tamanho certo é o que ele mesmo enviou. Com `append` só a máquina sabe o total. */
+  const tamRemoto = /^\d+$/.test(ultimo) ? Number(ultimo) : null;
+  return {
+    ok: true, host: ctx.host, caminho,
+    bytes_no_arquivo: tamRemoto ?? (append ? null : dados.length),
+    append,
+  };
 }
 
 async function buscarArquivos(ctx: Ctx, args: Record<string, unknown>): Promise<unknown> {
