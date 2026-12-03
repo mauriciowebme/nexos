@@ -1513,17 +1513,17 @@
   .rail-grupo {
     @apply relative w-full;
   }
-  /* Configurações: as seções abrem num flyout à direita do trilho */
-  .rail .nav-rail {
-    position: absolute;
-    left: 52px;
-    top: -4px;
-    z-index: 40;
+  /* v3.93 — Configurações: as seções abrem num flyout FORA do trilho (vai para o body,
+     via portal). Dentro dele o quadrinho era recortado pela rolagem do menu. */
+  .nav-flyout {
+    position: fixed;
+    z-index: 60;
     display: flex;
     flex-direction: column;
     gap: 2px;
-    min-width: 156px;
-    margin: 0;
+    min-width: 196px;
+    max-height: calc(100dvh - 16px);
+    overflow-y: auto;
     padding: 6px;
     border: 1px solid var(--borda, #232c3a);
     border-radius: 10px;
@@ -1585,11 +1585,7 @@
   .rail-aberto .rail-versao {
     padding-left: 8px;
   }
-  /* o flyout das Configurações sai da borda direita do trilho, aberta ou fechada */
-  .rail-aberto .rail-grupo .nav-rail {
-    /* fora do trilho (191 do item + 12 = 211 > 208): o flyout não cobre o nome do item */
-    left: calc(100% + 12px);
-  }
+  /* o flyout das Configurações mora no body (v3.93) — não é mais filho do trilho */
   .rail-logo {
     @apply mb-2 grid h-[40px] w-[40px] place-items-center text-[18px] text-verde;
   }

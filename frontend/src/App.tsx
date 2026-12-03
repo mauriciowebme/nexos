@@ -1,4 +1,5 @@
 import { useCallback, useEffect, useState } from "react";
+import { createPortal } from "react-dom";
 import { useSessao } from "./hooks/useSessao";
 import { Login } from "./components/Login";
 import { Gavetas } from "./components/Gavetas";
@@ -236,6 +237,52 @@ export default function App() {
     }
   }, [vista, navegar]);
 
+  /* v3.93 — o submenu de Configurações é um flyout FORA do trilho.
+     Dentro dele, o quadrinho era cortado pela rolagem do menu (overflow-y: auto corta
+     os dois eixos): o filho existia e não aparecia, e sobrava uma barra horizontal no
+     pé do trilho (visto no print do dono, 03/12). Agora ele é desenhado no body,
+     ancorado na borda direita do item — nada do menu o recorta. */
+  const [cfgFly, setCfgFly] = useState<{ top: number; left: number } | null>(null);
+  const medirCfg = useCallback(() => {
+    /* o trilho é montado duas vezes (fixo no desktop, gaveta no celular): mede o visível */
+    const alvo = Array.from(document.querySelectorAll<HTMLElement>('[data-menu="config"]')).find(
+      (el) => el.offsetParent !== null,
+    );
+    if (!alvo) {
+      setCfgFly(null);
+      return;
+    }
+    const r = alvo.getBoundingClientRect();
+    const altura = SECOES_CFG.length * 44 + 12;
+    const top = Math.max(8, Math.min(r.top - 4, window.innerHeight - altura - 8));
+    setCfgFly({ top, left: Math.round(r.right + 6) });
+  }, []);
+  useEffect(() => {
+    if (!cfgAberto) {
+      setCfgFly(null);
+      return;
+    }
+    medirCfg();
+    const fora = (e: MouseEvent) => {
+      const alvo = e.target as HTMLElement | null;
+      if (alvo?.closest(".nav-flyout") || alvo?.closest('[data-menu="config"]')) return;
+      setCfgAberto(false);
+    };
+    const esc = (e: KeyboardEvent) => {
+      if (e.key === "Escape") setCfgAberto(false);
+    };
+    window.addEventListener("resize", medirCfg);
+    window.addEventListener("scroll", medirCfg, true);
+    window.addEventListener("mousedown", fora);
+    window.addEventListener("keydown", esc);
+    return () => {
+      window.removeEventListener("resize", medirCfg);
+      window.removeEventListener("scroll", medirCfg, true);
+      window.removeEventListener("mousedown", fora);
+      window.removeEventListener("keydown", esc);
+    };
+  }, [cfgAberto, medirCfg]);
+
   /* v3.81 — estado das conversas: hooks ANTES do return do login (ordem de hooks fixa) */
   /* v3.81 — a conversa aberta. null = rascunho (a primeira mensagem cria a conversa no
      servidor); trocar de gaveta zera a escolha, porque a conversa é de uma gaveta. */
@@ -371,28 +418,38 @@ export default function App() {
           </button>
         );
         if (m.id !== "config") return botao;
-        /* as seções de Configurações abrem como flyout à direita do trilho */
+        /* as seções de Configurações abrem num flyout à direita do trilho — fora dele,
+           senão a rolagem do menu recorta o quadrinho (v3.93) */
         return (
           <div key="config-grupo" className="rail-grupo">
             {botao}
-            {cfgAberto && (
-              <div className="nav-rail">
-                {SECOES_CFG.map(([id, secRotulo]) => (
-                  <button
-                    key={"cfg-filho-" + id}
-                    data-menu-filho={id}
-                    aria-current={vista === "config" && abaConfig === id ? "page" : undefined}
-                    className={"nav-filho" + (vista === "config" && abaConfig === id ? " nav-filho-on" : "")}
-                    onClick={() => {
-                      navegar("config");
-                      setAbaConfig(id);
-                    }}
-                  >
-                    {secRotulo}
-                  </button>
-                ))}
-              </div>
-            )}
+            {cfgAberto && cfgFly &&
+              createPortal(
+                <div
+                  className="nav-flyout"
+                  role="menu"
+                  aria-label="seções de Configurações"
+                  style={{ top: cfgFly.top, left: cfgFly.left }}
+                >
+                  {SECOES_CFG.map(([id, secRotulo]) => (
+                    <button
+                      key={"cfg-filho-" + id}
+                      data-menu-filho={id}
+                      role="menuitem"
+                      aria-current={vista === "config" && abaConfig === id ? "page" : undefined}
+                      className={"nav-filho" + (vista === "config" && abaConfig === id ? " nav-filho-on" : "")}
+                      onClick={() => {
+                        navegar("config");
+                        setAbaConfig(id);
+                        setCfgAberto(false);
+                      }}
+                    >
+                      {secRotulo}
+                    </button>
+                  ))}
+                </div>,
+                document.body,
+              )}
           </div>
         );
       })}
