@@ -1,6 +1,6 @@
 # Mapa da documentação — Nexos
 
-> **Última atualização:** 2026-12-03 · **Versão:** 3.93.0 · **Dono:** Mauricio
+> **Última atualização:** 2026-12-03 · **Versão:** 3.94.0 · **Dono:** Mauricio
 
 O que vai onde (lugares canônicos da casa — padrão `organizacao-documentacao`; a tabela da skill é a dona, este mapa só registra o estado do repo):
 
@@ -19,7 +19,7 @@ O que vai onde (lugares canônicos da casa — padrão `organizacao-documentacao
 
 | Arquivo | Assunto | Linhas |
 |---|---|---|
-| `proximos-passos.md` | **só o aberto**: fila T### (T071 é a revisão das ferramentas, publicada e em continuação) + tabela **Correções já no ar** (3.93.0 no topo) + ideias não numeradas | 251 |
+| `proximos-passos.md` | **só o aberto**: fila T### (T071 é a revisão das ferramentas, publicada e em continuação) + tabela **Correções já no ar** (3.94.0 no topo) + ideias não numeradas | 252 |
 | `testes.md` | contrato da suíte do nexos (ponteiro para `suite-de-testes`) — **57 blocos / 911 checagens**, corrida em **quatro partes** por `SO_BLOCOS`, cada uma precedida de `up-test.sh` e com o env carregado DEPOIS da subida (a corrida inteira e a divisão em duas metades não cabem no teto da chamada) | 207 |
 | `mcp.md` | os três papéis do nexos (agente, central de memória, servidor MCP) e o protocolo de `POST /mcp` | 205 |
 | `analises/2026-11-04-referencia-deepseek-harness.md` | referência da casa para medidor de contexto, velocidade de escrita e compactação, lida no código do DeepSeek Harness | 112 |
