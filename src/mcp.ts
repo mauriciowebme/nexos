@@ -34,7 +34,7 @@ import {
   atualizarFerramentas,
   atualizarServidor,
   apagarServidor,
-  criarServidor,
+  conectarServidor,
   listarServidores,
 } from "./ferramentas";
 
@@ -535,11 +535,11 @@ export const TOOLS: Tool[] = [
   {
     name: "gerir_mcp",
     description:
-      "Cuida dos servidores MCP do chat. acao=criar | atualizar | apagar | testar (testar lista as ferramentas). Somente administrador.",
+      "Conecta e administra servidores MCP externos (o cano de ferramentas de fora para o chat). acao=conectar (cadastra um servidor que JA existe: testa a conexao antes de gravar — conexao recusada NAO deixa nada salvo) | atualizar | apagar | testar (re-lista as ferramentas de um servidor ja conectado). Somente administrador.",
     inputSchema: {
       type: "object",
       properties: {
-        acao: { type: "string", enum: ["criar", "atualizar", "apagar", "testar"] },
+        acao: { type: "string", enum: ["conectar", "atualizar", "apagar", "testar"] },
         nome: { type: "string", description: "2-32 caracteres, sem '__'" },
         url: { type: "string", description: "endereco http(s) do servidor MCP" },
         cabecalho: { type: "string", description: "Authorization: Bearer xxx ou o token cru; omita para manter" },
@@ -1232,11 +1232,11 @@ async function executarTool(
     case "gerir_mcp": {
       exigirOperador(user);
       const acao = String(args.acao ?? "");
-      if (acao === "criar") return criarServidor(args);
+      if (acao === "conectar" || acao === "criar") return conectarServidor(args);
       if (acao === "atualizar") return atualizarServidor(String(args.nome ?? ""), args);
       if (acao === "apagar") return apagarServidor(String(args.nome ?? ""));
       if (acao === "testar") return atualizarFerramentas(String(args.nome ?? ""), user);
-      throw new Error("acao invalida: use criar | atualizar | apagar | testar");
+      throw new Error("acao invalida: use conectar | atualizar | apagar | testar");
     }
     case "list_jobs":
       return listJobs(

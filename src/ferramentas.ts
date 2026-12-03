@@ -157,16 +157,35 @@ export async function listarServidores(): Promise<ServidorPublico[]> {
   return r.rows.map(paraTela);
 }
 
-export async function criarServidor(bruto: { nome?: unknown; url?: unknown; cabecalho?: unknown }) {
+/** v3.94 — CONECTAR um servidor MCP que já existe: testa a conexão ANTES de gravar.
+ *  Antes a linha era inserida primeiro e o teste vinha depois: conexão recusada (senha
+ *  errada, servidor fora do ar) devolvia erro para a tela e deixava o cadastro pela
+ *  metade — 0 ferramentas, sem cabeçalho — e a tentativa seguinte respondia "já existe". */
+export async function conectarServidor(bruto: { nome?: unknown; url?: unknown; cabecalho?: unknown }) {
   const nome = validarNomeServidor(String(bruto.nome ?? ""));
   const url = validarUrl(String(bruto.url ?? ""));
   const cabecalho = String(bruto.cabecalho ?? "").trim();
   const existe = await q(`SELECT 1 FROM mcp_servidores WHERE nome = $1`, [nome]);
   if (existe.rowCount) throw erro409(`servidor MCP '${nome}' já existe`);
-  await q(`INSERT INTO mcp_servidores (nome, url, cabecalho) VALUES ($1, $2, $3)`, [nome, url, cabecalho]);
-  /* cadastrar já tenta listar: nome sem ferramenta nenhuma é cadastro morto */
-  const r = await atualizarFerramentas(nome);
-  return (await listarServidores()).find((s) => s.nome === nome) ?? { ...r, nome };
+  let conexao: { ferramentas: FerramentaEspec[]; servidor: string | null };
+  try {
+    conexao = await listarFerramentasDe(url, cabecalho);
+  } catch (e) {
+    const motivo = e instanceof Error ? e.message : String(e);
+    throw erro422(`não foi possível conectar em '${nome}': ${motivo} — nada foi salvo`);
+  }
+  await q(
+    `INSERT INTO mcp_servidores (nome, url, cabecalho, ferramentas, erro) VALUES ($1, $2, $3, $4::jsonb, NULL)`,
+    [nome, url, cabecalho, JSON.stringify(conexao.ferramentas)],
+  );
+  return (await listarServidores()).find((s) => s.nome === nome) ?? {
+    nome,
+    url,
+    ferramentas: conexao.ferramentas.length,
+    nomes: conexao.ferramentas.map((f) => `${nome}${SEPARADOR}${f.name}`),
+    erro: null,
+    atualizado_em: null,
+  };
 }
 
 export async function atualizarServidor(
@@ -267,12 +286,14 @@ function erroJsonRpc(json: any): string | null {
   return null;
 }
 
-/** initialize + tools/list. Guarda a lista em `mcp_servidores.ferramentas`. */
-export async function atualizarFerramentas(nomeBruto: string, usuario?: Usuario) {
-  void usuario;
-  const l = await linhaServidor(String(nomeBruto));
+/** initialize + tools/list contra um endereço qualquer, sem tocar no banco.
+ *  É o teste de conexão: o cadastro usa isto ANTES de gravar (v3.94). */
+async function listarFerramentasDe(
+  url: string,
+  cabecalho: string,
+): Promise<{ ferramentas: FerramentaEspec[]; servidor: string | null; ms: number }> {
   const inicio = Date.now();
-  const ini = await chamarServidor(l.url, l.cabecalho, {
+  const ini = await chamarServidor(url, cabecalho, {
     jsonrpc: "2.0",
     id: 1,
     method: "initialize",
@@ -286,11 +307,11 @@ export async function atualizarFerramentas(nomeBruto: string, usuario?: Usuario)
   if (problema) throw erro422(`o servidor MCP recusou o initialize: ${problema}`);
   const sid = ini.sessionId;
   if (sid) {
-    await chamarServidor(l.url, l.cabecalho, { jsonrpc: "2.0", method: "notifications/initialized" }, sid).catch(
+    await chamarServidor(url, cabecalho, { jsonrpc: "2.0", method: "notifications/initialized" }, sid).catch(
       () => undefined,
     );
   }
-  const lista = await chamarServidor(l.url, l.cabecalho, { jsonrpc: "2.0", id: 2, method: "tools/list" }, sid);
+  const lista = await chamarServidor(url, cabecalho, { jsonrpc: "2.0", id: 2, method: "tools/list" }, sid);
   const erro = erroJsonRpc(lista.json);
   if (erro) throw erro422(`o servidor MCP falhou ao listar ferramentas: ${erro}`);
   const ferramentas: FerramentaEspec[] = (lista.json?.result?.tools ?? [])
@@ -300,6 +321,14 @@ export async function atualizarFerramentas(nomeBruto: string, usuario?: Usuario)
       description: String(t.description ?? ""),
       inputSchema: t.inputSchema ?? { type: "object", properties: {} },
     }));
+  return { ferramentas, servidor: ini.json?.result?.serverInfo?.name ?? null, ms: Date.now() - inicio };
+}
+
+/** Re-testa um servidor JÁ conectado e guarda a lista em `mcp_servidores.ferramentas`. */
+export async function atualizarFerramentas(nomeBruto: string, usuario?: Usuario) {
+  void usuario;
+  const l = await linhaServidor(String(nomeBruto));
+  const { ferramentas, servidor, ms } = await listarFerramentasDe(l.url, l.cabecalho);
   await q(
     `UPDATE mcp_servidores SET ferramentas = $2::jsonb, erro = NULL, atualizado_em = now() WHERE nome = $1`,
     [l.nome, JSON.stringify(ferramentas)],
@@ -309,8 +338,8 @@ export async function atualizarFerramentas(nomeBruto: string, usuario?: Usuario)
     url: l.url,
     ferramentas: ferramentas.length,
     nomes: ferramentas.map((f) => `${l.nome}${SEPARADOR}${f.name}`),
-    servidor: ini.json?.result?.serverInfo?.name ?? null,
-    ms: Date.now() - inicio,
+    servidor,
+    ms,
   };
 }
 

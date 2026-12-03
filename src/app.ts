@@ -48,7 +48,7 @@ import {
   atualizarFerramentas,
   atualizarServidor,
   apagarServidor,
-  criarServidor,
+  conectarServidor,
   definirHealth,
   listarServidores,
 } from "./ferramentas";
@@ -1220,7 +1220,7 @@ function escopo(u: Usuario, req: { query?: unknown; body?: unknown }): Usuario {
   app.post("/config/mcp", async (req) => {
     const u = usuario(req);
     exigirOperador(u);
-    return criarServidor(corpo(req));
+    return conectarServidor(corpo(req));
   });
 
   app.patch("/config/mcp/:nome", async (req) => {

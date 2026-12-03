@@ -817,10 +817,10 @@ function Ferramentas({ operador, tenant, onControleMaquinas }: { operador: boole
       await post<ServidorMcp>("/config/mcp", novo);
       setNovo({ nome: "", url: "", cabecalho: "" });
       setMostrarNovo(false);
-      toast("servidor MCP cadastrado", "sucesso");
+      toast("servidor MCP conectado", "sucesso");
       await carregar();
     } catch (e) {
-      toast("cadastrar: " + (e as Error).message, "erro");
+      toast("conectar: " + (e as Error).message, "erro");
     } finally {
       setRodando(null);
     }
@@ -942,8 +942,9 @@ function Ferramentas({ operador, tenant, onControleMaquinas }: { operador: boole
       <div className="cartao">
         <h2 className="mb-1 text-[13px] font-semibold text-txt2">Servidores MCP externos</h2>
         <p className="dica mt-0 mb-3">
-          cada servidor empresta as ferramentas dele ao chat, pelo endereço HTTP (protocolo MCP). O cabeçalho de acesso fica
-          guardado no servidor e nunca volta em claro. {operador ? "" : "Só o administrador cadastra."}
+          conectar um servidor MCP é informar o endereço HTTP (e o acesso) de um servidor que <b>já existe</b> — ele empresta as
+          ferramentas dele ao chat. A conexão é testada antes de salvar: se o servidor recusar, nada fica cadastrado. O
+          cabeçalho de acesso fica guardado no servidor e nunca volta em claro. {operador ? "" : "Só o administrador conecta."}
         </p>
         <table className="tabela" id="listaMcp">
           <thead>
@@ -960,7 +961,7 @@ function Ferramentas({ operador, tenant, onControleMaquinas }: { operador: boole
             {servidores.length === 0 && (
               <tr>
                 <td colSpan={6} className="dica">
-                  nenhum servidor cadastrado
+                  nenhum servidor conectado
                 </td>
               </tr>
             )}
@@ -1020,7 +1021,7 @@ function Ferramentas({ operador, tenant, onControleMaquinas }: { operador: boole
 
         {operador && !mostrarNovo && (
           <button id="btnNovoMcp" className="btn mt-3 self-start" onClick={() => setMostrarNovo(true)}>
-            + adicionar servidor MCP
+            + conectar servidor MCP
           </button>
         )}
         {operador && mostrarNovo && (
@@ -1047,7 +1048,7 @@ function Ferramentas({ operador, tenant, onControleMaquinas }: { operador: boole
             </label>
             <div className="flex gap-2">
               <button id="mcpAdicionar" className="btn btn-primario" disabled={rodando === "novo" || !novo.nome || !novo.url} onClick={() => void adicionar()}>
-                cadastrar e listar ferramentas
+                conectar e listar ferramentas
               </button>
               <button className="btn btn-sutil" onClick={() => setMostrarNovo(false)}>
                 cancelar

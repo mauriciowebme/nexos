@@ -1708,8 +1708,20 @@ test("nexos v2 — suíte completa", async (t) => {
     r = await call("POST", "/config/mcp", { key: TESTKEY, corpo: { nome: "fake", url: "http://127.0.0.1:9912/mcp" } });
     f.check("usuário comum não cadastra MCP -> 403", r.status === 403, r.status);
 
+    /* v3.94: conexão recusada NÃO pode deixar cadastro pela metade (defeito medido na bateria de 03/12) */
+    /* servidor fora do ar de verdade (porta fechada): o servidor de fixture aceita sem cabeçalho,
+       então ele não serve para provar a conexão recusada */
+    r = await call("POST", "/config/mcp", { key: OPKEY, corpo: { nome: "meio-fake", url: "http://127.0.0.1:9/mcp" } });
+    const listaMeio = await call("GET", "/config/mcp", { key: OPKEY });
+    const sobrouMeio = (listaMeio.json?.servidores ?? []).some((s: any) => s.nome === "meio-fake");
+    f.check(
+      "v3.94: conexão recusada = 422 e NADA gravado",
+      r.status === 422 && !sobrouMeio && /nada foi salvo/.test(r.texto),
+      { status: r.status, sobrou: sobrouMeio, texto: r.texto.slice(0, 160) },
+    );
+
     r = await call("POST", "/config/mcp", { key: OPKEY, corpo: { nome: "fake", url: "http://127.0.0.1:9912/mcp", cabecalho: "Authorization: Bearer " + TOKEN } });
-    f.check("cadastrar MCP já lista as ferramentas dele", r.status === 200 && r.json?.ferramentas === 1 && r.json?.nomes?.[0] === "fake__eco", r.texto.slice(0, 200));
+    f.check("conectar MCP já lista as ferramentas dele", r.status === 200 && r.json?.ferramentas === 1 && r.json?.nomes?.[0] === "fake__eco", r.texto.slice(0, 200));
 
     r = await call("GET", "/config/mcp", { key: TESTKEY });
     const srv = (r.json?.servidores ?? []).find((s: any) => s.nome === "fake") ?? {};
@@ -1746,10 +1758,10 @@ test("nexos v2 — suíte completa", async (t) => {
     /* ---- 9. o MCP também cadastra e apaga MCP ---- */
     r = await call("POST", "/mcp", {
       key: OPKEY,
-      corpo: { jsonrpc: "2.0", id: 901, method: "tools/call", params: { name: "gerir_mcp", arguments: { acao: "criar", nome: "via-mcp", url: "http://127.0.0.1:9912/mcp" } } },
+      corpo: { jsonrpc: "2.0", id: 901, method: "tools/call", params: { name: "gerir_mcp", arguments: { acao: "conectar", nome: "via-mcp", url: "http://127.0.0.1:9912/mcp" } } },
     });
     const textoCriar = r.json?.result?.content?.[0]?.text ?? "";
-    f.check("tool MCP gerir_mcp cria servidor", !r.json?.result?.isError && /"ferramentas":1/.test(textoCriar.replace(/\s/g, "")), textoCriar.slice(0, 160));
+    f.check("tool MCP gerir_mcp conecta servidor", !r.json?.result?.isError && /"ferramentas":1/.test(textoCriar.replace(/\s/g, "")), textoCriar.slice(0, 160));
 
     r = await call("POST", "/mcp", { key: OPKEY, corpo: { jsonrpc: "2.0", id: 902, method: "tools/call", params: { name: "listar_mcp", arguments: {} } } });
     const textoLista = r.json?.result?.content?.[0]?.text ?? "";
