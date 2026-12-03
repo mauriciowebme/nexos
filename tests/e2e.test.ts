@@ -379,7 +379,7 @@ test("nexos v2 — suíte completa", async (t) => {
     f.fechar("v1.8");
   });
 
-  await bloco(t, "MCP: JSON-RPC stateless com as 57 tools", async () => {
+  await bloco(t, "MCP: JSON-RPC stateless com as 58 tools", async () => {
     const f = fiscal();
     const H = { key: TESTKEY };
     const rpc = (id: unknown, method: string, params?: unknown, key: string | null = TESTKEY) =>
@@ -453,11 +453,13 @@ test("nexos v2 — suíte completa", async (t) => {
       "gerir_habilidades", "ler_habilidade",
       /* v3.91: GUI — clicar e digitar na tela do Windows */
       "gui", "gui_uia",
+      /* v3.91.7: segundo plano acompanhável (iniciar/listar/saida/matar) */
+      "processo_bg",
     ].sort();
     /* v3.36 — a lista passou a dizer a verdade da CONTA: as 5 de operador saem para o comum */
     const SO_OPERADOR_336 = ["listar_usuarios", "criar_usuario", "apagar_usuario", "esquecimento", "gerir_mcp"];
     const ESPERADAS_COMUM = ESPERADAS.filter((n) => !SO_OPERADOR_336.includes(n)).sort();
-    f.check("tools/list da conta comum traz as 57 (as 5 de operador ficam fora)", JSON.stringify(nomes) === JSON.stringify(ESPERADAS_COMUM), `${nomes.length}: ${nomes.filter((n: string) => !ESPERADAS_COMUM.includes(n)).join(", ")}`);
+    f.check("tools/list da conta comum traz as 58 (as 5 de operador ficam fora)", JSON.stringify(nomes) === JSON.stringify(ESPERADAS_COMUM), `${nomes.length}: ${nomes.filter((n: string) => !ESPERADAS_COMUM.includes(n)).join(", ")}`);
 
     r = await rpc(5, "tools/call", { name: "health" }, null);
     f.check("tools/call sem Bearer -> 401", r.status === 401 && "error" in (r.json ?? {}), r.texto.slice(0, 150));
@@ -653,12 +655,12 @@ test("nexos v2 — suíte completa", async (t) => {
     r = await call("PATCH", "/config/mcp/usuarios", { key: OPKEY, corpo: { ativo: false } });
     f.check("operador desliga o MCP das contas", r.status === 200 && r.json?.usuarios_habilitado === false, r.texto.slice(0, 160));
     f.check("com o MCP desligado a conta comum não vê ferramenta nenhuma", (await lista(TESTKEY)).length === 0, (await lista(TESTKEY)).length);
-    f.check("o operador continua entrando (para poder reverter)", (await lista(OPKEY)).length === 63, (await lista(OPKEY)).length);
+    f.check("o operador continua entrando (para poder reverter)", (await lista(OPKEY)).length === 64, (await lista(OPKEY)).length);
     r = await call("POST", "/mcp", { key: TESTKEY, corpo: { jsonrpc: "2.0", id: 8, method: "tools/call", params: { name: "health", arguments: {} } } });
     f.check("chamada da conta comum com MCP desligado: 403 com o motivo", r.status === 403 && /desligado/.test(r.texto), r.texto.slice(0, 160));
 
     r = await call("PATCH", "/config/mcp/usuarios", { key: OPKEY, corpo: { ativo: true } });
-    f.check("religado, a conta comum volta a ver as 57", r.status === 200 && (await lista(TESTKEY)).length === 57, (await lista(TESTKEY)).length);
+    f.check("religado, a conta comum volta a ver as 58", r.status === 200 && (await lista(TESTKEY)).length === 58, (await lista(TESTKEY)).length);
     r = await call("GET", "/config/mcp", { key: OPKEY });
     f.check("a config do admin mostra o interruptor", r.json?.usuarios_habilitado === true, JSON.stringify(r.json).slice(0, 120));
 
@@ -2918,7 +2920,7 @@ await bloco(t, "v3.6: máquinas por usuário — hub WS, pareamento, run, escopo
     f.check("desligado: MCP rodar_comando recusa com a mesma frase", txtBloq.includes("409") && txtBloq.includes("DESLIGADO"), txtBloq.slice(0, 140));
     r = await call("POST", "/mcp", { key: OPKEY, corpo: { jsonrpc: "2.0", id: 90, method: "tools/list" } });
     const nomesOff = ((r.json?.result?.tools ?? []) as any[]).map((t) => t.name);
-    f.check("desligado: as 28 ferramentas de máquina somem do tools/list MCP", !nomesOff.includes("rodar_comando") && !nomesOff.includes("listar_arquivos") && !nomesOff.includes("capturar_tela") && !nomesOff.includes("gui_uia") && nomesOn.includes("listar_arquivos") && nomesOff.length === nomesOn.length - 28, { on: nomesOn.length, off: nomesOff.length });
+    f.check("desligado: as 29 ferramentas de máquina somem do tools/list MCP", !nomesOff.includes("rodar_comando") && !nomesOff.includes("listar_arquivos") && !nomesOff.includes("capturar_tela") && !nomesOff.includes("gui_uia") && nomesOn.includes("listar_arquivos") && nomesOff.length === nomesOn.length - 29, { on: nomesOn.length, off: nomesOff.length });
     r = await call("PATCH", "/config/mcp/maquinas", { key: OPKEY, corpo: { ativo: true } });
     r = await call("POST", "/maquinas/maq-mcp/run", { key: TESTKEY, corpo: { cmd: "echo liberado" } });
     f.check("religado: executa normal de novo", r.json?.stdout === "liberado", r.texto.slice(0, 140));
@@ -6440,6 +6442,127 @@ await bloco(t, "v3.6: máquinas por usuário — hub WS, pareamento, run, escopo
 
     execFileSync("docker", ["exec", CONTAINER, "sh", "-c", "pkill -f '[m]aq3915.js' || true"]);
     f.fechar("ferramentas-3.91.5");
+  });
+
+  await bloco(t, "ferramentas 3.91.7: leitura por linha, segundo plano acompanhável, env na sessão, sintaxe e porta exata", async () => {
+    const f = fiscal();
+    const CONTAINER = process.env.CONTAINER ?? "";
+
+    /* máquina falsa que devolve o que o Windows devolve de verdade em cada ramo:
+       - ReadLines (leitura por linha): cabeçalho "lidas mais" + base64 do pedaço
+       - OpenRead (leitura por byte): "tamanho lidos" + base64
+       - Start-Process / Ler-Pedaco / VIVO= / taskkill: o ciclo do segundo plano
+       - ConvertFrom-Json / node --check: a checagem de sintaxe depois de gravar
+       - Get-NetTCPConnection: 445 de verdade E um PID=4452 (a pegadinha do filtro) */
+    const FAKE = [
+      'const WebSocket=require("/app/node_modules/ws");',
+      'const token=process.env.FA17_TOKEN||"",host=process.env.FA17_HOST||"maq";',
+      'const ws=new WebSocket(process.env.FA17_URL||"ws://127.0.0.1:8000/maquina/ws");',
+      'const dec=(c)=>{const i=c.indexOf("-EncodedCommand");if(i<0)return c;const t=c.slice(i+15).trim();try{return Buffer.from(t,"base64").toString("utf16le")}catch{return c}};',
+      'const b64=(s)=>Buffer.from(s,"utf8").toString("base64");',
+      'const envia=(o)=>ws.send(JSON.stringify(o));',
+      'ws.on("open",()=>ws.send(JSON.stringify({token,host,os:"windows",user:"suite"})));',
+      'ws.on("message",(b)=>{let m={};try{m=JSON.parse(String(b))}catch{return}',
+      'if(typeof m.cmd!=="string")return;',
+      'const c=dec(m.cmd);',
+      'if(c.includes("Start-Process")){const id=(/\\$id = \'([a-f0-9]+)\'/.exec(c)||[])[1]||"deadbeef";envia({exit:0,stdout:b64("INICIADO id="+id+" pid=4321 log=C:\\\\Temp\\\\nexos_bg\\\\"+id+".log"),stderr:""});return}',
+      'if(c.includes("Ler-Pedaco")){envia({exit:0,stdout:"LOG 100 12\\n"+b64("linha do log")+"\\nERR 0 0\\n\\nPID 4321 1",stderr:""});return}',
+      'if(c.includes("VIVO=")){envia({exit:0,stdout:"ID=abc12345 PID=4321 VIVO=1 LOG=100 ERR=0 EM=03/12/2026 13:00:00 CMD=node srv.js",stderr:""});return}',
+      'if(c.includes("taskkill")){envia({exit:0,stdout:"MORTO 4321 0",stderr:""});return}',
+      'if(c.includes("ocorrencias=")){envia({exit:0,stdout:"OK ocorrencias=1 bytes=12 eol=lf",stderr:""});return}',
+      'if(c.includes("$ext = \'json\'")){envia({exit:0,stdout:"SINTAXE ERRO: Unexpected token } in JSON",stderr:""});return}',
+      'if(c.includes("node --check")){envia({exit:0,stdout:"SINTAXE OK",stderr:""});return}',
+      'if(c.includes("ReadLines")){envia({exit:0,stdout:"2 1\\n"+b64("linha400\\nlinha401"),stderr:""});return}',
+      'if(c.includes("OpenRead")){envia({exit:0,stdout:"1234 3\\n"+b64("abc"),stderr:""});return}',
+      'if(c.includes("Get-NetTCPConnection")){envia({exit:0,stdout:"LISTEN 0.0.0.0:445 PID=4 System\\nLISTEN 127.0.0.1:8099 PID=18400 node\\nLISTEN 0.0.0.0:139 PID=4452 AnyDesk",stderr:""});return}',
+      'if(c.includes("ShortPath")){envia({exit:0,stdout:"EXISTE|C:\\\\d",stderr:""});return}',
+      'if(c.includes("env:PORTA")){envia({exit:0,stdout:c,stderr:""});return}',
+      'envia({exit:0,stdout:"1234\\r\\n",stderr:""})});',
+      'ws.on("error",()=>{});',
+    ].join("");
+    execFileSync("docker", ["exec", "-i", CONTAINER, "sh", "-c", "cat > /app/maq3917.js"], { input: FAKE });
+    let r = await call("POST", "/maquinas", { key: TESTKEY, corpo: { nome: "ver-3917" } });
+    const par = String(r.json?.token ?? "");
+    execFileSync("docker", ["exec", "-d", CONTAINER, "sh", "-c",
+      `FA17_TOKEN='${par}' FA17_HOST='ver-3917' node /app/maq3917.js`]);
+    const DB = process.env.DBCONTAINER ?? CONTAINER.replace("-nexos-1", "-nexos-db-1").replace("-api-", "-db-");
+    let pronto = "";
+    for (let i = 0; i < 40; i++) {
+      pronto = execFileSync("docker", ["exec", DB, "sh", "-c",
+        "psql -U \"$POSTGRES_USER\" -d \"$POSTGRES_DB\" -tAc \"SELECT coalesce(so,'') FROM maquinas WHERE host='ver-3917'\""],
+        { encoding: "utf8" }).trim();
+      if (pronto === "windows") break;
+      await dormir(300);
+    }
+    const rpc = (id: number, name: string, args: Record<string, unknown>) =>
+      call("POST", "/mcp", { key: TESTKEY, corpo: { jsonrpc: "2.0", id, method: "tools/call", params: { name, arguments: args } } });
+    const corpo = (x: any) => { try { return JSON.parse(String(x.json?.result?.content?.[0]?.text ?? "{}")); } catch { return {}; } };
+
+    /* (1) ler_arquivo por LINHA: offset/limite em linhas + proximo_offset para continuar */
+    r = await rpc(470, "ler_arquivo", { host: "ver-3917", caminho: "C:\\d\\app.js", por_linha: true, offset: 400, limite: 2 });
+    const lin = corpo(r);
+    f.check("v3.91.7 ler por linha devolve o pedaço pedido", lin.por_linha === true && lin.linha_inicio === 400 && lin.linhas === 2 && /linha400/.test(String(lin.texto ?? "")), JSON.stringify(lin).slice(0, 200));
+    f.check("v3.91.7 ler por linha avisa que não acabou e onde continuar", lin.fim === false && lin.proximo_offset === 402, JSON.stringify({ fim: lin.fim, proximo: lin.proximo_offset }));
+
+    /* (1b) modo byte (o de sempre) também diz onde continuar */
+    r = await rpc(471, "ler_arquivo", { host: "ver-3917", caminho: "C:\\d\\app.js", limite: 3 });
+    const byte = corpo(r);
+    f.check("v3.91.7 modo byte continua igual e ganha proximo_offset", byte.lidos === 3 && byte.tamanho_total === 1234 && byte.proximo_offset === 3 && byte.texto === "abc", JSON.stringify(byte).slice(0, 200));
+
+    /* (2) segundo plano ACOMPANHÁVEL: rodar_comando background=true devolve id, e
+           processo_bg lê a saída, lista e mata — antes só voltava o PID e a saída sumia */
+    r = await rpc(472, "rodar_comando", { host: "ver-3917", cmd: "node srv.js", background: true });
+    const bg = corpo(r);
+    f.check("v3.91.7 background devolve id+pid (não só PID solto)", bg.ok === true && typeof bg.id === "string" && bg.id.length > 0 && bg.pid === 4321, JSON.stringify(bg).slice(0, 200));
+    r = await rpc(473, "processo_bg", { host: "ver-3917", acao: "saida", id: String(bg.id ?? ""), limite: 50 });
+    const saidaBg = corpo(r);
+    f.check("v3.91.7 processo_bg saida le o log e diz se o processo vive", saidaBg.ok === true && /linha do log/.test(String(saidaBg.log?.texto ?? "")) && saidaBg.vivo === true && saidaBg.pid === 4321, JSON.stringify(saidaBg).slice(0, 220));
+    f.check("v3.91.7 saida pagina o log (offset/proximo_offset)", saidaBg.log?.offset === 0 && saidaBg.log?.lidos === 12 && saidaBg.log?.proximo_offset === 12, JSON.stringify(saidaBg.log ?? {}).slice(0, 160));
+    r = await rpc(474, "processo_bg", { host: "ver-3917", acao: "listar" });
+    const listaBg = corpo(r);
+    f.check("v3.91.7 processo_bg listar mostra o job com pid e tamanho do log", listaBg.total >= 1 && Array.isArray(listaBg.jobs) && listaBg.jobs[0]?.pid === 4321 && listaBg.jobs[0]?.vivo === true, JSON.stringify(listaBg).slice(0, 220));
+    r = await rpc(475, "processo_bg", { host: "ver-3917", acao: "matar", id: String(bg.id ?? "") });
+    const morto = corpo(r);
+    f.check("v3.91.7 processo_bg matar encerra e confere que morreu", morto.ok === true && morto.pid === 4321 && morto.vivo === false, JSON.stringify(morto).slice(0, 200));
+    r = await rpc(476, "processo_bg", { host: "ver-3917", acao: "saida" });
+    f.check("v3.91.7 saida sem id -> 422 (não chuta qual processo)", /id obrigatório/.test(String(r.json?.result?.content?.[0]?.text ?? r.texto ?? "")), String(r.json?.result?.content?.[0]?.text ?? r.texto ?? "").slice(0, 160));
+
+    /* (3) sessao guarda ENV além da pasta — e o env da chamada vence o da sessão */
+    r = await rpc(477, "sessao", { host: "ver-3917", acao: "abrir", nome: "s3917", pasta: "C:\\d", env: { PORTA: "8099" } });
+    const sess = corpo(r);
+    f.check("v3.91.7 sessao abrir guarda o env", sess.ok === true && Array.isArray(sess.env) && sess.env.includes("PORTA"), JSON.stringify(sess).slice(0, 200));
+    r = await rpc(478, "rodar_comando", { host: "ver-3917", cmd: "echo %PORTA%", sessao: "s3917" });
+    const ecoSess = String(corpo(r).stdout ?? "");
+    f.check("v3.91.7 comando com sessao roda na pasta E com o env guardado", /cd \/d C:\\d/.test(ecoSess) && /PORTA='8099'/.test(ecoSess), ecoSess.slice(0, 240));
+    r = await rpc(479, "rodar_comando", { host: "ver-3917", cmd: "echo %PORTA%", sessao: "s3917", env: { PORTA: "9999" } });
+    const ecoChamada = String(corpo(r).stdout ?? "");
+    f.check("v3.91.7 env da chamada vence o da sessao", /PORTA='9999'/.test(ecoChamada), ecoChamada.slice(0, 240));
+
+    /* (4) escrita/edição avisam se o arquivo ficou sintaticamente válido */
+    r = await rpc(480, "escrever_arquivo", { host: "ver-3917", caminho: "C:\\d\\ok.js", conteudo: "const a = 1;\n" });
+    const escOk = corpo(r);
+    f.check("v3.91.7 escrever .js devolve sintaxe checada e ok", escOk.sintaxe?.checada === true && escOk.sintaxe?.ok === true, JSON.stringify(escOk).slice(0, 220));
+    r = await rpc(481, "escrever_arquivo", { host: "ver-3917", caminho: "C:\\d\\ruim.json", conteudo: "{\"a\":}" });
+    const escRuim = corpo(r);
+    f.check("v3.91.7 escrever .json quebrado AVISA (sem bloquear a escrita)", escRuim.ok === true && escRuim.sintaxe?.checada === true && escRuim.sintaxe?.ok === false && /Unexpected token/.test(String(escRuim.sintaxe?.erro ?? "")), JSON.stringify(escRuim).slice(0, 240));
+    r = await rpc(482, "escrever_arquivo", { host: "ver-3917", caminho: "C:\\d\\sem.js", conteudo: "x", checar_sintaxe: false });
+    const escOff = corpo(r);
+    f.check("v3.91.7 checar_sintaxe=false desliga a checagem", escOff.sintaxe?.checada === false, JSON.stringify(escOff.sintaxe ?? {}).slice(0, 160));
+    r = await rpc(483, "editar_no_local", { host: "ver-3917", caminho: "C:\\d\\ok.js", busca: "const a = 1;", substituicao: "const a = 2;" });
+    const editOk = corpo(r);
+    f.check("v3.91.7 editar_no_local também confere a sintaxe", editOk.ok === true && editOk.sintaxe?.checada === true && editOk.sintaxe?.ok === true, JSON.stringify(editOk).slice(0, 220));
+
+    /* (5) rede portas: alvo numérico casa SÓ a porta (445 não traz PID=4452) */
+    r = await rpc(484, "rede", { host: "ver-3917", acao: "portas", alvo: "445" });
+    const portas = corpo(r);
+    const resumoPortas = String(portas.resumo ?? "");
+    f.check("v3.91.7 porta 445 vem sem o PID=4452 nem outra porta", /:445 /.test(resumoPortas) && !/4452/.test(resumoPortas) && !/8099/.test(resumoPortas), resumoPortas.slice(0, 200));
+    r = await rpc(485, "rede", { host: "ver-3917", acao: "portas", alvo: "node" });
+    const portasTexto = String(corpo(r).resumo ?? "");
+    f.check("v3.91.7 alvo de texto continua casando por trecho", /8099/.test(portasTexto) && !/:445 /.test(portasTexto), portasTexto.slice(0, 200));
+
+    execFileSync("docker", ["exec", CONTAINER, "sh", "-c", "pkill -f '[m]aq3917.js' || true"]);
+    f.fechar("ferramentas-3.91.7");
   });
 
   await bloco(t, "freio de força bruta (último: bloqueia o IP)", async () => {

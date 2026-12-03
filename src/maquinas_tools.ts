@@ -191,7 +191,11 @@ export function consumirUpload(chave: string, host: string): Buffer | null {
 
 /* ------------------------------------------------------------- sessões de pasta */
 
-const sessoes = new Map<string, Map<string, string>>();
+/* 3.91.7: a sessão guarda a pasta E as variáveis de ambiente. Antes era só a pasta:
+   quem ativava um ambiente (venv, NODE_ENV, PORTA) perdia tudo na chamada seguinte. */
+type Sessao = { pasta: string; env: Record<string, string> };
+const sessoes = new Map<string, Map<string, Sessao>>();
+const sessaoDe = (host: string, nome: string): Sessao | undefined => sessoes.get(host)?.get(nome);
 const nomeSeguro = (n: string): boolean => /^[A-Za-z0-9._-]{1,40}$/.test(n);
 
 /* ------------------------------------------------------------------ execução */
@@ -266,12 +270,78 @@ async function listarArquivos(ctx: Ctx, args: Record<string, unknown>): Promise<
   return { ok: true, host: ctx.host, caminho, total: itens.length, itens };
 }
 
+/** 3.91.7 — leitura por LINHA: offset = linha inicial (1-based), limite = nº de linhas.
+ *  O modo byte (padrão) continua igual; aqui quem lê código fonte pede "linha 400, 80 linhas"
+ *  em vez de calcular byte. `proximo_offset` diz onde continuar; `fim` diz que acabou. */
+async function lerPorLinha(ctx: Ctx, args: Record<string, unknown>, caminho: string): Promise<unknown> {
+  const ini = Math.max(1, Number(args.offset ?? 1) || 1);
+  const max = Math.max(1, Math.min(5000, Number(args.limite ?? 200) || 200));
+  let cmd: string;
+  if (ctx.so === "windows") {
+    cmd = psEncoded(
+      "$ErrorActionPreference='Stop'\n" +
+        `$ini = ${ini}\n$max = ${max}\n` +
+        "$sb = New-Object System.Collections.Generic.List[string]\n" +
+        "$n = 0\n" +
+        `foreach ($l in [System.IO.File]::ReadLines('${pq(caminho)}')) {\n` +
+        "  $n++\n" +
+        "  if ($n -lt $ini) { continue }\n" +
+        "  if ($sb.Count -ge $max) { break }\n" +
+        "  $sb.Add($l)\n" +
+        "}\n" +
+        "$mais = if ($n -ge ($ini + $max)) { 1 } else { 0 }\n" +
+        'Write-Output "$($sb.Count) $mais"\n' +
+        "Write-Output ([Convert]::ToBase64String([Text.Encoding]::UTF8.GetBytes(($sb -join \"`n\"))))\n",
+    );
+  } else {
+    /* uma linha A MAIS de propósito: é ela que prova que ainda há conteúdo depois */
+    cmd = shCmd(
+      `f=${sq(caminho)}; t=$(mktemp) || exit 9; ` +
+        `tail -n +${ini} "$f" | head -n ${max + 1} > "$t" || exit 8; ` +
+        `printf "%s\\n" "$(grep -c '' "$t" | tr -dc 0-9)"; ` +
+        `base64 -w 0 "$t"; rm -f "$t"`,
+    );
+  }
+  const res = await exec(ctx, cmd, esperaDe(args, 45), 3_200_000);
+  if (res.exit === -124)
+    throw new HttpError(504, `leitura sem resposta em 53s — reduza 'limite' (ex.: 200 linhas) ou suba 'offset'`);
+  if (res.exit !== 0) {
+    const txt = stderrLimpo(res) || saida(ctx.so, res);
+    if (arquivoAusente(txt)) throw new HttpError(422, `ler_arquivo: arquivo nao existe nesta maquina: ${caminho}`);
+    throw new HttpError(502, `leitura falhou (exit=${res.exit}): ${txt}`);
+  }
+  const linhas = String(res.stdout).split("\n");
+  const cab = (linhas[0] ?? "").trim().split(/\s+/);
+  const bruto = Number(cab[0]);
+  if (!Number.isFinite(bruto))
+    throw new HttpError(502, `saída de leitura inesperada: ${(res.stdout ?? "").slice(0, 120)}`);
+  const b64 = (linhas.slice(1).join("") ?? "").replace(/\s+/g, "");
+  let texto = Buffer.from(b64, "base64").toString("utf8");
+  let mais: boolean;
+  if (ctx.so === "windows") {
+    mais = Number(cab[1]) === 1;
+  } else {
+    mais = bruto > max;
+    const arr = texto.split("\n");
+    if (arr[arr.length - 1] === "") arr.pop();
+    texto = arr.slice(0, max).join("\n");
+  }
+  const lidas = ctx.so === "windows" ? bruto : Math.min(bruto, max);
+  return {
+    ok: true, host: ctx.host, caminho, por_linha: true,
+    linha_inicio: ini, linhas: lidas, fim: !mais,
+    proximo_offset: mais ? ini + lidas : null,
+    texto,
+  };
+}
+
 async function lerArquivo(ctx: Ctx, args: Record<string, unknown>): Promise<unknown> {
   const caminho = S(args.caminho);
+  if (!caminho) throw new HttpError(422, "caminho obrigatório");
+  if (args.por_linha === true) return lerPorLinha(ctx, args, caminho);
   const offset = Math.max(0, Number(args.offset ?? 0) || 0);
   const limite = Math.max(1, Math.min(800000, Number(args.limite ?? 200000) || 200000));
   const binario = Boolean(args.binario);
-  if (!caminho) throw new HttpError(422, "caminho obrigatório");
   let cmd: string;
   if (ctx.so === "windows") {
     // valores EMBUTIDOS como literal (medido no túnel: $limite indefinida = 0 bytes lidos com ok)
@@ -321,12 +391,86 @@ async function lerArquivo(ctx: Ctx, args: Record<string, unknown>): Promise<unkn
   const out: Record<string, unknown> = {
     ok: true, host: ctx.host, caminho, tamanho_total: tamanho, offset, lidos,
     fim: offset + lidos >= tamanho,
+    /* 3.91.7: onde continuar a leitura — antes era preciso somar offset+lidos na mão */
+    proximo_offset: offset + lidos >= tamanho ? null : offset + lidos,
     ...(res.truncado ? { truncado: true } : {}),
   };
   if (binario) out.base64 = b64;
   else out.texto = dados.toString("utf8");
   return out;
 }
+
+/** 3.91.7 — depois de gravar, dizer se o arquivo está sintaticamente válido.
+ *  É AVISO na resposta, nunca bloqueio: a escrita já aconteceu. Cobre .json, .js/.mjs/.cjs
+ *  (node --check) e .py (ast.parse). Sem node/python na máquina, diz o motivo em vez de
+ *  fingir que checou. `checar_sintaxe:false` desliga (uma ida a menos na máquina). */
+async function checarSintaxe(ctx: Ctx, caminho: string): Promise<Record<string, unknown>> {
+  const ext = (caminho.split(".").pop() ?? "").toLowerCase();
+  if (!["json", "js", "mjs", "cjs", "py"].includes(ext))
+    return { checada: false, motivo: `.${ext || "sem extensao"} nao tem checagem automatica` };
+  let cmd: string;
+  if (ctx.so === "windows") {
+    cmd = psEncoded(
+      "$ErrorActionPreference='Continue'\n" +
+        `$p = '${pq(caminho)}'\n$ext = '${ext}'\n` +
+        "if (-not (Test-Path -LiteralPath $p -PathType Leaf)) { Write-Output 'SINTAXE SEM_ARQUIVO'; exit 0 }\n" +
+        "if ($ext -eq 'json') {\n" +
+        "  try { Get-Content -LiteralPath $p -Raw -Encoding UTF8 | ConvertFrom-Json | Out-Null; Write-Output 'SINTAXE OK' }\n" +
+        "  catch { Write-Output ('SINTAXE ERRO: ' + $_.Exception.Message) }\n" +
+        "} elseif ($ext -eq 'py') {\n" +
+        "  $py = Get-Command python -ErrorAction SilentlyContinue\n" +
+        "  if (-not $py) { $py = Get-Command py -ErrorAction SilentlyContinue }\n" +
+        "  if (-not $py) { Write-Output 'SINTAXE SEM_PYTHON' }\n" +
+        "  else {\n" +
+        "    $r = & $py.Source -c \"import ast,sys;ast.parse(open(sys.argv[1],encoding='utf-8').read())\" $p 2>&1\n" +
+        "    if ($LASTEXITCODE -eq 0) { Write-Output 'SINTAXE OK' } else { Write-Output ('SINTAXE ERRO: ' + (($r | Out-String).Trim())) }\n" +
+        "  }\n" +
+        "} else {\n" +
+        "  $n = Get-Command node -ErrorAction SilentlyContinue\n" +
+        "  if (-not $n) { Write-Output 'SINTAXE SEM_NODE' }\n" +
+        "  else {\n" +
+        "    $r = & node --check $p 2>&1\n" +
+        "    if ($LASTEXITCODE -eq 0) { Write-Output 'SINTAXE OK' } else { Write-Output ('SINTAXE ERRO: ' + (($r | Out-String).Trim())) }\n" +
+        "  }\n" +
+        "}\n",
+    );
+  } else {
+    cmd = shCmd(
+      `p=${sq(caminho)}; ext=${ext}\n` +
+        `if [ ! -f "$p" ]; then echo 'SINTAXE SEM_ARQUIVO'; exit 0; fi\n` +
+        `case "$ext" in\n` +
+        `  json)\n` +
+        `    if command -v python3 >/dev/null 2>&1; then r=$(python3 -c 'import json,sys;json.load(open(sys.argv[1],encoding="utf-8"))' "$p" 2>&1); ec=$?;\n` +
+        `    elif command -v node >/dev/null 2>&1; then r=$(node -e 'JSON.parse(require("fs").readFileSync(process.argv[1],"utf8"))' "$p" 2>&1); ec=$?;\n` +
+        `    else echo 'SINTAXE SEM_NODE'; exit 0; fi ;;\n` +
+        `  py)\n` +
+        `    if command -v python3 >/dev/null 2>&1; then r=$(python3 -c 'import ast,sys;ast.parse(open(sys.argv[1],encoding="utf-8").read())' "$p" 2>&1); ec=$?;\n` +
+        `    else echo 'SINTAXE SEM_PYTHON'; exit 0; fi ;;\n` +
+        `  *)\n` +
+        `    if command -v node >/dev/null 2>&1; then r=$(node --check "$p" 2>&1); ec=$?;\n` +
+        `    else echo 'SINTAXE SEM_NODE'; exit 0; fi ;;\n` +
+        `esac\n` +
+        `if [ "$ec" = 0 ]; then echo 'SINTAXE OK'; else printf 'SINTAXE ERRO: %s\\n' "$(printf '%s' "$r" | head -c 300)"; fi`,
+    );
+  }
+  let res;
+  try {
+    res = await exec(ctx, cmd, 30, 4000);
+  } catch (e) {
+    return { checada: false, motivo: `checagem nao rodou: ${(e as Error).message}`.slice(0, 200) };
+  }
+  const txt = saida(ctx.so, res).trim();
+  if (txt.startsWith("SINTAXE OK")) return { checada: true, ok: true };
+  if (txt.startsWith("SINTAXE ERRO:")) return { checada: true, ok: false, erro: txt.slice(13).trim().slice(0, 300) };
+  if (txt.includes("SEM_NODE")) return { checada: false, motivo: "node nao instalado na maquina" };
+  if (txt.includes("SEM_PYTHON")) return { checada: false, motivo: "python nao instalado na maquina" };
+  return { checada: false, motivo: (txt.slice(0, 120) || "sem resposta da checagem") };
+}
+
+const sintaxeDaEscrita = (ctx: Ctx, args: Record<string, unknown>, caminho: string): Promise<Record<string, unknown>> =>
+  args.checar_sintaxe === false
+    ? Promise.resolve({ checada: false, motivo: "desligado na chamada (checar_sintaxe=false)" })
+    : checarSintaxe(ctx, caminho);
 
 async function escreverArquivo(ctx: Ctx, args: Record<string, unknown>): Promise<unknown> {
   const caminho = S(args.caminho);
@@ -395,6 +539,7 @@ async function escreverArquivo(ctx: Ctx, args: Record<string, unknown>): Promise
     ok: true, host: ctx.host, caminho,
     bytes_no_arquivo: tamRemoto ?? (append ? null : dados.length),
     append,
+    sintaxe: await sintaxeDaEscrita(ctx, args, caminho),
   };
 }
 
@@ -591,7 +736,10 @@ async function editarNoLocal(ctx: Ctx, args: Record<string, unknown>): Promise<u
     /* 3.91.2: "0 ocorrencias" e "MULTIPLOS" são erro de uso, não servidor — 422 */
     throw new HttpError(statusEdicaoLocal(txt), `editar_no_local: ${txt}`);
   }
-  return { ok: true, host: ctx.host, caminho, resumo: saida(ctx.so, res).slice(0, 2000) };
+  return {
+    ok: true, host: ctx.host, caminho, resumo: saida(ctx.so, res).slice(0, 2000),
+    ...(seca ? {} : { sintaxe: await sintaxeDaEscrita(ctx, args, caminho) }),
+  };
 }
 
 async function estadoMaquina(ctx: Ctx, args: Record<string, unknown> = {}): Promise<unknown> {
@@ -918,7 +1066,15 @@ async function rede(ctx: Ctx, args: Record<string, unknown>): Promise<unknown> {
      filtra as linhas por endereco ou numero da porta (quem procura a 8099 nao
      precisa ler outras 40). Sem casar nada, 422 em vez de devolver tudo. */
   if (acao === "portas" && alvo) {
-    const filtradas = resumo.split("\n").filter((l) => l.toLowerCase().includes(alvo.toLowerCase()));
+    /* 3.91.7: alvo NUMÉRICO casa só com o campo da porta. Antes era substring na linha
+       inteira: alvo=445 trazia também "PID=4452" (AnyDesk) — medido na JPPC em 03/12.
+       Alvo de texto (nome de processo, endereço) continua casando por trecho. */
+    const numerico = /^\d+$/.test(alvo);
+    const filtradas = resumo.split("\n").filter((l) => {
+      if (!numerico) return l.toLowerCase().includes(alvo.toLowerCase());
+      const portas = [...l.matchAll(/(?:^|\s)[^\s]*:(\d+)(?=\s|$)/g)].map((m) => m[1]);
+      return portas.includes(alvo);
+    });
     if (!filtradas.length) throw new HttpError(422, `rede portas: nenhuma porta em escuta casa com '${alvo}'`);
     resumo = filtradas.join("\n");
   }
@@ -986,13 +1142,14 @@ async function rodarLote(ctx: Ctx, args: Record<string, unknown>): Promise<unkno
   if (charsTexto > 4000)
     throw new HttpError(422, `lote grande demais: ${charsTexto} chars de texto (teto 4000 por lote)`);
   const lista = (comandos as string[]).map(psAutoencode);
-  const env = validaEnv(args.env);
+  let env = validaEnv(args.env);
   let prefixo = "";
   const sessNome = S(args.sessao).trim();
   if (sessNome) {
-    const pasta = sessoes.get(ctx.host)?.get(sessNome);
-    if (!pasta) throw new HttpError(422, `sessao '${sessNome}' nao existe — abra com a tool sessao`);
-    prefixo = ctx.so === "windows" ? `cd /d ${pasta} && ` : `cd ${sq(pasta)} && `;
+    const s = sessaoDe(ctx.host, sessNome);
+    if (!s) throw new HttpError(422, `sessao '${sessNome}' nao existe — abra com a tool sessao`);
+    prefixo = ctx.so === "windows" ? `cd /d ${s.pasta} && ` : `cd ${sq(s.pasta)} && `;
+    env = { ...s.env, ...env }; // 3.91.7: o env da sessão vale; o da chamada vence
   }
   /* T071 (3.88.0): o lote inteiro virava UMA linha de comando e o Windows devolvia
      "Linha de comando muito longa" (7 vezes em 30 dias) — o -EncodedCommand infla a
@@ -1049,10 +1206,10 @@ async function sessao(ctx: Ctx, args: Record<string, unknown>): Promise<unknown>
   const nome = (S(args.nome) || "padrao").trim();
   if (!["abrir", "listar", "fechar"].includes(acao)) throw new HttpError(422, "acao deve ser abrir, listar ou fechar");
   if (!nomeSeguro(nome)) throw new HttpError(422, "nome deve ser alfanumerico simples (letras/digitos/._-, ate 40)");
-  const secs = sessoes.get(ctx.host) ?? new Map<string, string>();
+  const secs = sessoes.get(ctx.host) ?? new Map<string, Sessao>();
   sessoes.set(ctx.host, secs);
   if (acao === "listar")
-    return { ok: true, host: ctx.host, sessoes: [...secs.entries()].map(([n, p]) => ({ nome: n, pasta: p })) };
+    return { ok: true, host: ctx.host, sessoes: [...secs.entries()].map(([n, s]) => ({ nome: n, pasta: s.pasta, env: Object.keys(s.env) })) };
   if (acao === "fechar") {
     if (!secs.has(nome)) throw new HttpError(422, `sessao '${nome}' nao existe no servidor`);
     secs.delete(nome);
@@ -1061,20 +1218,29 @@ async function sessao(ctx: Ctx, args: Record<string, unknown>): Promise<unknown>
   /* 3.91.5: metade das pessoas (eu incluso) chama de "diretorio" — aceita os dois
      nomes; "pasta" continua vencendo quando vem preenchido. */
   const pasta = S(args.pasta).trim() || S(args.diretorio).trim();
-  if (!pasta) throw new HttpError(422, "abrir exige pasta (diretorio que ja existe na maquina)");
+  /* 3.91.7: env da sessão — fica guardado e vale em todo rodar_comando/rodar_lote
+     com sessao='nome'. Reabrir a mesma sessão soma as variáveis (a chamada vence). */
+  const envNovo = validaEnv(args.env);
+  const anterior = secs.get(nome);
+  if (!pasta && !anterior) throw new HttpError(422, "abrir exige pasta (diretorio que ja existe na maquina)");
+  const pastaPedida = pasta || anterior!.pasta;
   const cmd = ctx.so === "windows"
-    ? psOut(`$p = '${pq(pasta)}'\nif (-not (Test-Path -LiteralPath $p -PathType Container)) { throw ('pasta nao encontrada: ' + $p) }\ntry { $s = (New-Object -ComObject Scripting.FileSystemObject).GetFolder($p).ShortPath } catch { $s = $p }\nif (-not (Test-Path -LiteralPath $s -PathType Container)) { $s = $p }\n$out = 'EXISTE|' + $s\n`)
-    : shCmd(`[ -d ${sq(pasta)} ] && echo EXISTE || { echo NAO; exit 9; }`);
+    ? psOut(`$p = '${pq(pastaPedida)}'\nif (-not (Test-Path -LiteralPath $p -PathType Container)) { throw ('pasta nao encontrada: ' + $p) }\ntry { $s = (New-Object -ComObject Scripting.FileSystemObject).GetFolder($p).ShortPath } catch { $s = $p }\nif (-not (Test-Path -LiteralPath $s -PathType Container)) { $s = $p }\n$out = 'EXISTE|' + $s\n`)
+    : shCmd(`[ -d ${sq(pastaPedida)} ] && echo EXISTE || { echo NAO; exit 9; }`);
   const res = await exec(ctx, cmd, 30);
   if (res.exit !== 0) throw new HttpError(502, `pasta invalida: ${(saida(ctx.so, res).slice(0, 120) || stderrLimpo(res).slice(0, 160))}`);
-  let pastaUsar = pasta;
+  let pastaUsar = pastaPedida;
   if (ctx.so === "windows") {
     pastaUsar = saida(ctx.so, res).split("|").slice(1).join("|").trim();
     if (pastaUsar.includes(" "))
       throw new HttpError(502, "sessao: o caminho tem espacos e a maquina nao expoe nome curto 8.3; abra a sessao numa pasta sem espacos");
   }
-  secs.set(nome, pastaUsar);
-  return { ok: true, host: ctx.host, sessao: nome, pasta, resumo: `SESSAO ABERTA — use rodar_comando/rodar_lote com sessao="${nome}"` };
+  const env = { ...(anterior?.env ?? {}), ...envNovo };
+  secs.set(nome, { pasta: pastaUsar, env });
+  return {
+    ok: true, host: ctx.host, sessao: nome, pasta: pastaUsar, env: Object.keys(env),
+    resumo: `SESSAO ABERTA — use rodar_comando/rodar_lote com sessao="${nome}"${Object.keys(env).length ? ` (env: ${Object.keys(env).join(", ")})` : ""}`,
+  };
 }
 
 /* 3.91.2: o que o git/edição responderam quer dizer — mora em git_veredito.ts
@@ -1751,13 +1917,247 @@ async function gui(ctx: Ctx, args: Record<string, unknown>): Promise<unknown> {
   return { ok: true, host: ctx.host, acao, resumo: saida(ctx.so, res) };
 }
 
+/* ------------------------------------------- 3.91.7: segundo plano ACOMPANHÁVEL
+   Antes, background=true subia o processo solto e devolvia só o PID: a saída se perdia
+   (o cliente não guarda stdout de processo destacado) e não havia como listar nem matar.
+   Agora o servidor deixa na máquina uma pasta (nexos_bg) com o comando, o log, o erro e o
+   pid; a tool processo_bg lê a saída por offset, lista e mata por id. O estado vive na
+   máquina — continua válido depois de reiniciar o servidor. */
+const bgJobs = new Map<string, { host: string; pid: number; cmd: string; em: number }>();
+const BG_TETO_LOG = 400_000;
+
+async function processoBg(ctx: Ctx, args: Record<string, unknown>): Promise<unknown> {
+  const acao = S(args.acao) || "listar";
+  if (!["iniciar", "listar", "saida", "matar"].includes(acao))
+    throw new HttpError(422, "acao deve ser iniciar, listar, saida ou matar");
+  const id = S(args.id).trim();
+  if ((acao === "saida" || acao === "matar") && !/^[A-Za-z0-9_-]{1,40}$/.test(id))
+    throw new HttpError(422, "id obrigatório (o que acao=iniciar devolveu)");
+  const win = ctx.so === "windows";
+
+  if (acao === "iniciar") {
+    const cmdBruto = S(args.cmd);
+    if (!cmdBruto) throw new HttpError(422, "cmd obrigatório");
+    if (cmdBruto.length > 4000)
+      throw new HttpError(422, `comando grande demais: ${cmdBruto.length} chars de texto (teto 4000)`);
+    const cmd = await wrapComando(ctx.u, args, cmdBruto);
+    const novo = randomBytes(4).toString("hex");
+    const base = ctx.httpBase();
+    if (!base) throw new HttpError(500, "máquina conectou sem Host de retorno — sem canal de upload");
+    const chave = criarUpload(Buffer.from(cmd + "\n", "utf8"), ctx.host);
+    const url = `${base}/maquina/u?k=${chave}&host=${encodeURIComponent(ctx.host)}`;
+    let res;
+    try {
+      res = win
+        ? await exec(ctx, psOut(
+            "$ErrorActionPreference='Stop'\n" +
+              "$d = Join-Path $env:TEMP 'nexos_bg'\n" +
+              "New-Item -ItemType Directory -Force -Path $d | Out-Null\n" +
+              `$id = '${novo}'\n` +
+              "$sc = Join-Path $d ($id + '.cmd')\n" +
+              `curl.exe -sS --fail --retry 2 -o $sc '${url}'\n` +
+              "if ($LASTEXITCODE -ne 0) { Remove-Item $sc -Force -ErrorAction SilentlyContinue; throw 'download do comando falhou' }\n" +
+              "$log = Join-Path $d ($id + '.log')\n$err = Join-Path $d ($id + '.err')\n" +
+              "$p = Start-Process -FilePath 'cmd.exe' -ArgumentList '/d','/c',('\"' + $sc + '\"') -RedirectStandardOutput $log -RedirectStandardError $err -WindowStyle Hidden -PassThru\n" +
+              "Set-Content -LiteralPath (Join-Path $d ($id + '.pid')) -Value $p.Id -Encoding ASCII\n" +
+              "$out = 'INICIADO id=' + $id + ' pid=' + $p.Id + ' log=' + $log\n",
+          ), 60)
+        : await exec(ctx, shCmd(
+            'd=/tmp/nexos_bg; mkdir -p "$d" || exit 9\n' +
+              `curl -sSf --retry 2 -o "$d/${novo}.sh" '${url}' || exit 7\n` +
+              "if command -v setsid >/dev/null 2>&1; then\n" +
+              `  setsid /bin/sh "$d/${novo}.sh" > "$d/${novo}.log" 2> "$d/${novo}.err" < /dev/null &\n` +
+              "else\n" +
+              `  nohup /bin/sh "$d/${novo}.sh" > "$d/${novo}.log" 2> "$d/${novo}.err" < /dev/null &\n` +
+              "fi\n" +
+              "p=$!\n" +
+              `echo "$p" > "$d/${novo}.pid"\n` +
+              `echo "INICIADO id=${novo} pid=$p log=$d/${novo}.log"\n`,
+          ), 60);
+    } finally {
+      uploads.delete(chave);
+    }
+    const txt = saida(ctx.so, res);
+    const m = /INICIADO id=(\S+) pid=(\d+)(?: log=(\S+))?/.exec(txt);
+    if (res.exit !== 0 || !m)
+      throw new HttpError(502, `não consegui iniciar em segundo plano: ${(stderrLimpo(res) || txt).slice(0, 240)}`);
+    const pid = Number(m[2]);
+    bgJobs.set(`${ctx.host}:${novo}`, { host: ctx.host, pid, cmd: cmdBruto.slice(0, 200), em: Date.now() });
+    return {
+      ok: true, host: ctx.host, id: novo, pid, log: m[3] ?? null, cmd: cmdBruto.slice(0, 200),
+      resumo: `INICIADO em segundo plano id=${novo} pid=${pid} — leia com processo_bg acao=saida id=${novo}`,
+    };
+  }
+
+  if (acao === "listar") {
+    const cmd = win
+      ? psEncoded(
+          "$ErrorActionPreference='Continue'\n" +
+            "$d = Join-Path $env:TEMP 'nexos_bg'\n" +
+            "$lin = @()\n" +
+            "if (Test-Path -LiteralPath $d) {\n" +
+            "  foreach ($f in Get-ChildItem -LiteralPath $d -Filter '*.pid' -File -ErrorAction SilentlyContinue | Sort-Object LastWriteTime -Descending | Select-Object -First 40) {\n" +
+            "    $id2 = $f.BaseName\n" +
+            "    $pid2 = 0; [void][int]::TryParse((Get-Content -LiteralPath $f.FullName -Raw).Trim(), [ref]$pid2)\n" +
+            "    $vivo = if ($pid2 -gt 0 -and (Get-Process -Id $pid2 -ErrorAction SilentlyContinue)) { 1 } else { 0 }\n" +
+            "    $log = Join-Path $d ($id2 + '.log'); $err = Join-Path $d ($id2 + '.err'); $sc = Join-Path $d ($id2 + '.cmd')\n" +
+            "    $lb = if (Test-Path -LiteralPath $log) { (Get-Item -LiteralPath $log).Length } else { 0 }\n" +
+            "    $eb = if (Test-Path -LiteralPath $err) { (Get-Item -LiteralPath $err).Length } else { 0 }\n" +
+            "    $cm = if (Test-Path -LiteralPath $sc) { ((Get-Content -LiteralPath $sc -TotalCount 1 -ErrorAction SilentlyContinue) -join ' ') } else { '' }\n" +
+            "    $lin += 'ID=' + $id2 + ' PID=' + $pid2 + ' VIVO=' + $vivo + ' LOG=' + $lb + ' ERR=' + $eb + ' EM=' + $f.LastWriteTime.ToString('dd/MM/yyyy HH:mm:ss') + ' CMD=' + $cm\n" +
+            "  }\n" +
+            "}\n" +
+            "if ($lin.Count) { Write-Output ($lin -join \"`n\") } else { Write-Output 'NENHUM' }\n",
+        )
+      : shCmd(
+          'd=/tmp/nexos_bg\n' +
+            'if [ ! -d "$d" ]; then echo NENHUM; exit 0; fi\n' +
+            "n=0\n" +
+            'for f in "$d"/*.pid; do\n' +
+            '  [ -f "$f" ] || continue\n' +
+            '  id=$(basename "$f" .pid); p=$(cat "$f" 2>/dev/null | tr -dc 0-9); v=0\n' +
+            '  [ -n "$p" ] && kill -0 "$p" 2>/dev/null && v=1\n' +
+            '  lb=$(wc -c < "$d/$id.log" 2>/dev/null | tr -dc 0-9); eb=$(wc -c < "$d/$id.err" 2>/dev/null | tr -dc 0-9)\n' +
+            '  em=$(date -r "$f" "+%d/%m/%Y %H:%M:%S" 2>/dev/null)\n' +
+            '  cm=$(head -n 1 "$d/$id.sh" 2>/dev/null | head -c 160)\n' +
+            '  echo "ID=$id PID=${p:-0} VIVO=$v LOG=${lb:-0} ERR=${eb:-0} EM=$em CMD=$cm"\n' +
+            '  n=$((n+1)); [ "$n" -ge 40 ] && break\n' +
+            "done\n" +
+            '[ "$n" = 0 ] && echo NENHUM\n' +
+            "exit 0\n",
+        );
+    const res = await exec(ctx, cmd, esperaDe(args, 30), 200_000);
+    const txt = saida(ctx.so, res).trim();
+    if (!txt || txt === "NENHUM") return { ok: true, host: ctx.host, total: 0, jobs: [] };
+    const jobs = txt.split("\n").map((l) => {
+      const m = /^ID=(\S+) PID=(\d*) VIVO=(\d) LOG=(\d+) ERR=(\d+) EM=(.*?) CMD=(.*)$/.exec(l.trim());
+      if (!m) return null;
+      return {
+        id: m[1], pid: Number(m[2]) || 0, vivo: m[3] === "1",
+        log_bytes: Number(m[4]), erro_bytes: Number(m[5]), iniciado: m[6],
+        cmd: m[7] || bgJobs.get(`${ctx.host}:${m[1]}`)?.cmd || "",
+      };
+    }).filter((j) => j !== null);
+    return { ok: true, host: ctx.host, total: jobs.length, jobs };
+  }
+
+  if (acao === "saida") {
+    const off = Math.max(0, Number(args.offset ?? 0) || 0);
+    const lim = Math.max(1, Math.min(BG_TETO_LOG, Number(args.limite ?? 20000) || 20000));
+    /* três seções na mesma ida: LOG (a partir do offset), ERR (últimos 4 KB) e PID/vivo */
+    const cmd = win
+      ? psEncoded(
+          "$ErrorActionPreference='Continue'\n" +
+            "function Ler-Pedaco([string]$p, [int]$o, [int]$m) {\n" +
+            "  if (-not (Test-Path -LiteralPath $p -PathType Leaf)) { return @(0,0,'') }\n" +
+            "  $fs = [System.IO.File]::OpenRead($p); $t = $fs.Length\n" +
+            "  if ($o -ge $t) { $fs.Close(); return @($t,0,'') }\n" +
+            "  [void]$fs.Seek($o,[System.IO.SeekOrigin]::Begin)\n" +
+            "  $buf = New-Object byte[] $m; $n = 0\n" +
+            "  while ($n -lt $m) { $r = $fs.Read($buf,$n,$m-$n); if ($r -le 0) { break }; $n += $r }\n" +
+            "  $fs.Close(); $rec = New-Object byte[] $n; [Array]::Copy($buf,$rec,$n)\n" +
+            "  return @($t,$n,[Convert]::ToBase64String($rec))\n" +
+            "}\n" +
+            "$d = Join-Path $env:TEMP 'nexos_bg'\n" +
+            `$id2 = '${id}'\n` +
+            `$a = Ler-Pedaco (Join-Path $d ($id2 + '.log')) ${off} ${lim}\n` +
+            "Write-Output ('LOG ' + $a[0] + ' ' + $a[1]); Write-Output $a[2]\n" +
+            "$ep = Join-Path $d ($id2 + '.err')\n" +
+            "$te = if (Test-Path -LiteralPath $ep) { (Get-Item -LiteralPath $ep).Length } else { 0 }\n" +
+            "$oe = [Math]::Max(0, $te - 4000)\n" +
+            "$b = Ler-Pedaco $ep $oe 4000\n" +
+            "Write-Output ('ERR ' + $b[0] + ' ' + $b[1]); Write-Output $b[2]\n" +
+            "$pf = Join-Path $d ($id2 + '.pid'); $pid2 = 0\n" +
+            "if (Test-Path -LiteralPath $pf) { [void][int]::TryParse((Get-Content -LiteralPath $pf -Raw).Trim(), [ref]$pid2) }\n" +
+            "$vivo = if ($pid2 -gt 0 -and (Get-Process -Id $pid2 -ErrorAction SilentlyContinue)) { 1 } else { 0 }\n" +
+            "Write-Output ('PID ' + $pid2 + ' ' + $vivo)\n",
+        )
+      : shCmd(
+          'pedaco() { tag=$1; f=$2; o=$3; m=$4\n' +
+            '  if [ ! -f "$f" ]; then echo "$tag 0 0"; echo ""; return; fi\n' +
+            '  t=$(wc -c < "$f" | tr -dc 0-9); tmp=$(mktemp)\n' +
+            '  tail -c +$((o+1)) "$f" | head -c "$m" > "$tmp"\n' +
+            '  n=$(wc -c < "$tmp" | tr -dc 0-9)\n' +
+            '  echo "$tag $t $n"; base64 -w 0 "$tmp"; echo ""; rm -f "$tmp"\n' +
+            "}\n" +
+            "d=/tmp/nexos_bg\n" +
+            `pedaco LOG "$d/${id}.log" ${off} ${lim}\n` +
+            `te=$(wc -c < "$d/${id}.err" 2>/dev/null | tr -dc 0-9); te=\${te:-0}\n` +
+            'oe=0; [ "$te" -gt 4000 ] && oe=$((te-4000))\n' +
+            `pedaco ERR "$d/${id}.err" "$oe" 4000\n` +
+            `p=$(cat "$d/${id}.pid" 2>/dev/null | tr -dc 0-9); v=0\n` +
+            '[ -n "$p" ] && kill -0 "$p" 2>/dev/null && v=1\n' +
+            'echo "PID ${p:-0} $v"\n',
+        );
+    const res = await exec(ctx, cmd, esperaDe(args, 30), 2_000_000);
+    if (res.exit !== 0)
+      throw new HttpError(502, `leitura do log falhou: ${(stderrLimpo(res) || saida(ctx.so, res)).slice(0, 200)}`);
+    const secoes: Record<string, { tamanho: number; lidos: number; b64: string }> = {};
+    let atual = "";
+    for (const l of saida(ctx.so, res).split("\n")) {
+      const m = /^(LOG|ERR|PID) (\d+) (\d+)$/.exec(l.trim());
+      if (m) { atual = m[1]; secoes[atual] = { tamanho: Number(m[2]), lidos: Number(m[3]), b64: "" }; continue; }
+      if (atual && atual !== "PID" && l.trim()) secoes[atual].b64 += l.trim();
+    }
+    const vazia = { tamanho: 0, lidos: 0, b64: "" };
+    const log = secoes.LOG ?? vazia;
+    const err = secoes.ERR ?? vazia;
+    const pidInfo = secoes.PID ?? vazia;
+    const dec = (s: { b64: string }) => Buffer.from(s.b64, "base64").toString("utf8");
+    const fim = off + log.lidos >= log.tamanho;
+    return {
+      ok: true, host: ctx.host, id,
+      pid: pidInfo.tamanho, vivo: pidInfo.lidos === 1,
+      log: { tamanho: log.tamanho, offset: off, lidos: log.lidos, fim, proximo_offset: fim ? null : off + log.lidos, texto: dec(log) },
+      erro: { tamanho: err.tamanho, texto: dec(err) },
+    };
+  }
+
+  /* matar */
+  const cmd = win
+    ? psEncoded(
+        "$ErrorActionPreference='Continue'\n" +
+          "$d = Join-Path $env:TEMP 'nexos_bg'\n" +
+          `$f = Join-Path $d ('${id}.pid')\n` +
+          "if (-not (Test-Path -LiteralPath $f -PathType Leaf)) { Write-Output 'SEM_ID'; exit 0 }\n" +
+          "$pid2 = 0; [void][int]::TryParse((Get-Content -LiteralPath $f -Raw).Trim(), [ref]$pid2)\n" +
+          "if ($pid2 -le 0) { Write-Output 'SEM_PID'; exit 0 }\n" +
+          "taskkill /T /F /PID $pid2 2>&1 | Out-Null\n" +
+          "Start-Sleep -Milliseconds 400\n" +
+          "$vivo = if (Get-Process -Id $pid2 -ErrorAction SilentlyContinue) { 1 } else { 0 }\n" +
+          "Write-Output ('MORTO ' + $pid2 + ' ' + $vivo)\n",
+      )
+    : shCmd(
+        `d=/tmp/nexos_bg; f="$d/${id}.pid"\n` +
+          '[ -f "$f" ] || { echo SEM_ID; exit 0; }\n' +
+          'p=$(cat "$f" 2>/dev/null | tr -dc 0-9)\n' +
+          '[ -n "$p" ] || { echo SEM_PID; exit 0; }\n' +
+          'kill -TERM -"$p" 2>/dev/null || kill -TERM "$p" 2>/dev/null\n' +
+          "sleep 0.4\n" +
+          'if kill -0 "$p" 2>/dev/null; then kill -KILL -"$p" 2>/dev/null || kill -KILL "$p" 2>/dev/null; sleep 0.3; fi\n' +
+          "v=0; kill -0 \"$p\" 2>/dev/null && v=1\n" +
+          'echo "MORTO $p $v"\n',
+      );
+  const res = await exec(ctx, cmd, 30);
+  const txt = saida(ctx.so, res).trim();
+  if (txt.startsWith("SEM_ID") || txt.startsWith("SEM_PID"))
+    throw new HttpError(422, `processo_bg: id '${id}' não existe nesta máquina (acao=listar mostra os que existem)`);
+  const m = /^MORTO (\d+) (\d)$/.exec(txt);
+  if (!m) throw new HttpError(502, `matar falhou: ${(txt || stderrLimpo(res)).slice(0, 200)}`);
+  bgJobs.delete(`${ctx.host}:${id}`);
+  return {
+    ok: true, host: ctx.host, id, pid: Number(m[1]), vivo: m[2] === "1",
+    resumo: m[2] === "1" ? `pid ${m[1]} ainda vivo — pode ter filho destacado da árvore` : `ENCERRADO pid=${m[1]}`,
+  };
+}
+
 export const NOMES_MAQUINA_TOOLS = [
   "listar_arquivos", "ler_arquivo", "escrever_arquivo", "buscar_arquivos", "grep_remoto",
   "editar_no_local", "estado_maquina", "processos", "janelas", "area_transferencia",
   "falar", "abrir", "servicos", "eventos", "rede", "esperar_arquivo", "power",
   "rodar_lote", "sessao", "git_remoto", "metricas",
   "capturar_tela", "baixar_arquivo", "copiar_arquivo", "enviar_para_maquina",
-  "gui", "gui_uia",
+  "gui", "gui_uia", "processo_bg",
 ] as const;
 
 type Fn = (ctx: Ctx, args: Record<string, unknown>) => Promise<unknown>;
@@ -1769,7 +2169,7 @@ const TABELA: Record<string, Fn> = {
   esperar_arquivo: esperarArquivo, power, rodar_lote: rodarLote, sessao, git_remoto: gitRemoto,
   metricas: (ctx) => metricas(ctx),
   capturar_tela: capturarTela, baixar_arquivo: baixarArquivo, copiar_arquivo: copiarArquivo,
-  enviar_para_maquina: enviarParaMaquina, gui, gui_uia: guiUia,
+  enviar_para_maquina: enviarParaMaquina, gui, gui_uia: guiUia, processo_bg: processoBg,
 };
 
 /** plataforma: ao vivo (hub) > gravada (DB) > windows (nunca chutar sh num PC) */
@@ -1822,15 +2222,16 @@ export async function wrapComando(
     throw new HttpError(422, `comando grande demais: ${cmdBruto.length} chars de texto (teto 4000)`);
   const host = S(args.host);
   const sessNome = S(args.sessao).trim();
-  const env = validaEnv(args.env);
+  /* 3.91.7: a sessão traz pasta + env; o env da chamada vence o da sessão. */
+  const s = sessNome ? sessaoDe(host, sessNome) : undefined;
+  if (sessNome && !s) throw new HttpError(422, `sessao '${sessNome}' não existe — abra com a tool sessao`);
+  const env = { ...(s?.env ?? {}), ...validaEnv(args.env) };
   let cmd = psAutoencode(cmdBruto);
-  if (!sessNome && Object.keys(env).length === 0) return cmd;
+  if (!s && Object.keys(env).length === 0) return cmd;
   const alvo = alvoMaquina(u); // v3.79: sempre a própria conta
   const so = await soDaMaquina(alvo, host);
-  if (sessNome) {
-    const pasta = sessoes.get(host)?.get(sessNome);
-    if (!pasta) throw new HttpError(422, `sessao '${sessNome}' não existe — abra com a tool sessao`);
-    cmd = so === "windows" ? `cd /d ${pasta} && (${cmd})` : `cd ${sq(pasta)} && ${cmd}`;
+  if (s) {
+    cmd = so === "windows" ? `cd /d ${s.pasta} && (${cmd})` : `cd ${sq(s.pasta)} && ${cmd}`;
   }
   if (Object.keys(env).length)
     cmd = so === "windows" ? psEncoded(envPsLinhas(env) + `cmd.exe /c '${pq(cmd)}'\n`) : envDentro(env) + cmd;

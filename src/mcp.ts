@@ -559,18 +559,38 @@ export const TOOLS: Tool[] = [
   {
     name: "rodar_comando",
     description:
-      "Executa um comando de shell numa maquina DO USUARIO (fora do ar ou de outro dono = erro). Responde {exit, stdout, stderr, ms}. Tudo fica auditado. background=true sobe o processo solto (devolve INICIADO_PID e o comando do servidor termina sem matar o que roda la).",
+      "Executa um comando de shell numa maquina DO USUARIO (fora do ar ou de outro dono = erro). Responde {exit, stdout, stderr, ms}. Tudo fica auditado. background=true sobe em segundo plano ACOMPANHÁVEL: devolve {id, pid, log} e a saída fica gravada na máquina — leia com processo_bg acao=saida, liste com acao=listar e encerre com acao=matar.",
     inputSchema: {
       type: "object",
       properties: {
         host: { type: "string" },
         cmd: { type: "string", description: "comando de shell (ate 4000 chars)" },
         timeout: { type: "integer", description: "segundos aguardando; default 30, max 900 (15 min)" },
-        background: { type: "boolean", description: "true = inicia e devolve o PID na hora; o processo sobrevive ao fim da chamada (servidor, modelo, build). Sem timeout e sem stdout de volta." },
-        sessao: { type: "string", description: "nome de sessao aberta (tool sessao) — roda dentro daquela pasta" },
-        env: { type: "object", description: "variaveis SO nesta execucao ({NOME: valor}); nao persistem" },
+        background: { type: "boolean", description: "true = inicia em segundo plano e devolve id+pid na hora; o processo sobrevive ao fim da chamada (servidor, build, teste longo). A saída vai para um log na máquina: processo_bg acao=saida id=<id> lê por offset, acao=matar encerra." },
+        sessao: { type: "string", description: "nome de sessao aberta (tool sessao) — roda dentro daquela pasta e com o env guardado nela" },
+        env: { type: "object", description: "variaveis SO nesta execucao ({NOME: valor}); nao persistem (para persistir, passe env na tool sessao)" },
       },
       required: ["host", "cmd"],
+    },
+  },
+  {
+    name: "processo_bg",
+    description:
+      "Processo em segundo plano na maquina DO USUARIO: iniciar (sobe e devolve id+pid+log), listar (o que existe, vivo ou nao, tamanho do log), saida (le o log por offset/limite + os ultimos 4KB do stderr + se o pid continua vivo) e matar (encerra a arvore do processo). O estado vive na MAQUINA (pasta nexos_bg no TEMP), entao continua valido depois de reiniciar o servidor. Equivale a rodar_comando background=true: o mesmo comando, com acompanhamento.",
+    inputSchema: {
+      type: "object",
+      properties: {
+        host: { type: "string" },
+        acao: { type: "string", enum: ["iniciar", "listar", "saida", "matar"], description: "padrao listar" },
+        cmd: { type: "string", description: "iniciar: comando de shell (ate 4000 chars)" },
+        id: { type: "string", description: "saida/matar: o id que iniciar devolveu" },
+        offset: { type: "integer", description: "saida: byte inicial do log (padrao 0)" },
+        limite: { type: "integer", description: "saida: max bytes do log (padrao 20000, max 400000)" },
+        sessao: { type: "string", description: "iniciar: sessao aberta (pasta + env)" },
+        env: { type: "object", description: "iniciar: variaveis desta execucao" },
+        timeout: { type: "integer", description: "segundos de espera (padrao 30, max 900)" },
+      },
+      required: ["host"],
     },
   },
   /* --------------------------------------------------- v3.8: vocabulario do tunel (20 tools) */
@@ -586,19 +606,20 @@ export const TOOLS: Tool[] = [
   },
   {
     name: "ler_arquivo",
-    description: "Le um arquivo da maquina remota. Texto: conteudo utf-8 (offset/limite em bytes). binario=true: base64 ate 800KB por chamada.",
+    description: "Le um arquivo da maquina remota. PADRAO (bytes): conteudo utf-8 com offset/limite em bytes; binario=true devolve base64 ate 800KB. por_linha=true: offset = linha inicial (1-based) e limite = numero de linhas (padrao 200, max 5000) — para ler codigo fonte. Os dois modos devolvem fim e proximo_offset (null quando acabou): continue a leitura por ele, sem somar na mao.",
     inputSchema: { type: "object", properties: {
       timeout: { type: "integer", description: "segundos de espera (padrao 45, max 900) — arquivo grande ou disco lento pede mais" },
       host: { type: "string" },
       caminho: { type: "string" },
-      offset: { type: "integer", description: "byte inicial (padrao 0)" },
-      limite: { type: "integer", description: "max bytes (padrao 200000, max 800000)" },
+      offset: { type: "integer", description: "byte inicial (padrao 0); com por_linha=true e a linha inicial (padrao 1)" },
+      limite: { type: "integer", description: "max bytes (padrao 200000, max 800000); com por_linha=true e o numero de linhas (padrao 200, max 5000)" },
       binario: { type: "boolean", description: "true = devolver base64 cru" },
+      por_linha: { type: "boolean", description: "true = ler por LINHA (offset/limite em linhas) em vez de bytes" },
       }, required: ["host", "caminho"] },
   },
   {
     name: "escrever_arquivo",
-    description: "Escreve um arquivo na maquina remota. TEXTO: conteudo (utf-8 cru, o servidor codifica — NUNCA cole base64 na mao). BINARIO: conteudo_base64. append=true acrescenta. Cria pastas-mae. Devolve bytes_no_arquivo. Limite 16MB.",
+    description: "Escreve um arquivo na maquina remota. TEXTO: conteudo (utf-8 cru, o servidor codifica — NUNCA cole base64 na mao). BINARIO: conteudo_base64. append=true acrescenta. Cria pastas-mae. Devolve bytes_no_arquivo e sintaxe {checada, ok, erro} para .json/.js/.mjs/.cjs/.py — a checagem e AVISO (a escrita ja aconteceu); checar_sintaxe=false desliga. Limite 16MB.",
     inputSchema: { type: "object", properties: {
       timeout: { type: "integer", description: "segundos de espera (padrao 90, max 900) — arquivo grande pela rede pede mais" },
       host: { type: "string" },
@@ -606,6 +627,7 @@ export const TOOLS: Tool[] = [
       conteudo: { type: "string", description: "texto cru utf-8" },
       conteudo_base64: { type: "string", description: "bytes em base64" },
       append: { type: "boolean" },
+      checar_sintaxe: { type: "boolean", description: "false = nao checar sintaxe depois de gravar (uma ida a menos na maquina)" },
       }, required: ["host", "caminho"] },
   },
   {
@@ -708,7 +730,7 @@ export const TOOLS: Tool[] = [
   },
   {
     name: "editar_no_local",
-    description: "EDICAO de arquivo na maquina: busca EXATA unica (0 ocorrencias = erro, >1 sem replace_all = erro); troca texto utf-8 ate 16MB; recusa binario; casa LF->CRLF e avisa; seca=true previsualiza sem gravar.",
+    description: "EDICAO de arquivo na maquina: busca EXATA unica (0 ocorrencias = erro, >1 sem replace_all = erro); troca texto utf-8 ate 16MB; recusa binario; casa LF->CRLF e avisa; seca=true previsualiza sem gravar. Depois de gravar devolve sintaxe {checada, ok, erro} para .json/.js/.mjs/.cjs/.py (AVISO, nao bloqueia); checar_sintaxe=false desliga.",
     inputSchema: { type: "object", properties: {
       timeout: { type: "integer", description: "segundos de espera (padrao 60, max 900)" },
       host: { type: "string" },
@@ -717,6 +739,7 @@ export const TOOLS: Tool[] = [
       substituicao: { type: "string", description: "texto novo (vazio = apagar)" },
       replace_all: { type: "boolean" },
       seca: { type: "boolean", description: "so mostra, nao grava" },
+      checar_sintaxe: { type: "boolean", description: "false = nao checar sintaxe depois de gravar" },
       }, required: ["host", "caminho", "busca", "substituicao"] },
   },
   {
@@ -814,7 +837,7 @@ export const TOOLS: Tool[] = [
     inputSchema: { type: "object", properties: {
       host: { type: "string" },
       acao: { type: "string", enum: ["ping", "dns", "tracado", "portas", "espera_porta", "info"] },
-      alvo: { type: "string", description: "host/URL; em espera_porta: a porta (ex.: 5173); em portas: filtra por endereco ou numero da porta; em info: filtra as linhas por IP, interface, gateway ou DNS" },
+      alvo: { type: "string", description: "host/URL; em espera_porta: a porta (ex.: 5173); em portas: numero casa SO com o campo da porta (445 nao traz PID=4452), texto casa por trecho (endereco ou nome do processo); em info: filtra as linhas por IP, interface, gateway ou DNS" },
       timeout: { type: "integer", description: "espera_porta: segundos (padrao 30, max 900)" },
       }, required: ["host", "acao"] },
   },
@@ -850,13 +873,14 @@ export const TOOLS: Tool[] = [
   },
   {
     name: "sessao",
-    description: "Memoria de pasta por maquina (no servidor): abrir fixa nome->diretorio existente; rodar_comando/rodar_lote com sessao='nome' rodam la dentro. listar mostra; fechar remove. Vive enquanto o servidor estiver de pe.",
+    description: "Memoria de pasta E de variaveis por maquina (no servidor): abrir fixa nome->diretorio existente e guarda env; rodar_comando/rodar_lote com sessao='nome' rodam la dentro com essas variaveis (o env da chamada vence o da sessao). Reabrir o mesmo nome soma variaveis sem perder a pasta. listar mostra pasta+env; fechar remove. Vive enquanto o servidor estiver de pe.",
     inputSchema: { type: "object", properties: {
       host: { type: "string" },
       acao: { type: "string", enum: ["abrir", "listar", "fechar"] },
       nome: { type: "string", description: "id da sessao (padrao: padrao)" },
       pasta: { type: "string", description: "abrir: diretorio que ja existe (aceita tambem o nome diretorio)" },
       diretorio: { type: "string", description: "apelido de pasta (mesmo efeito)" },
+      env: { type: "object", description: "abrir: variaveis que ficam GUARDADAS na sessao ({NOME: valor}) e valem em todo comando com sessao='nome'" },
       }, required: ["host", "acao"] },
   },
   {
@@ -1203,6 +1227,11 @@ async function executarTool(
     case "maquinas_online":
       return listarMaquinas(alvoMaquina(user)); // v3.79: só as máquinas da própria conta
     case "rodar_comando": {
+      /* 3.91.7: background=true agora é ACOMPANHÁVEL — o servidor deixa id/log/pid na
+         máquina e a tool processo_bg lê a saída, lista e mata. Antes o processo subia
+         solto e a saída se perdia (só voltava o PID). */
+      if (args.background === true)
+        return toolMaquina(user, "processo_bg", { ...args, acao: "iniciar" }, "mcp");
       const cmdEnrolado = await wrapComando(user, args, String(args.cmd ?? ""));
       return rodar(
         user,
@@ -1212,7 +1241,7 @@ async function executarTool(
         args.timeout === undefined || args.timeout === null ? undefined : Number(args.timeout),
         "mcp",
         20000,
-        args.background === true,
+        false,
       );
     }
     default:
