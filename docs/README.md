@@ -1,6 +1,6 @@
 # Mapa da documentação — Nexos
 
-> **Última atualização:** 2026-12-01 · **Versão:** 3.89.0 · **Dono:** Mauricio
+> **Última atualização:** 2026-12-03 · **Versão:** 3.91.7 · **Dono:** Mauricio
 
 O que vai onde (lugares canônicos da casa — padrão `organizacao-documentacao`; a tabela da skill é a dona, este mapa só registra o estado do repo):
 
@@ -15,13 +15,13 @@ O que vai onde (lugares canônicos da casa — padrão `organizacao-documentacao
 | Histórico do entregue | `git log` | ✅ desde 30/10 — o histórico de versões saiu do `README.md` (eram 86 seções); o repo é a fonte |
 | Guia de uso / API | `README.md` da raiz + seção de exemplos | ✅ existe (raiz) |
 
-## Índice do estado atual (medido 2026-11-18)
+## Índice do estado atual (medido 2026-12-03)
 
 | Arquivo | Assunto | Linhas |
 |---|---|---|
-| `proximos-passos.md` | **só o aberto**: fila T### zerada na 3.75.0 (T058 entregue; T052/T053 retiradas por enquanto) + ideias não numeradas | 54 |
-| `testes.md` | contrato da suíte do nexos (ponteiro para `suite-de-testes`) — 42 blocos / 688 checagens, corrida em **três partes** por `SO_BLOCOS` (a corrida inteira e a divisão em duas metades não cabem mais no teto da chamada) | 152 |
-| `mcp.md` | os três papéis do nexos (agente, central de memória, servidor MCP) e o protocolo de `POST /mcp` | 181 |
+| `proximos-passos.md` | **só o aberto**: fila T### (T071 é a revisão das ferramentas, publicada e em continuação) + tabela **Correções já no ar** (3.91.7 no topo) + ideias não numeradas | 245 |
+| `testes.md` | contrato da suíte do nexos (ponteiro para `suite-de-testes`) — **54 blocos / 883 checagens**, corrida em **quatro partes** por `SO_BLOCOS`, cada uma precedida de `up-test.sh` (a corrida inteira e a divisão em duas metades não cabem no teto da chamada) | 192 |
+| `mcp.md` | os três papéis do nexos (agente, central de memória, servidor MCP) e o protocolo de `POST /mcp` | 205 |
 | `analises/2026-11-04-referencia-deepseek-harness.md` | referência da casa para medidor de contexto, velocidade de escrita e compactação, lida no código do DeepSeek Harness | 112 |
 
 Nada neste mapa autoriza execução: tarefas viram código com OK explícito do dono (25/10, regra gravada no roadmap).
