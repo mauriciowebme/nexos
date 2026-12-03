@@ -128,6 +128,26 @@ export function recarregarUsuariosAgora(): void {
   recarregarUsuarios().catch((e) => log(`usuarios: recaga em paralelo falhou: ${(e as Error).message}`));
 }
 
+/**
+ * 3.91.5 — troca de chave vale no MESMO instante, sem depender do SELECT.
+ *  Antes: o COMMIT era seguido de recarga assíncrona, então por ~25 ms (uma
+ *  vida-SELECT) a chave ANTIGA ainda autenticava e a nova ainda não — a suíte
+ *  inteira pegava isso de vez em quando (v3.80 "a chave ANTIGA morre na hora"
+ *  voltando 200). Aqui o mapa é acertado na memória antes de responder: sai a
+ *  entrada velha, entra a nova. A recarga completa segue disparada depois, só
+ *  para reconciliar com o banco. Se a conta não estava no cache (inativa), nada
+ *  é adicionado — quem não autenticava continua não autenticando.
+ */
+export function aplicarTrocaDeChaveNoCache(nome: string, hashNovo: string): void {
+  let papel: Papel | undefined;
+  for (const [h, u] of [...porHash]) {
+    if (u.nome !== nome) continue;
+    papel = papel ?? u.papel;
+    porHash.delete(h);
+  }
+  if (papel) porHash.set(hashNovo, { nome, papel });
+}
+
 /** Autentica pelo hash da chave. null = não é usuário ativo. */
 export function usuarioPorChave(chave: string): Usuario | null {
   const token = chave.trim();
@@ -290,8 +310,9 @@ export async function novaChaveUsuario(nomeBruto: string): Promise<{ nome: strin
       [nome, hashChave(chave), chave.slice(-4)],
     );
   });
-  // logo após o COMMIT (hash novo já visível para o mundo): dispara a recarga e
-  // responde na hora. Ver comentário de recarregarUsuariosAgora.
+  // 3.91.5: o cache é acertado na memória ANTES de responder (chave velha morre na
+  // hora, nova já entra) e a recarga completa roda em paralelo só para reconciliar.
+  aplicarTrocaDeChaveNoCache(nome, hashChave(chave));
   recarregarUsuariosAgora();
   return { nome, chave, aviso: "chave nova: a anterior parou de funcionar agora" };
 }
