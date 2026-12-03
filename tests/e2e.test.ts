@@ -6820,6 +6820,16 @@ await bloco(t, "v3.6: máquinas por usuário — hub WS, pareamento, run, escopo
     f.check("v3.92 web_search acha resultado para assunto que não é notícia (fallback geral)",
       achou > 0, `fonte=${fonte || "(nenhuma)"} n=${achou}`);
 
+    /* (11) T071: a descrição ensina o caminho que NÃO falha. Medido em 30 dias de produção:
+       2 de 8 chamadas de analisar_imagem falharam com base64 grande chegando truncado
+       ("bad header checksum in IDAT" / "Truncated File Read"), e o texto da tool não avisava. */
+    const listaAI = await call("POST", "/mcp", { key: OPKEY, corpo: { jsonrpc: "2.0", id: 1, method: "tools/list" } });
+    const descAI = String((listaAI.json?.result?.tools ?? []).find((x: any) => x.name === "analisar_imagem")?.description ?? "");
+    f.check("v3.92.1 descrição do analisar_imagem manda anexo_id/url em imagem grande",
+      /anexo_id/.test(descAI) && /grande/.test(descAI), descAI.slice(0, 200));
+    f.check("v3.92.1 descrição avisa que base64 grande chega truncado",
+      /truncad/i.test(descAI), descAI.slice(0, 200));
+
     execFileSync("docker", ["exec", CONTAINER, "sh", "-c", "pkill -f '[m]aq392.js' || true"]);
     f.fechar("ferramentas-3.92");
   });

@@ -155,13 +155,13 @@ export const TOOLS: Tool[] = [
   {
     name: "analisar_imagem",
     description:
-      "Le o TEXTO de uma imagem (print, foto, captura de tela) por OCR local. Passe url (http/https), anexo_id (arquivo que ja esta na conversa, ex.: print de capturar_tela ou baixar_arquivo) ou base64. Devolve o texto reconhecido, o motor e o tempo. Teto 8MB. Para o modelo VER a imagem (descrever, analisar), o usuario cola no chat e ela vai como visao nativa.",
+      "Le o TEXTO de uma imagem (print, foto, captura de tela) por OCR local. Passe url (http/https), anexo_id (arquivo que ja esta na conversa, ex.: print de capturar_tela ou baixar_arquivo) ou base64. Devolve o texto reconhecido, o motor e o tempo. Teto 8MB. Imagem grande: base64 de varios MB chega TRUNCADO e o OCR falha com \"bad header checksum\" — para imagem grande use url ou anexo_id, nunca base64. Para o modelo VER a imagem (descrever, analisar), o usuario cola no chat e ela vai como visao nativa.",
     inputSchema: {
       type: "object",
       properties: {
         url: { type: "string", description: "endereco http(s) da imagem" },
         anexo_id: { type: "string", description: "id de anexo ja existente (print de capturar_tela, arquivo de baixar_arquivo, upload) — evita base64 gigante" },
-        base64: { type: "string", description: "imagem em base64, com ou sem o prefixo data:" },
+        base64: { type: "string", description: "imagem em base64, com ou sem o prefixo data: (so para imagem pequena; base64 grande chega truncado — use url ou anexo_id)" },
       },
     },
   },
