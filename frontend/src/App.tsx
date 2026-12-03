@@ -236,11 +236,11 @@ export default function App() {
     try { return localStorage.getItem("mr_rail") === "1"; } catch { return false; }
   });
   const alternarRail = () => {
-    setRailAberto((v) => {
-      const novo = !v;
-      try { localStorage.setItem("mr_rail", novo ? "1" : "0"); } catch { /* modo privado */ }
-      return novo;
-    });
+    const novo = !railAberto;
+    setRailAberto(novo);
+    try { localStorage.setItem("mr_rail", novo ? "1" : "0"); } catch { /* modo privado */ }
+    /* recolheu a barra: o grupo não pode continuar "aberto" invisível */
+    if (!novo) setCfgAberto(false);
   };
   /* v3.94 (dono, 03/12: "que negócio feio e estranho, faz um menu decente"):
      sem quadrinho flutuante. As seções são um submenu INLINE — abrem indentadas
@@ -248,16 +248,25 @@ export default function App() {
      atual marcado. Na gaveta do celular o pai só abre o grupo (navegar fecharia
      a gaveta); no trilho recolhido, o clique expande a barra primeiro. */
   const cliqueConfig = useCallback(() => {
+    /* gaveta do celular: só abre o grupo (navegar fecharia a gaveta) */
     if (menuAberto) {
       setCfgAberto((v) => !v);
       return;
     }
+    /* trilho recolhido: o clique expande a barra e MOSTRA as seções — o estado do grupo
+       não conta aqui, porque recolhido ele está invisível (medido: expandia e ficava fechado) */
     if (!railAberto) {
       setRailAberto(true);
       try { localStorage.setItem("mr_rail", "1"); } catch { /* modo privado */ }
+      setCfgAberto(true);
+      if (vista !== "config") navegar("config");
+      return;
     }
-    setCfgAberto((v) => (vista === "config" ? !v : true));
-    if (vista !== "config") navegar("config");
+    if (vista === "config") setCfgAberto((v) => !v);
+    else {
+      setCfgAberto(true);
+      navegar("config");
+    }
   }, [vista, navegar, railAberto, menuAberto]);
 
   /* v3.81 — estado das conversas: hooks ANTES do return do login (ordem de hooks fixa) */
