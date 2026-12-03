@@ -41,7 +41,7 @@ export const TETO_SANDBOX_SEG = int("NEXOS_SANDBOX_TETO_SEG", 120);
 export const TETO_SANDBOX_MEM_MB = int("NEXOS_SANDBOX_MEM_MB", 512);
 
 export const CONFIG = {
-  versao: "3.91.8",
+  versao: "3.91.9",
   model: process.env.NEXOS_MODEL ?? "nomic-ai/nomic-embed-text-v1.5",
   modelDir: process.env.NEXOS_MODEL_DIR ?? "/app/models",
 

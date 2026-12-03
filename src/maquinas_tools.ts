@@ -2115,10 +2115,15 @@ async function processoBg(ctx: Ctx, args: Record<string, unknown>): Promise<unkn
     const err = secoes.ERR ?? vazia;
     const pidInfo = secoes.PID ?? vazia;
     const dec = (s: { b64: string }) => Buffer.from(s.b64, "base64").toString("utf8");
-    const fim = off + log.lidos >= log.tamanho;
+    /* 3.91.9: processo VIVO nunca "acabou" — o log continua crescendo. Com fim=true e
+       proximo_offset=null o leitor tinha de voltar ao offset 0 e reler tudo (medido na
+       JPPC: 143 bytes lidos com fim=true, e 4 s depois o log já tinha 398). Morto e sem
+       bytes novos, aí sim é o fim. */
+    const vivo = pidInfo.lidos === 1;
+    const fim = !vivo && off + log.lidos >= log.tamanho;
     return {
       ok: true, host: ctx.host, id,
-      pid: pidInfo.tamanho, vivo: pidInfo.lidos === 1,
+      pid: pidInfo.tamanho, vivo,
       log: { tamanho: log.tamanho, offset: off, lidos: log.lidos, fim, proximo_offset: fim ? null : off + log.lidos, texto: dec(log) },
       erro: { tamanho: err.tamanho, texto: dec(err) },
     };

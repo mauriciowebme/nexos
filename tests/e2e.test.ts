@@ -6636,6 +6636,61 @@ await bloco(t, "v3.6: máquinas por usuário — hub WS, pareamento, run, escopo
     f.fechar("ferramentas-3.91.8");
   });
 
+  await bloco(t, "ferramentas 3.91.9: log de processo vivo não diz que acabou", async () => {
+    const f = fiscal();
+    const CONTAINER = process.env.CONTAINER ?? "";
+    /* A máquina falsa responde conforme o offset pedido: 0 = leu tudo que existia (200 de
+       200) com o processo VIVO; 200 = nada de novo, ainda vivo; 400 = processo morto.
+       O defeito da 3.91.8 era dizer fim=true/proximo_offset=null no primeiro caso — o
+       leitor tinha de voltar ao zero e reler o log inteiro (medido na JPPC). */
+    const FAKE = [
+      'const WebSocket=require("/app/node_modules/ws");',
+      'const token=process.env.FA19_TOKEN||"",host=process.env.FA19_HOST||"maq";',
+      'const ws=new WebSocket(process.env.FA19_URL||"ws://127.0.0.1:8000/maquina/ws");',
+      'const dec=(c)=>{const i=c.indexOf("-EncodedCommand");if(i<0)return c;const t=c.slice(i+15).trim();try{return Buffer.from(t,"base64").toString("utf16le")}catch{return c}};',
+      'const b64=(s)=>Buffer.from(s,"utf8").toString("base64");',
+      'const envia=(o)=>ws.send(JSON.stringify(o));',
+      'ws.on("open",()=>ws.send(JSON.stringify({token,host,os:"windows",user:"suite"})));',
+      'ws.on("message",(b)=>{let m={};try{m=JSON.parse(String(b))}catch{return}',
+      'if(typeof m.cmd!=="string")return;',
+      'const c=dec(m.cmd);',
+      'if(c.includes("Ler-Pedaco")){const i=c.indexOf(".log\x27)) ");const off=i<0?0:parseInt(c.slice(i+8),10)||0;const lidos=off===0?200:0;const vivo=off===400?0:1;envia({exit:0,stdout:"LOG 200 "+lidos+"\\n"+(lidos?b64("Resposta de 127.0.0.1"):"")+"\\nERR 0 0\\n\\nPID 4321 "+vivo,stderr:""});return}',
+      'envia({exit:0,stdout:"1234\\r\\n",stderr:""})});',
+      'ws.on("error",()=>{});',
+    ].join("");
+    execFileSync("docker", ["exec", "-i", CONTAINER, "sh", "-c", "cat > /app/maq3919.js"], { input: FAKE });
+    let r = await call("POST", "/maquinas", { key: TESTKEY, corpo: { nome: "ver-3919" } });
+    const par = String(r.json?.token ?? "");
+    execFileSync("docker", ["exec", "-d", CONTAINER, "sh", "-c",
+      `FA19_TOKEN='${par}' FA19_HOST='ver-3919' node /app/maq3919.js`]);
+    const DB = process.env.DBCONTAINER ?? CONTAINER.replace("-nexos-1", "-nexos-db-1").replace("-api-", "-db-");
+    let pronto = "";
+    for (let i = 0; i < 40; i++) {
+      pronto = execFileSync("docker", ["exec", DB, "sh", "-c",
+        "psql -U \"$POSTGRES_USER\" -d \"$POSTGRES_DB\" -tAc \"SELECT coalesce(so,'') FROM maquinas WHERE host='ver-3919'\""],
+        { encoding: "utf8" }).trim();
+      if (pronto === "windows") break;
+      await dormir(300);
+    }
+    const rpc = (id: number, args: Record<string, unknown>) =>
+      call("POST", "/mcp", { key: TESTKEY, corpo: { jsonrpc: "2.0", id, method: "tools/call", params: { name: "processo_bg", arguments: { host: "ver-3919", acao: "saida", id: "abc12345", ...args } } } });
+    const corpo = (x: any) => { try { return JSON.parse(String(x.json?.result?.content?.[0]?.text ?? "{}")); } catch { return {}; } };
+
+    r = await rpc(495, { offset: 0, limite: 200 });
+    const tudo = corpo(r);
+    f.check("v3.91.9 processo vivo + leu tudo: fim=false (o log ainda cresce)", tudo.vivo === true && tudo.log?.lidos === 200 && tudo.log?.fim === false, JSON.stringify(tudo.log ?? {}).slice(0, 200));
+    f.check("v3.91.9 processo vivo devolve proximo_offset para continuar (não null)", tudo.log?.proximo_offset === 200, JSON.stringify({ prox: tudo.log?.proximo_offset }));
+    r = await rpc(496, { offset: 200, limite: 200 });
+    const nada = corpo(r);
+    f.check("v3.91.9 vivo sem bytes novos: lidos=0, fim=false, mesmo offset", nada.vivo === true && nada.log?.lidos === 0 && nada.log?.fim === false && nada.log?.proximo_offset === 200, JSON.stringify(nada.log ?? {}).slice(0, 200));
+    r = await rpc(497, { offset: 400, limite: 200 });
+    const morto = corpo(r);
+    f.check("v3.91.9 processo MORTO e sem bytes novos: aí sim fim=true e proximo null", morto.vivo === false && morto.log?.fim === true && morto.log?.proximo_offset === null, JSON.stringify(morto.log ?? {}).slice(0, 200));
+
+    execFileSync("docker", ["exec", CONTAINER, "sh", "-c", "pkill -f '[m]aq3919.js' || true"]);
+    f.fechar("ferramentas-3.91.9");
+  });
+
   await bloco(t, "freio de força bruta (último: bloqueia o IP)", async () => {
     const f = fiscal();
     for (let i = 0; i < 10; i++) {
