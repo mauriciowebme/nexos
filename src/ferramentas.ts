@@ -392,7 +392,7 @@ export async function executarFerramenta(
   user: Usuario,
   pacote: PacoteFerramentas,
   contexto: { memoria?: string } = {},
-): Promise<{ servidor: string; nome: string; saida: string; ok: boolean; ms: number; args: Record<string, unknown>; tela?: Tela; anexo?: AnexoMeta }> {
+): Promise<{ servidor: string; nome: string; saida: string; ok: boolean; ms: number; args: Record<string, unknown>; tela?: Tela; anexo?: AnexoMeta; visao?: { mime: string; base64: string } }> {
   const rota = pacote.rotas.get(nome);
   if (!rota) return { servidor: "?", nome, saida: `ferramenta '${nome}' não está ligada neste momento`, ok: false, ms: 0, args };
   const argsUsados = { ...args };
@@ -412,6 +412,17 @@ export async function executarFerramenta(
         const tela = r as Tela;
         return { servidor: "nexos", nome: rota.original, saida: resumoTela(tela), ok: true, ms: Date.now() - inicio, args: argsUsados, tela };
       }
+      /* v3.95 — imagem que o MODELO deve OLHAR (analisar_imagem olhar=true): o base64 viaja
+         no campo `visao` (a camada do chat entrega ao provedor) e NUNCA no texto do resultado,
+         que inundaria a janela com megabytes de base64. */
+      const ver = (r as { visao?: { mime?: unknown; base64?: unknown } })?.visao;
+      if (ver && typeof ver.base64 === "string" && ver.base64)
+        return {
+          servidor: "nexos", nome: rota.original, ok: okDaSaida(r), ms: Date.now() - inicio,
+          args: argsUsados,
+          saida: textoSemCorte({ ...(r as Record<string, unknown>), visao: "[imagem entregue ao modelo]" }),
+          visao: { mime: String(ver.mime ?? "image/png"), base64: ver.base64 },
+        };
       /* v3.44 — arquivo que a MÁQUINA mandou (print, imagem, log): a meta viaja em
          `anexo` para o chat desenhar a miniatura; o modelo recebe só o resumo. */
       const meta = (r as { anexo?: AnexoMeta })?.anexo;

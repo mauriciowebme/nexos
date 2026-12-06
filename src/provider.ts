@@ -1973,6 +1973,26 @@ export async function responderChat(
           aviso = aviso ?? `o modelo gerou mais de ${MAX_TELAS_TURNO} telas neste turno — as excedentes não foram exibidas`;
         }
       }
+      /* v3.95 — imagem que o MODELO pediu para OLHAR (analisar_imagem olhar=true): entra no
+         turno como visão, igual à imagem colada, e continua valendo nas rodadas seguintes.
+         O base64 viaja em `exec.visao` e nunca no texto do resultado (inundaria a janela). */
+      if (exec.visao) {
+        const bytes = Math.floor((exec.visao.base64.length * 3) / 4);
+        if (imagens.length >= MAX_IMGS_TURNO) {
+          const t = `o modelo pediu mais de ${MAX_IMGS_TURNO} imagens neste turno — a última (${exec.nome}) ficou de fora`;
+          rastro.push({ tipo: "guarda", texto: t, em: decorrido(antes) });
+          emitir?.({ tipo: "guarda", texto: t });
+        } else if (bytes > MAX_IMG_BYTES) {
+          const t = `a imagem de ${exec.nome} tem ${(bytes / 1024 / 1024).toFixed(1)}MB e passa do teto de 4MB — não foi entregue ao modelo`;
+          rastro.push({ tipo: "guarda", texto: t, em: decorrido(antes) });
+          emitir?.({ tipo: "guarda", texto: t });
+        } else {
+          imagens.push({ mime: exec.visao.mime, base64: exec.visao.base64 });
+          const t = `o modelo olhou uma imagem (${exec.nome}, ${Math.round(bytes / 1024)}KB)`;
+          rastro.push({ tipo: "guarda", texto: t, em: decorrido(antes) });
+          emitir?.({ tipo: "guarda", texto: t });
+        }
+      }
       /* v3.44: arquivo/print achado pela ferramenta vai direto para a conversa */
       if (exec.anexo) {
         anexos.push(exec.anexo);

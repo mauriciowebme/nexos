@@ -155,13 +155,14 @@ export const TOOLS: Tool[] = [
   {
     name: "analisar_imagem",
     description:
-      "Le o TEXTO de uma imagem (print, foto, captura de tela) por OCR local. Passe url (http/https), anexo_id (arquivo que ja esta na conversa, ex.: print de capturar_tela ou baixar_arquivo) ou base64. Devolve o texto reconhecido, o motor e o tempo. Teto 8MB. Imagem grande: base64 de varios MB chega TRUNCADO e o OCR falha com \"bad header checksum\" — para imagem grande use url ou anexo_id, nunca base64. Para o modelo VER a imagem (descrever, analisar), o usuario cola no chat e ela vai como visao nativa.",
+      "Le o TEXTO de uma imagem (print, foto, captura de tela) por OCR local. Passe url (http/https), anexo_id (arquivo que ja esta na conversa, ex.: print de capturar_tela, baixar_arquivo ou capturar do navegador) ou base64. Devolve o texto reconhecido, o motor e o tempo. Teto 8MB. Imagem grande: base64 de varios MB chega TRUNCADO e o OCR falha com \"bad header checksum\" — para imagem grande use url ou anexo_id, nunca base64. OLHAR (v3.95): com olhar=true a imagem NAO passa por OCR — ela volta como VISÃO para VOCÊ (o modelo), com o mesmo teto da imagem colada no chat (4MB, png/jpeg/webp). Use para conferir com os proprios olhos um print de capturar_tela ou uma captura do navegador (anexo_id que ele devolveu).",
     inputSchema: {
       type: "object",
       properties: {
         url: { type: "string", description: "endereco http(s) da imagem" },
         anexo_id: { type: "string", description: "id de anexo ja existente (print de capturar_tela, arquivo de baixar_arquivo, upload) — evita base64 gigante" },
         base64: { type: "string", description: "imagem em base64, com ou sem o prefixo data: (so para imagem pequena; base64 grande chega truncado — use url ou anexo_id)" },
+        olhar: { type: "boolean", description: "true = devolver a imagem como VISAO para o modelo (sem OCR). Use depois de capturar_tela/navegador capturar: informe o anexo_id e olhar=true." },
       },
     },
   },
@@ -644,7 +645,7 @@ export const TOOLS: Tool[] = [
   },
   {
     name: "escrever_arquivo",
-    description: "Escreve um arquivo na maquina remota. TEXTO: conteudo (utf-8 cru, o servidor codifica — NUNCA cole base64 na mao). BINARIO: conteudo_base64. append=true acrescenta. Cria pastas-mae. Devolve bytes_no_arquivo e sintaxe {checada, ok, erro} para .json/.js/.mjs/.cjs/.py — a checagem e AVISO (a escrita ja aconteceu); checar_sintaxe=false desliga. Limite 16MB.",
+    description: "Escreve um arquivo na maquina remota. TEXTO: conteudo (utf-8 cru, o servidor codifica — NUNCA cole base64 na mao). BINARIO: conteudo_base64. append=true acrescenta. Cria pastas-mae. Devolve bytes_no_arquivo e sintaxe {checada, ok, erro} para .json/.js/.mjs/.cjs/.py/.ts/.tsx/.mts/.cts — a checagem e AVISO (a escrita ja aconteceu); checar_sintaxe=false desliga. Limite 16MB.",
     inputSchema: { type: "object", properties: {
       timeout: { type: "integer", description: "segundos de espera (padrao 90, max 900) — arquivo grande pela rede pede mais" },
       host: { type: "string" },
@@ -922,6 +923,38 @@ export const TOOLS: Tool[] = [
       confirmar: { type: "boolean", description: "obrigatorio true em commit/push/checkout" },
       }, required: ["host", "repo", "acao"] },
   },
+  {
+    name: "navegador",
+    description:
+      "Abre e OPERA o navegador da maquina do dono (Edge/Chrome) por CDP: navega, le o texto/DOM, " +
+      "clica de verdade, preenche campo, roda JavaScript na pagina, espera elemento e tira print. " +
+      "E o que permite testar site/app web na maquina certa, com o DOM na mao (o `gui` so clica em " +
+      "coordenada). O navegador fica vivo entre chamadas; a primeira chamada de cada maquina manda " +
+      "a ponte e abre o Edge (10 a 20 s), as seguintes sao rapidas. Fluxo tipico: acao=abrir com url; " +
+      "acao=texto/clicar/avaliar para conferir; acao=capturar devolve ANEXO da pagina — para OLHAR a " +
+      "imagem, chame analisar_imagem com esse anexo_id e olhar=true; acao=fechar ao terminar. " +
+      "Precisa de node >= 21 na maquina (WebSocket global); sem navegador instalado, passe `navegador` com o caminho.",
+    inputSchema: { type: "object", properties: {
+      host: { type: "string" },
+      acao: { type: "string", enum: ["abrir", "ir", "texto", "html", "avaliar", "clicar", "preencher", "esperar", "capturar", "abas", "fechar", "estado"], description: "abrir|ir = navegar; texto|html = ler a pagina ou seletor; avaliar = expressao JS; clicar = seletor OU texto do botao; preencher = seletor+valor; esperar = seletor ou carga; capturar = print (vira anexo); abas|fechar|estado" },
+      url: { type: "string", description: "abrir/ir: endereco (sem esquema vira https)" },
+      seletor: { type: "string", description: "CSS: texto/html/capturar recortam nele; clicar/preencher/esperar usam nele" },
+      texto: { type: "string", description: "clicar: texto visivel do botao/link (quando nao ha seletor)" },
+      valor: { type: "string", description: "preencher: o que digitar no campo" },
+      expressao: { type: "string", description: "avaliar: JS a rodar na pagina (returnByValue; promessa aguardada)" },
+      enter: { type: "boolean", description: "preencher: apertar Enter depois" },
+      largura: { type: "integer", description: "viewport: largura (padrao da janela)" },
+      altura: { type: "integer", description: "viewport: altura" },
+      celular: { type: "boolean", description: "viewport de celular (com largura/altura)" },
+      visivel: { type: "boolean", description: "abrir: true = janela visivel no desktop (padrao headless)" },
+      pagina_toda: { type: "boolean", description: "capturar: pagina inteira, nao so a viewport" },
+      porta: { type: "integer", description: "porta de depuracao (padrao 9378)" },
+      navegador: { type: "string", description: "caminho do Edge/Chrome, se a maquina tiver fora do padrao" },
+      espera_ms: { type: "integer", description: "clicar: espera depois do clique (padrao 350)" },
+      timeout_ms: { type: "integer", description: "esperar/carregar: teto em ms (padrao 20000)" },
+      timeout: { type: "integer", description: "segundos esperando a maquina responder (padrao 60; abrir/ir 90)" },
+      }, required: ["host", "acao"] },
+  },
 ];
 
 const eDaMaquinas = (n: string): boolean => eDeMaquina(n);
@@ -978,18 +1011,34 @@ function initialize(params: Row) {
 
 type Row = Record<string, any>;
 
-/** v3.41 — imagem → texto por OCR local. A visao de verdade (modelo olhando) acontece
- *  quando a pessoa cola a imagem no chat; aqui o alvo e extrair texto de print/foto. */
+/** Mimes que o provedor de visão aceita (mesma lista do validarImagens). */
+const MIMES_VISAO = new Set(["image/png", "image/jpeg", "image/webp"]);
+
+/** Descobre o tipo pela assinatura do arquivo — base64 cru vem sem content-type. */
+function mimePorAssinatura(b: Buffer): string {
+  if (b.length > 8 && b[0] === 0x89 && b[1] === 0x50 && b[2] === 0x4e && b[3] === 0x47) return "image/png";
+  if (b.length > 3 && b[0] === 0xff && b[1] === 0xd8 && b[2] === 0xff) return "image/jpeg";
+  if (b.length > 12 && b.subarray(0, 4).toString("latin1") === "RIFF" && b.subarray(8, 12).toString("latin1") === "WEBP")
+    return "image/webp";
+  if (b.length > 6 && b.subarray(0, 3).toString("latin1") === "GIF") return "image/gif";
+  return "";
+}
+
+/** v3.41 — imagem → texto por OCR local. v3.95 — `olhar=true` inverte o serviço: a imagem NÃO
+ *  é lida por OCR, ela volta como VISÃO para o modelo (o agente vê o print que ele mesmo tirou).
+ *  Tetos: 4MB e png/jpeg/webp, os mesmos da imagem colada no chat. */
 async function analisarImagem(args: Row, user: Usuario) {
-  if (!ocrDisponivel()) throw new Error("OCR fora do ar no servidor (o mesmo servico do embedder)");
   const url = String(args.url ?? "").trim();
   const anexoId = String(args.anexo_id ?? "").trim();
   const b64Cru = String(args.base64 ?? "").trim();
   let buf: Buffer;
   let origem: string;
+  let mime = "";
   if (url) {
     if (!/^https?:\/\//i.test(url)) throw new Error("url precisa ser http(s)");
-    buf = (await baixarImagem(url)).buffer;
+    const baixada = await baixarImagem(url);
+    buf = baixada.buffer;
+    mime = String(baixada.tipo || "").toLowerCase();
     origem = url;
   } else if (anexoId) {
     /* 3.91.5: print que a propria maquina mandou (capturar_tela/baixar_arquivo) nao
@@ -997,6 +1046,7 @@ async function analisarImagem(args: Row, user: Usuario) {
        Agora o anexo da conversa pode ser lido direto do disco do servidor. */
     const a = await lerAnexo(anexoId, user);
     buf = a.dados;
+    mime = String(a.mime || "").toLowerCase();
     origem = `anexo ${anexoId} (${a.nome})`;
   } else if (b64Cru) {
     buf = Buffer.from(b64Cru.replace(/^data:[^;]+;base64,/, "").replace(/\s+/g, ""), "base64");
@@ -1005,6 +1055,26 @@ async function analisarImagem(args: Row, user: Usuario) {
   } else {
     throw new Error("passe url, anexo_id ou base64");
   }
+  if (!mime) mime = mimePorAssinatura(buf);
+  if (args.olhar) {
+    /* caminho da VISÃO: nada de OCR — a imagem viaja como parte do turno */
+    if (!MIMES_VISAO.has(mime))
+      throw new Error(`formato ${mime || "?"} nao serve para olhar (use png, jpeg ou webp)`);
+    if (buf.length > 4 * 1024 * 1024)
+      throw new Error(
+        `imagem de ${(buf.length / 1024 / 1024).toFixed(1)}MB passa do teto de 4MB para o modelo olhar — capture menor (largura/altura do navegador) ou use url`,
+      );
+    return {
+      ok: true,
+      olhar: true,
+      origem,
+      bytes: buf.length,
+      mime,
+      visao: { mime, base64: buf.toString("base64") },
+      resumo: `imagem (${mime}, ${Math.round(buf.length / 1024)}KB) entregue ao modelo para olhar`,
+    };
+  }
+  if (!ocrDisponivel()) throw new Error("OCR fora do ar no servidor (o mesmo servico do embedder)");
   if (buf.length > 8 * 1024 * 1024)
     throw new Error(`imagem de ${(buf.length / 1024 / 1024).toFixed(1)}MB passa do teto de 8MB`);
   const r = await ocrImagem(buf);

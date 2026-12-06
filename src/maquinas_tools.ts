@@ -6,11 +6,16 @@
  * auditoria). Nomes idênticos aos do túnel: quem usava o túnel usa igual.
  *
  * Fase 2 concluída em 3.91.0: capturar_tela, baixar_arquivo, gui e gui_uia foram portados do
- * túnel; ficam de fora `processo_longo` (o rodar_comando com background cobre) e `navegador`
- * (CDP nativo depende de recurso do cliente Go que o cliente Node não tem).
+ * túnel; fica de fora `processo_longo` (o rodar_comando com background cobre).
+ *
+ * 3.95.0 — `navegador` voltou, por outro caminho: o cliente Node não fala CDP, então o servidor
+ * MANDA uma ponte (`src/navegador_ponte.js`, sem npm, usa fetch/WebSocket globais do node >= 21)
+ * e chama `node ponte.js <acao> <args base64>` a cada ação. O navegador (Edge/Chrome) fica vivo
+ * entre as chamadas num user-data-dir próprio — é o olho do modelo na máquina do dono, com DOM,
+ * clique real e print, igual ao que o Hermes faz no servidor.
  */
 import { randomBytes, createHash } from "node:crypto";
-import { existsSync, writeFileSync } from "node:fs";
+import { existsSync, readFileSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import { tmpdir } from "node:os";
 import { HttpError } from "./errors";
@@ -400,16 +405,51 @@ async function lerArquivo(ctx: Ctx, args: Record<string, unknown>): Promise<unkn
   return out;
 }
 
+/** Script node (vai em base64, sem drama de aspas) que confere SÓ A SINTAXE de .ts/.tsx
+ *  com o `typescript` do próprio projeto — transpileModule não checa tipos, só o que
+ *  quebraria o parser, que é o mesmo serviço do `node --check` para .js. */
+const JS_CHECA_TS = `
+const fs = require('fs'), path = require('path'), { createRequire } = require('module');
+const p = process.argv[1];
+let ts = null;
+try { ts = createRequire(path.join(path.dirname(p), '__nexos__'))('typescript'); } catch (e) {}
+if (!ts) { try { ts = require('typescript'); } catch (e) {} }
+if (!ts) { console.log('SINTAXE SEM_TYPESCRIPT'); process.exit(0); }
+const src = fs.readFileSync(p, 'utf8');
+const r = ts.transpileModule(src, { reportDiagnostics: true, compilerOptions: {
+  target: ts.ScriptTarget.ES2022, module: ts.ModuleKind.ESNext, jsx: ts.JsxEmit.Preserve, isolatedModules: true } });
+const ds = (r.diagnostics || []).filter((d) => d.category === 1);
+if (!ds.length) { console.log('SINTAXE OK'); process.exit(0); }
+const m = ds.slice(0, 3).map((d) => {
+  let onde = '';
+  try { const pos = d.file.getLineAndCharacterOfPosition(d.start); onde = 'linha ' + (pos.line + 1) + ': '; } catch (e) {}
+  return onde + ts.flattenDiagnosticMessageText(d.messageText, ' ');
+}).join(' | ');
+console.log('SINTAXE ERRO: ' + m);
+`;
+
+/** Comando que roda o conferidor de TypeScript na máquina (node + typescript do projeto). */
+function cmdChecarTs(ctx: Ctx, caminho: string): string {
+  const codigo = b64(Buffer.from(JS_CHECA_TS, "utf8"));
+  const executa = `eval(Buffer.from('${codigo}','base64').toString('utf8'))`;
+  return ctx.so === "windows"
+    ? psEncoded(`$ErrorActionPreference='Continue'\n& node -e "${executa}" '${pq(caminho)}'\n`)
+    : shCmd(`node -e "${executa}" ${sq(caminho)}`);
+}
+
 /** 3.91.7 — depois de gravar, dizer se o arquivo está sintaticamente válido.
  *  É AVISO na resposta, nunca bloqueio: a escrita já aconteceu. Cobre .json, .js/.mjs/.cjs
- *  (node --check) e .py (ast.parse). Sem node/python na máquina, diz o motivo em vez de
- *  fingir que checou. `checar_sintaxe:false` desliga (uma ida a menos na máquina). */
+ *  (node --check), .py (ast.parse) e .ts/.tsx/.mts/.cts (3.95: transpileModule do typescript
+ *  DO PROJETO — só sintaxe, sem tipos). Sem node/python/typescript na máquina, diz o motivo
+ *  em vez de fingir que checou. `checar_sintaxe:false` desliga (uma ida a menos na máquina). */
 async function checarSintaxe(ctx: Ctx, caminho: string): Promise<Record<string, unknown>> {
   const ext = (caminho.split(".").pop() ?? "").toLowerCase();
-  if (!["json", "js", "mjs", "cjs", "py"].includes(ext))
+  const TIPOS = ["ts", "tsx", "mts", "cts"];
+  if (!["json", "js", "mjs", "cjs", "py", ...TIPOS].includes(ext))
     return { checada: false, motivo: `.${ext || "sem extensao"} nao tem checagem automatica` };
   let cmd: string;
-  if (ctx.so === "windows") {
+  if (TIPOS.includes(ext)) cmd = cmdChecarTs(ctx, caminho);
+  else if (ctx.so === "windows") {
     cmd = psEncoded(
       "$ErrorActionPreference='Continue'\n" +
         `$p = '${pq(caminho)}'\n$ext = '${ext}'\n` +
@@ -464,6 +504,8 @@ async function checarSintaxe(ctx: Ctx, caminho: string): Promise<Record<string, 
   if (txt.startsWith("SINTAXE ERRO:")) return { checada: true, ok: false, erro: txt.slice(13).trim().slice(0, 300) };
   if (txt.includes("SEM_NODE")) return { checada: false, motivo: "node nao instalado na maquina" };
   if (txt.includes("SEM_PYTHON")) return { checada: false, motivo: "python nao instalado na maquina" };
+  if (txt.includes("SEM_TYPESCRIPT"))
+    return { checada: false, motivo: "typescript nao instalado neste projeto/maquina (rode tsc na mao)" };
   return { checada: false, motivo: (txt.slice(0, 120) || "sem resposta da checagem") };
 }
 
@@ -2167,13 +2209,107 @@ async function processoBg(ctx: Ctx, args: Record<string, unknown>): Promise<unkn
   };
 }
 
+/* --------------------------------------------------- 3.95: navegador NA MAQUINA (CDP) */
+
+/** Versão da ponte enviada à máquina. Mude quando src/navegador_ponte.js mudar: o servidor
+ *  reescreve o arquivo na primeira chamada de cada máquina após o deploy (cache por host). */
+const PONTE_VERSAO = "2";
+const ponteDir = new Map<string, string>();
+const ponteAtual = new Map<string, string>();
+
+const ACOES_NAVEGADOR = [
+  "abrir", "ir", "texto", "html", "avaliar", "clicar", "preencher",
+  "esperar", "capturar", "abas", "fechar", "estado",
+] as const;
+
+/** Caminho da ponte na máquina. O TEMP do Windows só se descobre perguntando a ela (uma vez). */
+async function caminhoDaPonte(ctx: Ctx): Promise<string> {
+  let dir = ponteDir.get(ctx.host);
+  if (!dir) {
+    if (ctx.so === "windows") {
+      const r = await exec(ctx, psEncoded("Write-Output $env:TEMP"), 30, 2000);
+      const t = saida(ctx.so, r).trim().replace(/[\\/]+$/, "");
+      if (!t) throw new HttpError(422, "navegador: nao consegui descobrir a pasta temporaria da maquina");
+      dir = `${t}\\nexos-nav`;
+    } else dir = "/tmp/nexos-nav";
+    ponteDir.set(ctx.host, dir);
+  }
+  return ctx.so === "windows" ? `${dir}\\ponte.js` : `${dir}/ponte.js`;
+}
+
+/** Garante a ponte na máquina (escreve de novo quando a versão muda ou quando alguém apagou). */
+async function garantirPonte(ctx: Ctx, forcar = false): Promise<string> {
+  const caminho = await caminhoDaPonte(ctx);
+  if (!forcar && ponteAtual.get(ctx.host) === PONTE_VERSAO) return caminho;
+  const script = readFileSync(join(__dirname, "navegador_ponte.js"), "utf8");
+  await escreverArquivo(ctx, { host: ctx.host, caminho, conteudo: script });
+  ponteAtual.set(ctx.host, PONTE_VERSAO);
+  return caminho;
+}
+
+/** Navegador de verdade NA MÁQUINA DO DONO: abre Edge/Chrome com porta de depuração, mantém
+ *  a sessão viva e executa uma ação por chamada (ver src/navegador_ponte.js). A saída da ponte
+ *  já é o objeto que volta ao modelo; `capturar` vira anexo da conversa. */
+async function navegador(ctx: Ctx, args: Record<string, unknown>): Promise<unknown> {
+  const acao = S(args.acao).trim().toLowerCase();
+  if (!(ACOES_NAVEGADOR as readonly string[]).includes(acao))
+    throw new HttpError(422, `navegador: acao invalida '${acao}' — use ${ACOES_NAVEGADOR.join(", ")}`);
+  const params: Record<string, unknown> = {};
+  for (const k of [
+    "url", "seletor", "texto", "valor", "expressao", "largura", "altura", "escala", "celular",
+    "visivel", "timeout_ms", "espera_ms", "porta", "navegador", "caminho", "pagina_toda", "enter",
+  ]) {
+    const v = args[k];
+    if (v !== undefined && v !== null && v !== "") params[k] = v;
+  }
+  const carga = b64(Buffer.from(JSON.stringify(params), "utf8"));
+  const teto = esperaDe(args, acao === "abrir" || acao === "ir" ? 90 : 60);
+  const rodar = async (caminho: string) =>
+    ctx.so === "windows"
+      ? exec(ctx, psEncoded(`& node '${pq(caminho)}' '${acao}' '${carga}'`), teto, 20000)
+      : exec(ctx, shCmd(`node ${sq(caminho)} ${sq(acao)} ${sq(carga)}`), teto, 20000);
+
+  let caminho = await garantirPonte(ctx);
+  let res = await rodar(caminho);
+  /* script apagado na máquina (faxina, antivírus) ou node sumiu do PATH: reescreve e repete 1x */
+  if (res.exit !== 0 && /MODULE_NOT_FOUND|Cannot find module|ENOENT/i.test(`${res.stderr}${res.stdout}`)) {
+    caminho = await garantirPonte(ctx, true);
+    res = await rodar(caminho);
+  }
+  const txt = saida(ctx.so, res).trim();
+  const linha = txt.split("\n").filter((l) => l.startsWith("{")).pop() ?? "";
+  let j: Record<string, unknown> | null = null;
+  try {
+    j = linha ? (JSON.parse(linha) as Record<string, unknown>) : null;
+  } catch {
+    j = null;
+  }
+  if (!j)
+    throw new HttpError(
+      502,
+      `navegador (${acao}) nao respondeu em JSON: ${(txt || res.stderr || "sem saida").slice(0, 300)}`,
+    );
+  j.host = ctx.host;
+  j.acao = acao;
+  if (j.ok === false) j.resumo = `navegador (${acao}): ${String(j.erro ?? j.motivo ?? "falhou")}`;
+  if (acao === "capturar" && j.ok && typeof j.arquivo === "string") {
+    const nome = `pagina-${new Date().toISOString().replace(/[:.]/g, "-")}.png`;
+    const meta = await enviarParaServidor(ctx, j.arquivo, nome, "image/png");
+    j.anexo = meta;
+    j.resumo =
+      `PAGINA CAPTURADA (${String(j.bytes ?? "?")} bytes). Para OLHAR a imagem, ` +
+      `chame analisar_imagem com anexo_id=${meta.id} e olhar=true.`;
+  }
+  return j;
+}
+
 export const NOMES_MAQUINA_TOOLS = [
   "listar_arquivos", "ler_arquivo", "escrever_arquivo", "buscar_arquivos", "grep_remoto",
   "editar_no_local", "estado_maquina", "processos", "janelas", "area_transferencia",
   "falar", "abrir", "servicos", "eventos", "rede", "esperar_arquivo", "power",
   "rodar_lote", "sessao", "git_remoto", "metricas",
   "capturar_tela", "baixar_arquivo", "copiar_arquivo", "enviar_para_maquina",
-  "gui", "gui_uia", "processo_bg",
+  "gui", "gui_uia", "processo_bg", "navegador",
 ] as const;
 
 type Fn = (ctx: Ctx, args: Record<string, unknown>) => Promise<unknown>;
@@ -2186,6 +2322,7 @@ const TABELA: Record<string, Fn> = {
   metricas: (ctx) => metricas(ctx),
   capturar_tela: capturarTela, baixar_arquivo: baixarArquivo, copiar_arquivo: copiarArquivo,
   enviar_para_maquina: enviarParaMaquina, gui, gui_uia: guiUia, processo_bg: processoBg,
+  navegador,
 };
 
 /** plataforma: ao vivo (hub) > gravada (DB) > windows (nunca chutar sh num PC) */
