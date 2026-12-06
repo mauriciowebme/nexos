@@ -13,3 +13,4 @@ agente/bin/
 agente/.build/
 .hermes/
 *.tsbuildinfo
+tests-dist-conversa/

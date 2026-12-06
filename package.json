@@ -1,6 +1,6 @@
 {
   "name": "nexos",
-  "version": "3.94.1",
+  "version": "3.97.0",
   "description": "Serviço RAG multi-tenant: Node/TypeScript + Postgres(pgvector) + embedder Python (nomic-embed-text-v1.5)",
   "private": true,
   "type": "commonjs",
@@ -8,12 +8,13 @@
     "node": ">=20"
   },
   "scripts": {
-    "build": "tsc -p tsconfig.json",
+    "build": "tsc -p tsconfig.json && cp src/navegador_ponte.js dist/navegador_ponte.js",
     "typecheck": "tsc -p tsconfig.json --noEmit",
     "start": "node dist/index.js",
     "build:tests": "tsc -p tsconfig.tests.json",
     "test": "npm run build:tests && node --test --test-reporter=spec --test-concurrency=1 tests-dist/e2e.test.js",
     "test:unit": "npm run build && npm run build:tests && node --test --test-reporter=spec tests-dist/resgate.test.js tests-dist/guarda.test.js tests-dist/git_edicao.test.js",
+    "test:conversa": "tsc -p tsconfig.conversa.json && node --test --test-reporter=spec tests-dist-conversa/tests/conversa.test.js",
     "build:frontend": "cd frontend && npm run build"
   },
   "dependencies": {
