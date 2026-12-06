@@ -273,30 +273,42 @@ export default function App() {
   /* v3.81 — a conversa aberta. null = rascunho (a primeira mensagem cria a conversa no
      servidor); trocar de gaveta zera a escolha, porque a conversa é de uma gaveta. */
   const [conversaSel, setConversaSel] = useState<number | null>(null);
+  /* v3.97 (T072): "nova conversa" abre um RASCUNHO (sem id) — a linha no servidor só nasce na
+     primeira pergunta. Antes o clique criava na hora e deixava "nova conversa · 0 mensagens". */
+  const [rascunho, setRascunho] = useState(false);
   const [recargaConversas, setRecargaConversas] = useState(0);
   const [resetChat, setResetChat] = useState(0);
   const [listaAberta, setListaAberta] = useState(false);
   useEffect(() => {
     setConversaSel(null);
+    setRascunho(false);
   }, [sessao.sessao.tenant, sessao.sessao.memoria]);
 
   /* "+ nova conversa": cria a conversa no servidor e abre (nada é apagado) */
   const novaConversa = useCallback(() => {
     const t = sessao.sessao;
     const tenantArg = t.operador && t.tenant ? t.tenant : undefined;
-    void criarConversa(t.memoria, tenantArg)
-      .then((id) => {
-        setConversaSel(id);
+    setListaAberta(false);
+    /* v3.97 (T072): nada de linha vazia. Reaproveita a conversa vazia mais nova, se existir;
+       senão abre rascunho — o servidor cria a conversa na primeira pergunta, com o título dela. */
+    void (async () => {
+      const r = await listarConversas({ memoria: t.memoria, tenant: tenantArg, limit: 1 }).catch(() => null);
+      const ultima = r?.conversas?.[0];
+      if (ultima && Number(ultima.mensagens ?? 0) === 0) {
+        setRascunho(false);
+        setConversaSel(ultima.id);
         setResetChat((n) => n + 1);
-        setRecargaConversas((n) => n + 1);
-        setListaAberta(false);
-      })
-      .catch(() => undefined);
+        return;
+      }
+      setRascunho(true);
+      setConversaSel(null);
+      setResetChat((n) => n + 1);
+    })();
   }, [sessao.sessao.memoria, sessao.sessao.tenant, sessao.sessao.operador]);
 
   /* abriu o chat sem conversa escolhida: volta na mais recente da gaveta (ou cria a primeira) */
   useEffect(() => {
-    if (!sessao.logado || vista !== "chat" || conversaSel !== null) return;
+    if (!sessao.logado || vista !== "chat" || conversaSel !== null || rascunho) return;
     let vivo = true;
     const t = sessao.sessao;
     const tenantArg = t.operador && t.tenant ? t.tenant : undefined;
@@ -308,7 +320,7 @@ export default function App() {
     return () => {
       vivo = false;
     };
-  }, [sessao.logado, vista, conversaSel, sessao.sessao.memoria, sessao.sessao.tenant, sessao.sessao.operador]);
+  }, [sessao.logado, vista, conversaSel, rascunho, sessao.sessao.memoria, sessao.sessao.tenant, sessao.sessao.operador]);
 
   /* um turno terminou: a lista atualiza; se a conversa nasceu agora, ela vira a aberta */
   const turnoGravado = useCallback(() => {
@@ -318,7 +330,10 @@ export default function App() {
       void listarConversas({ memoria: sessao.sessao.memoria, tenant: sessao.sessao.operador && sessao.sessao.tenant ? sessao.sessao.tenant : undefined, limit: 1 })
         .then((r) => {
           const nova = r.conversas?.[0];
-          if (nova) setConversaSel(nova.id);
+          if (nova) {
+            setConversaSel(nova.id);
+            setRascunho(false);
+          }
         })
         .catch(() => undefined);
       return atual;
@@ -469,6 +484,7 @@ export default function App() {
             selecionada={conversaSel}
             recarga={recargaConversas}
             onSelecionar={(id) => {
+              setRascunho(false);
               setConversaSel(id);
               setListaAberta(false);
             }}

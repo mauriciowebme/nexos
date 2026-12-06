@@ -133,7 +133,7 @@ function MedidorContexto({ ctx }: { ctx: RetratoContexto }) {
 }
 
 /** linha de status da tarefa viva (GET /chat/tarefas e GET /chat/tarefa/:id) */
-type TarefaStatus = { id: string; pergunta?: string; status: string; parcial: string; ferramentas?: unknown[]; telas?: unknown[]; aviso?: string | null };
+type TarefaStatus = { id: string; pergunta?: string; status: string; parcial: string; ferramentas?: unknown[]; telas?: unknown[]; aviso?: string | null; conversa_id?: number | null };
 
 /** v3.3: lê o stream de uma tarefa no servidor, RELIGANDO em queda de rede (até 3×, backoff).
  *  Queda de conexão ≠ falha: a tarefa vive no servidor; se o stream quebrar, consulta o
@@ -803,9 +803,14 @@ export function Chat({
           const r = await abrirConversa(conversaId, { tenant: tenantParam, limit: 200 });
           h = { tenant: r.conversa.memoria ? escopo.tenant : escopo.tenant, memoria, mensagens: r.mensagens as unknown as ChatHistorico["mensagens"] };
           setCompactadoAte(r.conversa.compactado_ate ?? null);
-        } catch {
-          h = await get<ChatHistorico>("/chat?" + qs({ memoria, ...(tenantParam ? { tenant: tenantParam } : {}) }));
+        } catch (e) {
+          /* v3.97 (T072): falhar ao abrir a conversa NÃO semeia a gaveta inteira (a rota
+             antiga /chat devolve mensagens de todas as conversas — a tela mostrava conversa
+             misturada como se fosse desta). Erro na cara + tela vazia de histórico. */
+          toast("não consegui abrir a conversa: " + (e as Error).message, "erro");
+          semear(chave, []);
           setCompactadoAte(null);
+          return;
         }
       } else {
         h = { tenant: escopo.tenant, memoria, mensagens: [] };
@@ -849,14 +854,19 @@ export function Chat({
        (pergunta empurrada + bolha escrevendo desde o parcial, religando sozinha).
        Em servidor antigo a rota não existe: silencia, o histórico acima já valeu. */
     try {
+      /* v3.97 (T072): a tarefa viva é a DESTA conversa. Antes a consulta ia só pela gaveta e o
+         front adotava a primeira que voltasse — com A rodando, abrir B puxava o turno de A para
+         dentro de B (pergunta e resposta crescendo na conversa errada). Sem conversa escolhida
+         (rascunho) não se adota nada: o rascunho ainda não tem turno. */
+      if (!conversaId) return;
       const tv = await get<{ tarefas: TarefaStatus[] }>(
-        "/chat/tarefas?" + qs({ memoria, ...(tenantParam ? { tenant: tenantParam } : {}) }),
+        "/chat/tarefas?" + qs({ memoria, conversa_id: String(conversaId), ...(tenantParam ? { tenant: tenantParam } : {}) }),
       );
-      const viva = (tv.tarefas ?? [])[0];
+      const viva = (tv.tarefas ?? []).find((t) => Number(t.conversa_id ?? 0) === conversaId);
       if (viva) {
         void reativar(
           chave,
-          { id: String(viva.id), pergunta: String(viva.pergunta ?? ""), parcial: String(viva.parcial ?? "") },
+          { id: String(viva.id), pergunta: String(viva.pergunta ?? ""), parcial: String(viva.parcial ?? ""), conversaId },
           (id, ev) => bombearTarefa(id, ev, tenantParam),
         );
       }
@@ -1076,7 +1086,7 @@ export function Chat({
 
   /** o transporte sabe falar com o servidor; a conversa não precisa de tela aberta para existir */
   const transportar = useCallback<Transportar>(
-    async (pedido, onEvent) => {
+    async (pedido, onEvent, chaveDoTurno) => {
       let dados: Record<string, unknown> | null = null;
       /* v3.3: a resposta agora VIVE no servidor (tarefa): fechar a aba não mata o trabalho.
          Servidor antigo (404 em /chat/tarefa): cai no caminho direto /chat/stream. */
@@ -1094,8 +1104,10 @@ export function Chat({
       } else {
         try {
           idTarefa = String((await post<{ id: string }>("/chat/tarefa", pedido)).id);
-          /* v3.18 (T001): a conversa dona da tarefa registra o id — é assim que o "parar" sabe o que matar */
-          registrarTarefa(chaveConversa(escopoRef.current.tenant, String(pedido.memoria ?? "")), idTarefa);
+          /* v3.18 (T001) / v3.97 (T072): a conversa dona da tarefa registra o id — a chave vem do
+             turno (`chaveDoTurno`), não da gaveta. Era a chave trocada que deixava o "parar" mudo
+             e o steering inerte na própria conversa. */
+          registrarTarefa(chaveDoTurno || chaveConversa(escopoRef.current.tenant, String(pedido.memoria ?? "")), idTarefa);
         } catch (e) {
           if (e instanceof ApiErro && e.status === 404) {
             await postStream("/chat/stream", pedido, (ev) => {

@@ -99,12 +99,22 @@ export async function criarTarefa(
 
 /* ---- consultas (Task 3) — SQL mora no domínio, não em app.ts ---- */
 
-export async function listarTarefas(u: Usuario, opts: { memoria: string; tenant?: string | null }) {
-  const r = await q(
-    `SELECT id, pergunta, status, parcial, criado_em, atualizado_em FROM chat_tarefas
-     WHERE tenant = $1 AND memoria = $2 AND status = 'rodando' ORDER BY criado_em`,
-    [tenantFor(u, opts.tenant ?? null), opts.memoria],
-  );
+export async function listarTarefas(u: Usuario, opts: { memoria: string; tenant?: string | null; conversaId?: number | null }) {
+  /* v3.97 (T072): a tarefa é de uma CONVERSA, não da gaveta. Sem o filtro, abrir a conversa B
+     adotava a tarefa da conversa A (era o turno fantasma na tela). `conversa_id` vai sempre na
+     resposta; o filtro só entra quando pedido — chamada antiga sem o parâmetro não muda. */
+  const conversaId = opts.conversaId ?? null;
+  const r = conversaId !== null
+    ? await q(
+        `SELECT id, pergunta, status, parcial, conversa_id, criado_em, atualizado_em FROM chat_tarefas
+         WHERE tenant = $1 AND memoria = $2 AND status = 'rodando' AND conversa_id = $3 ORDER BY criado_em`,
+        [tenantFor(u, opts.tenant ?? null), opts.memoria, conversaId],
+      )
+    : await q(
+        `SELECT id, pergunta, status, parcial, conversa_id, criado_em, atualizado_em FROM chat_tarefas
+         WHERE tenant = $1 AND memoria = $2 AND status = 'rodando' ORDER BY criado_em`,
+        [tenantFor(u, opts.tenant ?? null), opts.memoria],
+      );
   return { tarefas: r.rows };
 }
 

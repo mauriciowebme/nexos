@@ -51,6 +51,9 @@ export type EventoTransporte =
 export type Transportar = (
   pedido: { pergunta: string; memoria: string; tenant?: string; provedor?: string; modelo?: string; imagens?: AnexoImagem[]; anexos?: AnexoEnviado[] },
   onEvent: (e: EventoTransporte) => void,
+  /** v3.97 (T072): a CHAVE da conversa que pediu o turno — o id da tarefa vai para ela, não
+   *  para a chave da gaveta (era o que deixava o "parar" mudo e o steering inerte). */
+  chave?: string,
 ) => Promise<Record<string, unknown>>;
 
 /** o que a tela desenrola em "ferramentas chamadas" (mesmo formato que o servidor devolve) */
@@ -85,6 +88,9 @@ export type Linha = {
   ferramentas: FerramentaLinha[];
   /** ainda não saiu para o modelo */
   naFila?: boolean;
+  /** v3.97 (T072): pergunta que JÁ saiu para o modelo e cujo turno ainda roda — o servidor só
+   *  grava a mensagem no fim, então `semear` precisa preservá-la para ela não sumir da tela. */
+  enviando?: boolean;
   /** erro de envio */
   falha?: boolean;
   /** escrevendo em pedaços agora */
@@ -410,7 +416,9 @@ export function assinar(chave: string, fn: () => void): () => void {
 /** o histórico carregado do servidor entra na conversa sem atropelar o que está vivo */
 export function semear(chave: string, msgs: Linha[]): void {
   const c = pega(chave);
-  const vivo = c.msgs.filter((m) => m.escrevendo || m.naFila);
+  /* v3.97 (T072): a pergunta do turno em curso também é "viva" — o servidor só a grava no fim,
+     então sem esta marca ela desaparecia da tela ao voltar para a conversa no meio do turno. */
+  const vivo = c.msgs.filter((m) => m.escrevendo || m.naFila || m.enviando);
   c.msgs = [...msgs, ...vivo];
   /* v3.73 (T054): reabrir a conversa não zera o medidor — o retrato do último envio está no
      `custo.ctx` gravado na própria mensagem. Ache a mais nova com retrato e mostra aquele. */
@@ -435,7 +443,7 @@ export function enviar(
   const c = pega(chave);
   const id = proximoId();
   c.msgs.push({
-    id, papel: "user", texto, ferramentas: [], naFila: true, when: new Date().toISOString(),
+    id, papel: "user", texto, ferramentas: [], naFila: true, enviando: true, when: new Date().toISOString(),
     ...(imagens?.length ? { imagens } : {}),
     ...(arquivos?.length ? { arquivos } : {}),
   });
@@ -533,7 +541,11 @@ export function temTrabalho(chave: string): boolean {
 }
 
 /** v3.3: tarefa que está viva no servidor (a aba fechou no meio e voltou). */
-export type TarefaViva = { id: string; pergunta: string; parcial: string };
+export type TarefaViva = { id: string; pergunta: string; parcial: string; conversaId?: number | null };
+
+/** v3.97 (T072): tarefas que JÁ têm leitor nesta aba. Trocar de conversa e voltar abria um
+ *  segundo leitor do mesmo stream (a resposta era escrita duas vezes e o `fim` vinha dobrado). */
+const lendo = new Set<string>();
 
 /** Adota uma tarefa viva no servidor: bolha do usuário + bolha escrevendo desde o parcial.
  *  A pergunta ainda NÃO está no histórico (o servidor só grava as mensagens no fim), por
@@ -546,6 +558,12 @@ export async function reativar(
 ): Promise<void> {
   const c = pega(chave);
   if (c.rodando) return; // já há trabalho local na frente: não atropela
+  /* v3.97 (T072): tarefa de OUTRA conversa não entra nesta tela — era o fantasma que nascia
+     ao abrir B com o turno de A rodando (a rota devolvia a primeira da gaveta). Nulo não adota
+     (tarefa criada antes da 3.81 não tem conversa, e adivinhar é pior que não reanexar). */
+  if (tarefa.conversaId == null || tarefa.conversaId !== c.conversaId) return;
+  if (lendo.has(tarefa.id)) return; // já existe leitor nesta aba: não abre o segundo
+  lendo.add(tarefa.id);
   c.rodando = true;
   c.inicio = Date.now();
   const vivoId = proximoId();
@@ -712,6 +730,7 @@ export async function reativar(
       bolha.texto = "não consegui responder: " + (e as Error).message;
     }
   } finally {
+    lendo.delete(tarefa.id);
     c.rodando = false;
     c.inicio = 0;
     c.vivo = "";
@@ -831,7 +850,9 @@ async function bombeia(chave: string, memoria: string, tenant: string | undefine
         erro = String(e.detalhe ?? "o chat falhou");
       }
       notifica(chave);
-    });
+      },
+      chave,
+    );
     const bolha = c.msgs.find((m) => m.id === vivoId);
     if (bolha) {
       const r = caixa.dados ?? saida ?? { resposta: bruto, ferramentas: [] };
@@ -881,6 +902,8 @@ async function bombeia(chave: string, memoria: string, tenant: string | undefine
       bolha.texto = "não consegui responder: " + (e as Error).message;
     }
   } finally {
+    const pergunta = c.msgs.find((m) => m.id === item.id);
+    if (pergunta) pergunta.enviando = false;
     c.rodando = false;
     c.inicio = 0;
     c.vivo = "";

@@ -1347,7 +1347,16 @@ function escopo(u: Usuario, req: { query?: unknown; body?: unknown }): Usuario {
   app.get("/chat/tarefas", async (req) => {
     const u = usuario(req);
     const s = req.query as Record<string, string>;
-    return listarTarefas(u, { memoria: (s.memoria ?? "").trim(), tenant: s.tenant ?? null });
+    /* v3.97 (T072): `conversa_id` filtra a tarefa da conversa aberta (sem ele, o retorno é o de
+       antes, com o campo novo). Id inválido é 422: filtro ignorado em silêncio mentiria a lista. */
+    const cru = (s.conversa_id ?? "").trim();
+    let conversaId: number | null = null;
+    if (cru) {
+      const n = Number(cru);
+      if (!Number.isInteger(n) || n <= 0) throw erro422("conversa_id precisa ser um id numérico");
+      conversaId = n;
+    }
+    return listarTarefas(u, { memoria: (s.memoria ?? "").trim(), tenant: s.tenant ?? null, conversaId });
   });
 
   app.get("/chat/tarefa/:id", async (req, reply) => {
@@ -1571,18 +1580,24 @@ function escopo(u: Usuario, req: { query?: unknown; body?: unknown }): Usuario {
     });
   });
 
+  /* `:id` de conversa é bigint: id não numérico chegava como NaN no SQL e virava 500
+     ("invalid input syntax for type bigint: NaN") — achado pela matriz rota × papel (v0.1). */
+  const idConversa = (req: any): number => {
+    const n = Number((req.params as Record<string, string>).id);
+    if (!Number.isInteger(n) || n <= 0) throw erro404("conversa não encontrada");
+    return n;
+  };
   app.get("/conversas/:id", async (req) => {
     const u = usuario(req);
     const s = req.query as Record<string, string>;
-    const id = Number((req.params as Record<string, string>).id);
-    return verConversa(u, id, { limite: s.limit ? Number(s.limit) : 200, tenant: s.tenant ?? null });
+    return verConversa(u, idConversa(req), { limite: s.limit ? Number(s.limit) : 200, tenant: s.tenant ?? null });
   });
 
   app.patch("/conversas/:id", async (req) => {
     const u = usuario(req);
     const b = corpo(req);
     const s = req.query as Record<string, string>;
-    const id = Number((req.params as Record<string, string>).id);
+    const id = idConversa(req);
     if (typeof b.titulo === "string") return renomearConversa(u, id, b.titulo, s.tenant ?? null);
     if (typeof b.arquivada === "boolean") return arquivarConversa(u, id, b.arquivada, s.tenant ?? null);
     throw erro422("nada para mudar: mande titulo (texto) ou arquivada (true/false)");
@@ -1592,7 +1607,7 @@ function escopo(u: Usuario, req: { query?: unknown; body?: unknown }): Usuario {
   app.delete("/conversas/:id", async (req) => {
     const u = usuario(req);
     const s = req.query as Record<string, string>;
-    return arquivarConversa(u, Number((req.params as Record<string, string>).id), true, s.tenant ?? null);
+    return arquivarConversa(u, idConversa(req), true, s.tenant ?? null);
   });
 
   /* ------------------------------------------- v3.84: habilidades (atalhos da conta)
