@@ -105,9 +105,9 @@ A suíte **imprime isso sozinha no fim de cada rodada** (nomes dos blocos pulado
 | 1 | **Tela real** (clique, render, ordem dos botões, fila do chat) | camada de contrato não abre navegador | camada visual (`references/visual.md` + canônica `e2e-cdp-browser-harness`), **rodada quando o dono pedir** — foi assim na v3.1 (rolagem medida no browser) |
 | 2 | **Provedor de IA real** (LiteLLM/llama.cpp, visão de verdade) e **SSE atrás do Caddy** | credencial/custo/ambiente | checagem opcional marcada `lento` + smoke no domínio depois do deploy |
 | 3 | **Pertinência do resultado** (o trecho certo no topo, resposta certa) | contrato prova presença, não correção | conjunto pequeno de avaliação com esperado na 1ª posição |
-| 4 | **Matriz rota × papel completa** | só as rotas críticas são varridas hoje | gerar a lista de rotas do Fastify e conferir 401/403 em todas |
-| 5 | **Degradação** (disco cheio, banco cai no meio do job, payload gigante) | exige ambiente que quebra de propósito | 2–3 testes de queda dos críticos (embedder fora já tem) |
-| 6 | **Carga / concorrência / latência por etapa** | outra ferramenta | só com múltiplos clientes reais simultâneos |
+| 4 | ~~Matriz rota × papel completa~~ → **coberto na v3.96 pelo `v0.1`** | — | 40 rotas × 3 papéis (sem chave / comum / só-admin), lidas do próprio Fastify: rota nova entra sozinha |
+| 5 | **Degradação** (disco cheio, banco cai no meio do job) | exige ambiente que quebra de propósito | 2–3 testes de queda dos críticos (embedder fora e payload acima do teto já têm: `v0.2`) |
+| 6 | ~~Carga / concorrência~~ → **coberto na v3.96 pelo `v0.2`** (carga, ingestão em paralelo, payload gigante) | falta só latência por etapa | seguir com cliente HTTP medindo etapa a etapa |
 | 7 | **Infra** (build em host limpo sem cache, backup/restore, migração entre versões) | fora do processo da app | checklist de publicação + teste pontual de restore |
 | 8 | **Segurança de cadeia** (dependências, CSP/CORS, rotação de credencial) | não é teste funcional | scan agendado separado |
 
@@ -117,7 +117,63 @@ que o segredo some da tela, não que a escrita é idempotente.
 
 ## 9. Estado da suíte hoje
 
-57 blocos nomeados (o runner reporta `tests N+1` porque conta o teste-raiz da suíte junto), **911 checagens**
+**Rodada inteira em uma chamada: 61 blocos, 62 testes, 1019 checagens, `fail 0`, 786 s** (medido em
+04/12/2026, v3.97.0, volume novo depois de `scripts/up-test.sh`, log `/tmp/suite397.log`). Antes da
+v3.97 a rodada era 60 blocos / 1011 checagens / 683 s (v3.96.0) — o bloco novo `v3.97 T072` soma
+8 checagens e o custo dele é ~1,4 s.
+
+**Camada nova fora da suíte de contrato: o estado do chat.** `npm run test:conversa` (compile próprio
+em `tsconfig.conversa.json`, sem React e sem rede) roda `tests/conversa.test.ts` — **5 testes** que
+provam o que nenhuma rota alcança: a chave passada ao transporte é a da CONVERSA (não a da gaveta),
+`pedirParada` acha o id nessa chave, `semear` preserva a pergunta do turno em curso, `reativar` ignora
+tarefa de outra conversa e o segundo leitor do mesmo stream não abre. Antes da 3.97 não havia teste
+nenhum tocando `frontend/src/lib/conversa.ts`.
+
+### 9.0 O que mudou na v3.96 (medido 04/12)
+
+- **Guarda de ambiente sujo**: a suíte abre conferindo contas e nenhum documento arquivado de rodada
+  anterior; se o banco não está limpo, falha em **1 s** dizendo `rode scripts/up-test.sh` em vez de dar
+  vermelho em bloco que nada tem a ver (era o que mais custava rodada de 11 min jogada fora).
+- **Um reinício de container em vez de dois**: `v3.19` não reinicia mais; `v3.1` reinicia uma vez e
+  prova as duas coisas (chave repetida sob outro nome + boot preservando instruções e provedor).
+- **Esperas fixas viraram espera de condição** (`esperarJob`, `falsoNoAr`): o job é consultado com
+  recuo 300 ms → 3 s até concluir, e o provedor falso é esperado pela porta em vez de `dormir(1200)`.
+- **Relatório de tempo no fim**: cada bloco com seu tempo e os 10 mais lentos (foi assim que se viu a
+  suíte chegar a 11 min sem ninguém notar).
+- **`subirFalso(porta)` mata a porta antes de subir o falso**: o `docker exec -d` não acusa
+  `EADDRINUSE`, então falso de bloco antigo ainda vivo (o `v3.2` deixa o dele 200 s na 9917) atendia no
+  lugar do novo e o `v3.42` reprovava por resposta de outro roteiro. Medido nesta rodada.
+
+### 9.1 Tempo: o que foi tentado e o que deu (medido 04/12)
+
+Três rodadas completas no mesmo dia, mesma máquina: **605 s** (58 blocos, antes), **627 s** e
+**683 s** (60 blocos, depois). O ganho esperado — até 46 s das 61 esperas fixas e ~22 s de um reinício
+a menos — **não apareceu**: os blocos de ingestão/boot dominam (top 10 = 327 s) e o tempo do runner varia
+50–80 s entre rodadas na mesma máquina. O que ficou de fato: um reinício a menos, zero espera fixa no
+caminho do job, e um número por bloco para cobrar regressão. **Não prometer ganho de tempo de espera
+sem medir a rodada inteira duas vezes** — foi o erro desta versão.
+
+### 9.2 O que a v3.97 acrescentou (medido 04/12)
+
+- **`v3.97 T072` (8 checagens, ~1,4 s)**: `/chat/tarefas` devolve `conversa_id` e, com o filtro, a
+  conversa B **não** recebe a tarefa de A (mesma gaveta); `conversa_id` não numérico = **422** (filtro
+  ignorado em silêncio mentiria a lista); cancelada some da lista. Usa provedor falso que segura o
+  turno ~6 s e exige `CONTAINER` + chave de operador — sem isso o bloco se declara **não executável**
+  (nunca verde falso).
+- **`tests/conversa.test.ts`**: a unidade do estado, fora da suíte de contrato (ver começo do §9).
+  Rodar antes de mexer em `frontend/src/lib/conversa.ts` — é o teste que pega "a tarefa foi para a
+  chave errada" sem abrir navegador.
+- **Prova de tela (camada visual, 04/12)**: clique real no ambiente de teste com o falso de 30 s —
+  A rodando → B sem a pergunta de A → volta em A com a pergunta na tela → "parar" em 1 s com o aviso
+  `parada pelo usuário — o que chegou ficou gravado` → fala no meio (`você, no meio: …` no rastro) →
+  "+ nova conversa" sem criar linha "0 mensagens". O print não foi salvo nesta rodada (a captura do
+  Chrome travou por timeout com a janela cheia de abas); a evidência registrada é o texto do DOM lido
+  depois de cada clique, na nota de 04/12 de `testes/skill_e2e/tarefas_teste.md`.
+
+Os tempos de 03/12 e o recorte em quatro partes continuam válidos como histórico de quando uma chamada
+de terminal cortava em 600 s; hoje a rodada inteira cabe em uma chamada só.
+
+Histórico 03/12/2026 (v3.92.1) — 57 blocos nomeados (o runner reporta `tests N+1` porque conta o teste-raiz da suíte junto), **911 checagens**
 **medidas em 03/12/2026 (v3.92.1), nas quatro partes abaixo: 377 + 228 + 213 + 93, `fail 0` em todas** (logs
 `run392A1.log` / `run392A2b.log` / `run392A3.log` / `run392B2b.log`, no cache de scratch da sessão). A conta
 anterior — 898 checagens em 56 blocos (v3.91.9) — ficou superada pelo bloco `ferramentas 3.92` (11 checks + 2 da
