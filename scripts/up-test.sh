@@ -51,7 +51,10 @@ BASE="http://${BRIDGE}:${PORTA}"
 
 echo "== espera /health =="
 ok=""
-for _ in $(seq 1 40); do
+# 80 × 3 s = 240 s: o boot frio carrega o embedder de verdade (~150 s medidos em 04/12; com 120 s
+# de teto a subida era dada como falha com a API subindo normalmente logo depois, e o env de chaves
+# não era regravado — a rodada seguinte caía em "chave nao habilitada").
+for _ in $(seq 1 80); do
   sleep 3
   if curl -sf --max-time 5 "$BASE/health" >/dev/null; then ok=1; break; fi
 done

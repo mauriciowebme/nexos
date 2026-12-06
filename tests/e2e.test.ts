@@ -68,12 +68,38 @@ async function call(
 
 const dormir = (ms: number) => new Promise((r) => setTimeout(r, ms));
 
+/** Provedor falso sobe com `docker exec -d` e não avisa quando está pronto: em vez de dormir
+ *  1,2 s fixos (15 pontos da suíte faziam isso), pergunta se a porta já escuta DENTRO do
+ *  container. Máquina rápida segue na hora; devolve false se não abriu no teto (o bloco
+ *  seguinte reprova com o motivo dele, como antes). */
+function falsoNoAr(porta: number, tetoMs = 8000): boolean {
+  const CONTAINER = process.env.CONTAINER ?? "";
+  if (!CONTAINER) return true; /* bloco sem container já se declara não executável */
+  const fim = Date.now() + tetoMs;
+  const sonda = `const s=require("net").connect(${porta},"127.0.0.1");`
+    + 's.on("connect",()=>{s.end();process.exit(0)});'
+    + 's.on("error",()=>process.exit(1));'
+    + "s.setTimeout(400,()=>process.exit(1));";
+  while (Date.now() < fim) {
+    try {
+      execFileSync("docker", ["exec", CONTAINER, "node", "-e", sonda], { stdio: "ignore" });
+      return true;
+    } catch { /* ainda não abriu */ }
+  }
+  return false;
+}
+
+/** Espera o job de ingestão terminar. Passo CURTO no começo e recuo depois (04/12): o passo
+ *  fixo de 3 s fazia todo job curto custar 3 s inteiros de espera — medido: a suíte tinha ~70
+ *  jobs e queimava ~2 s por job sem motivo. Agora pergunta em 300 ms, 500, 800, 1,3 s, 2 s. */
 async function esperarJob(key: string, jobId: number, teto = 300): Promise<any> {
   const fim = Date.now() + teto * 1000;
+  let passo = 300;
   while (Date.now() < fim) {
     const r = await call("GET", `/ingest/${jobId}`, { key });
     if (["concluido", "erro", "cancelado"].includes(r.json?.status)) return r.json;
-    await dormir(3000);
+    await dormir(passo);
+    passo = Math.min(Math.round(passo * 1.6), 2000);
   }
   return { status: "tempo_esgotado" };
 }
@@ -104,8 +130,25 @@ const pkill = (padrao: string | number) => {
   const s = String(padrao);
   return `pkill -f "[${s[0]}]${s.slice(1)}"`;
 };
+/** Sobe o provedor falso no container SEM deixar o anterior no caminho. O fake de bloco antigo
+ *  que ainda não expirou atende no lugar do novo (o `docker exec -d` não acusa EADDRINUSE) e o
+ *  bloco reprova por resposta de outro roteiro — pitfall medido em 04/12 no v3.42 (porta 9917
+ *  usada pelo v3.2, que deixa o falso vivo 200 s). Mata a porta, sobe, espera a porta. */
+function subirFalso(codigo: string, porta: number): boolean {
+  const CONTAINER = process.env.CONTAINER ?? "";
+  if (!CONTAINER) return false;
+  try {
+    execFileSync("docker", ["exec", CONTAINER, "sh", "-c", `${pkill(porta)} || true`], { stdio: "ignore" });
+  } catch { /* nada na porta */ }
+  execFileSync("docker", ["exec", "-d", CONTAINER, "node", "-e", codigo]);
+  return falsoNoAr(porta);
+}
+
 const blocosRodados: string[] = [];
 const blocosPulados: string[] = [];
+/** Tempo de cada bloco (04/12): o relatório do fim mostra os 10 mais lentos — regressão de
+ *  tempo não se vê no verde, e foi assim que a rodada chegou a 11 min sem ninguém notar. */
+const temposBloco: { nome: string; ms: number }[] = [];
 function bloco(t: any, nome: string, fn: () => Promise<void>) {
   if (FILTRO) {
     const alvos = FILTRO.split(",").map((s) => s.trim()).filter(Boolean);
@@ -115,7 +158,14 @@ function bloco(t: any, nome: string, fn: () => Promise<void>) {
     }
   }
   blocosRodados.push(nome);
-  return t.test(nome, fn);
+  return t.test(nome, async () => {
+    const t0 = Date.now();
+    try {
+      return await fn();
+    } finally {
+      temposBloco.push({ nome, ms: Date.now() - t0 });
+    }
+  });
 }
 
 /** Coletor de checagens: acumula e falha no fim do bloco (mostra tudo). */
@@ -176,7 +226,73 @@ function lerZip(buf: Buffer): Map<string, Buffer> {
 
 /* ---------------------------------------------------------------- blocos */
 
+/* Guarda de ambiente (04/12). Rodada COMPLETA sobre volume reaproveitado inventa vermelho em
+   bloco que nada tem a ver com a mudança: documento arquivado numa rodada anterior volta
+   arquivado (o reingest não o revive), conta/chave velha derruba "exatamente 1 operador" e o
+   provedor falso anterior atende no lugar do novo. Medido: duas rodadas de 11 min perdidas
+   assim. Aqui falha em ~1 s dizendo o estado e o comando — e em rodada FILTRADA só avisa,
+   porque depurar um bloco num volume já usado é legítimo. */
+test.before(async () => {
+  const sis = await call("GET", "/sistema", { key: OPKEY });
+  if (sis.status !== 200) return; /* serviço fora é assunto do v1.8, que reprova com a mensagem certa */
+  const contas = Number(sis.json?.usuarios ?? -1);
+  const docs = await call("GET", "/docs", { key: TESTKEY });
+  const total = Number(docs.json?.total ?? -1);
+  const sujo: string[] = [];
+  if (contas !== 2) sujo.push(`${contas} conta(s) (esperado 2: teste e op)`);
+  if (total !== 0) sujo.push(`${total} documento(s) na conta de teste (esperado 0)`);
+  if (!sujo.length) return;
+  const msg = `ambiente sujo: ${sujo.join(" · ")} — rode scripts/up-test.sh (derruba, apaga o volume e semeia teste/op)`;
+  if (!FILTRO) throw new Error(msg);
+  console.log(`\n!! ${msg}\n!! rodada filtrada por SO_BLOCOS segue assim mesmo: vermelho aqui pode ser resíduo, não regressão\n`);
+});
+
 test("nexos v2 — suíte completa", async (t) => {
+  /* Matriz rota × papel (04/12): a cobertura antiga varria só as rotas críticas. Aqui TODA rota
+     de LEITURA é exercitada nos três papéis. Só GET (nada muta), e ficam FORA as rotas que
+     streamam binário grande ou cunham chave de cliente (`/maquina/cliente/:plataforma` grava
+     linha em chaves_cliente) e a de SSE (`/chat/tarefa/:id/stream`, que segura a conexão).
+     Esperado: sem chave = 401; conta comum = nem 401/403 nem 5xx; só-administrador = 403. */
+  await bloco(t, "v0.1: matriz rota × papel — toda rota de leitura nos três papéis", async () => {
+    const f = fiscal();
+    const PUBLICA = new Set(["/", "/health", "/painel", "/painel/*", "/maquina/atualizacao", "/maquina/u", "/maquina/r/status"]);
+    const SO_ADMIN = new Set(["/usuarios", "/dashboard"]);
+    const ROTAS = [
+      "/", "/anexos", "/anexos/naoexiste", "/anexos/enviar/status", "/arquivos", "/arquivos/usados",
+      "/arquivos/zip", "/chat", "/chat/mensagens", "/chat/tarefa/naoexiste", "/chat/tarefas", "/config",
+      "/config/mcp", "/config/provider", "/conversas", "/conversas/naoexiste", "/conversas/buscar",
+      "/dashboard", "/docs", "/documents/naoexiste", "/documents/naoexiste/arquivo", "/documents/naoexiste/raw",
+      "/gavetas", "/gavetas/naoexiste/export.zip", "/habilidades", "/habilidades/naoexiste", "/health",
+      "/ingest/999999", "/jobs", "/maquina/atualizacao", "/maquina/r/status", "/maquina/u", "/maquinas",
+      "/maquinas/log", "/mcp/catalogo", "/painel/*", "/pastas", "/provedores", "/sistema", "/usuarios",
+    ];
+    let semChaveOk = 0;
+    let comumOk = 0;
+    let adminOk = 0;
+    for (const rota of ROTAS) {
+      const publica = PUBLICA.has(rota);
+      const sem = await call("GET", rota === "/painel/*" ? "/painel/" : rota, { key: null });
+      const esperadoSem = publica ? "qualquer coisa menos 5xx" : "401";
+      f.check(`sem chave ${rota} -> ${esperadoSem}`, sem.status < 500 && (publica || sem.status === 401), sem.status);
+      if (sem.status < 500 && (publica || sem.status === 401)) semChaveOk += 1;
+      /* rota pública com `/*` e a de upload respondem 4xx por token/arquivo ausente: isso é papel,
+         não defeito — o que não pode é 5xx. */
+      if (publica && rota !== "/" && rota !== "/health" && rota !== "/maquina/atualizacao") continue;
+      const comum = await call("GET", rota === "/painel/*" ? "/painel/" : rota, { key: TESTKEY });
+      const soAdmin = SO_ADMIN.has(rota);
+      const okComum = soAdmin ? comum.status === 403 : comum.status !== 401 && comum.status !== 403 && comum.status < 500;
+      f.check(`conta comum ${rota} -> ${soAdmin ? "403" : "não 401/403/5xx"}`, okComum, comum.status);
+      if (okComum) comumOk += 1;
+      if (soAdmin) {
+        const adm = await call("GET", rota, { key: OPKEY });
+        f.check(`administrador ${rota} -> 200`, adm.status === 200, adm.status);
+        if (adm.status === 200) adminOk += 1;
+      }
+    }
+    console.log(`   matriz: ${ROTAS.length} rotas | sem chave ${semChaveOk} | comum ${comumOk} | só-admin ${adminOk}`);
+    f.fechar("v0.1 matriz rota × papel");
+  });
+
   await bloco(t, "v1.8: documents, escopos e decay por documento", async () => {
     const f = fiscal();
 
@@ -379,7 +495,7 @@ test("nexos v2 — suíte completa", async (t) => {
     f.fechar("v1.8");
   });
 
-  await bloco(t, "MCP: JSON-RPC stateless com as 58 tools", async () => {
+  await bloco(t, "MCP: JSON-RPC stateless com as 59 tools", async () => {
     const f = fiscal();
     const H = { key: TESTKEY };
     const rpc = (id: unknown, method: string, params?: unknown, key: string | null = TESTKEY) =>
@@ -455,11 +571,13 @@ test("nexos v2 — suíte completa", async (t) => {
       "gui", "gui_uia",
       /* v3.91.7: segundo plano acompanhável (iniciar/listar/saida/matar) */
       "processo_bg",
+      /* v3.95: navegador na máquina do dono (CDP: DOM, clique real, print) */
+      "navegador",
     ].sort();
     /* v3.36 — a lista passou a dizer a verdade da CONTA: as 5 de operador saem para o comum */
     const SO_OPERADOR_336 = ["listar_usuarios", "criar_usuario", "apagar_usuario", "esquecimento", "gerir_mcp"];
     const ESPERADAS_COMUM = ESPERADAS.filter((n) => !SO_OPERADOR_336.includes(n)).sort();
-    f.check("tools/list da conta comum traz as 58 (as 5 de operador ficam fora)", JSON.stringify(nomes) === JSON.stringify(ESPERADAS_COMUM), `${nomes.length}: ${nomes.filter((n: string) => !ESPERADAS_COMUM.includes(n)).join(", ")}`);
+    f.check("tools/list da conta comum traz as 59 (as 5 de operador ficam fora)", JSON.stringify(nomes) === JSON.stringify(ESPERADAS_COMUM), `${nomes.length}: ${nomes.filter((n: string) => !ESPERADAS_COMUM.includes(n)).join(", ")}`);
 
     r = await rpc(5, "tools/call", { name: "health" }, null);
     f.check("tools/call sem Bearer -> 401", r.status === 401 && "error" in (r.json ?? {}), r.texto.slice(0, 150));
@@ -655,12 +773,12 @@ test("nexos v2 — suíte completa", async (t) => {
     r = await call("PATCH", "/config/mcp/usuarios", { key: OPKEY, corpo: { ativo: false } });
     f.check("operador desliga o MCP das contas", r.status === 200 && r.json?.usuarios_habilitado === false, r.texto.slice(0, 160));
     f.check("com o MCP desligado a conta comum não vê ferramenta nenhuma", (await lista(TESTKEY)).length === 0, (await lista(TESTKEY)).length);
-    f.check("o operador continua entrando (para poder reverter)", (await lista(OPKEY)).length === 64, (await lista(OPKEY)).length);
+    f.check("o operador continua entrando (para poder reverter)", (await lista(OPKEY)).length === 65, (await lista(OPKEY)).length);
     r = await call("POST", "/mcp", { key: TESTKEY, corpo: { jsonrpc: "2.0", id: 8, method: "tools/call", params: { name: "health", arguments: {} } } });
     f.check("chamada da conta comum com MCP desligado: 403 com o motivo", r.status === 403 && /desligado/.test(r.texto), r.texto.slice(0, 160));
 
     r = await call("PATCH", "/config/mcp/usuarios", { key: OPKEY, corpo: { ativo: true } });
-    f.check("religado, a conta comum volta a ver as 58", r.status === 200 && (await lista(TESTKEY)).length === 58, (await lista(TESTKEY)).length);
+    f.check("religado, a conta comum volta a ver as 59", r.status === 200 && (await lista(TESTKEY)).length === 59, (await lista(TESTKEY)).length);
     r = await call("GET", "/config/mcp", { key: OPKEY });
     f.check("a config do admin mostra o interruptor", r.json?.usuarios_habilitado === true, JSON.stringify(r.json).slice(0, 120));
 
@@ -1312,9 +1430,8 @@ test("nexos v2 — suíte completa", async (t) => {
         "s.listen(9911,'127.0.0.1');",
         "setTimeout(()=>process.exit(0),120000);",
       ].join("");
-      execFileSync("docker", ["exec", "-d", CONTAINER, "node", "-e", codigo]);
+      subirFalso(codigo, 9911);
       provFalso = "http://127.0.0.1:9911/v1";
-      await dormir(1200);
     }
 
     r = await call("PUT", "/config/provider", {
@@ -1896,8 +2013,7 @@ test("nexos v2 — suíte completa", async (t) => {
       "});});",
       "s.listen(9914,'127.0.0.1');setTimeout(()=>process.exit(0),240000);",
     ].join("");
-    execFileSync("docker", ["exec", "-d", CONTAINER, "node", "-e", codFluxo]);
-    await dormir(1200);
+    subirFalso(codFluxo, 9914);
 
     let r = await call("POST", "/ingest", {
       key: TESTKEY,
@@ -2079,8 +2195,7 @@ test("nexos v2 — suíte completa", async (t) => {
       f.fechar("v3.0 (parcial)");
       return;
     }
-    execFileSync("docker", ["exec", "-d", CONTAINER, "node", "-e", codEco]);
-    await dormir(1200);
+    subirFalso(codEco, 9915);
 
     const base = {
       tipo: "litellm",
@@ -2304,6 +2419,14 @@ test("nexos v2 — suíte completa", async (t) => {
       { encoding: "utf8" });
     let r: Resp = { status: 0, texto: "", json: undefined } as unknown as Resp;
 
+    /* v3.35.1 mora AQUI desde 04/12: campo vazio é "conversa pura" e tem de SOBREVIVER ao boot
+       (antes, cada subida regravava as regras da casa em todo campo vazio, no initProvider, e
+       quem apagasse as instruções as via voltar sem ter salvo nada). Prepara antes do reinício:
+       as duas provas de boot compartilham UM reinício só (~22 s de boot cada). */
+    const antesBoot = await call("GET", "/config/provider?tenant=teste", { key: OPKEY });
+    const promptAntes = String(antesBoot.json?.system_prompt ?? "");
+    await call("PUT", "/config/instrucoes", { key: OPKEY, corpo: { texto: "", tenant: "teste" } });
+
     /* o boot semeia MINIRAG_USERS de novo -> era aqui que o serviço inteiro morria
        (duplicate key ... usuarios_chave_hash_key) */
     execFileSync("docker", ["restart", CONTAINER], { stdio: "ignore" });
@@ -2323,6 +2446,14 @@ test("nexos v2 — suíte completa", async (t) => {
     f.check("boot com hash repetido sobe o serviço", vivo > 0, "health nunca respondeu");
     r = await call("GET", "/gavetas", { key: TESTKEY });
     f.check("chave do teste continua autenticando depois do boot", r.status === 200, r.status);
+    /* segunda prova do MESMO boot: o campo vazio não foi reescrito pelo initProvider */
+    const depoisBoot = await call("GET", "/config/provider?tenant=teste", { key: OPKEY });
+    f.check(
+      "v3.35.1: campo vazio sobrevive ao boot (nada entra por baixo)",
+      vivo > 0 && String(depoisBoot.json?.system_prompt ?? "?") === "" && depoisBoot.json?.tem_system_prompt === false,
+      `${vivo ? "subiu" : "não subiu"}: ${JSON.stringify(depoisBoot.json?.system_prompt ?? null).slice(0, 120)}`,
+    );
+    await call("PUT", "/config/instrucoes", { key: OPKEY, corpo: { texto: promptAntes, tenant: "teste" } });
     /* devolve o nome para o registro não ficar torto para os blocos seguintes */
     execFileSync("docker", ["exec", DB, "sh", "-c",
       `psql -U "$POSTGRES_USER" -d "$POSTGRES_DB" -tAc "UPDATE usuarios SET nome='op' WHERE nome='op-rotacionada'"`],
@@ -2357,8 +2488,7 @@ test("nexos v2 — suíte completa", async (t) => {
       "});});",
       "s.listen(9917,'127.0.0.1');setTimeout(()=>process.exit(0),200000);",
     ].join("");
-    execFileSync("docker", ["exec", "-d", CONTAINER, "node", "-e", cod]);
-    await dormir(1200);
+    subirFalso(cod, 9917);
 
     const baseV32 = {
       tipo: "litellm",
@@ -2454,8 +2584,7 @@ test("nexos v2 — suíte completa", async (t) => {
       "});});",
       "s.listen(9918,'127.0.0.1');setTimeout(()=>process.exit(0),240000);",
     ].join("");
-    execFileSync("docker", ["exec", "-d", CONTAINER, "node", "-e", codTarefa]);
-    await dormir(1200);
+    subirFalso(codTarefa, 9918);
 
     const psql = (sql: string) =>
       execFileSync("docker", ["exec", DB, "sh", "-c", `psql -U "$POSTGRES_USER" -d "$POSTGRES_DB" -tAc "${sql}"`], { encoding: "utf8" }).trim();
@@ -2934,7 +3063,7 @@ await bloco(t, "v3.6: máquinas por usuário — hub WS, pareamento, run, escopo
     f.check("desligado: MCP rodar_comando recusa com a mesma frase", txtBloq.includes("409") && txtBloq.includes("DESLIGADO"), txtBloq.slice(0, 140));
     r = await call("POST", "/mcp", { key: OPKEY, corpo: { jsonrpc: "2.0", id: 90, method: "tools/list" } });
     const nomesOff = ((r.json?.result?.tools ?? []) as any[]).map((t) => t.name);
-    f.check("desligado: as 29 ferramentas de máquina somem do tools/list MCP", !nomesOff.includes("rodar_comando") && !nomesOff.includes("listar_arquivos") && !nomesOff.includes("capturar_tela") && !nomesOff.includes("gui_uia") && nomesOn.includes("listar_arquivos") && nomesOff.length === nomesOn.length - 29, { on: nomesOn.length, off: nomesOff.length });
+    f.check("desligado: as 30 ferramentas de máquina somem do tools/list MCP", !nomesOff.includes("rodar_comando") && !nomesOff.includes("listar_arquivos") && !nomesOff.includes("capturar_tela") && !nomesOff.includes("gui_uia") && nomesOn.includes("listar_arquivos") && nomesOff.length === nomesOn.length - 30, { on: nomesOn.length, off: nomesOff.length });
     r = await call("PATCH", "/config/mcp/maquinas", { key: OPKEY, corpo: { ativo: true } });
     r = await call("POST", "/maquinas/maq-mcp/run", { key: TESTKEY, corpo: { cmd: "echo liberado" } });
     f.check("religado: executa normal de novo", r.json?.stdout === "liberado", r.texto.slice(0, 140));
@@ -3287,8 +3416,7 @@ await bloco(t, "v3.6: máquinas por usuário — hub WS, pareamento, run, escopo
       "});})",
       ".listen(9919,'127.0.0.1');setTimeout(()=>process.exit(0),150000);",
     ].join("");
-    execFileSync("docker", ["exec", "-d", CONTAINER, "node", "-e", codigo]);
-    await dormir(1200);
+    subirFalso(codigo, 9919);
 
     const baseV315 = {
       tipo: "litellm",
@@ -3403,8 +3531,7 @@ await bloco(t, "v3.6: máquinas por usuário — hub WS, pareamento, run, escopo
         "});}).listen(9912,'127.0.0.1');",
         "setTimeout(()=>process.exit(0),90000);",
       ].join("");
-      execFileSync("docker", ["exec", "-d", CONTAINER, "node", "-e", codigo]);
-      await dormir(1200);
+      subirFalso(codigo, 9912);
     }
 
     let r = await call("PUT", "/config/provider", {
@@ -3684,8 +3811,6 @@ await bloco(t, "v3.6: máquinas por usuário — hub WS, pareamento, run, escopo
 
     /* v3.35 — as instruções são da CONTA: campo único, fora do provider, valem para todos os
        modelos (inclusive os nomeados, que não guardam mais prompt na própria linha) */
-    const antes335 = await call("GET", "/config/provider?tenant=teste", { key: OPKEY });
-    const promptAntes335 = String(antes335.json?.system_prompt ?? "");
     r = await call("PUT", "/config/instrucoes", { key: OPKEY, corpo: { texto: "PROMPT-DA-CONTA-335", tenant: "teste" } });
     f.check("operador grava as instruções do cliente (campo único da conta)", r.status === 200 && r.json?.system_prompt === "PROMPT-DA-CONTA-335" && r.json?.escopo === "teste", r.texto.slice(0, 160));
     r = await call("GET", "/config/provider?tenant=teste", { key: OPKEY });
@@ -3747,30 +3872,8 @@ await bloco(t, "v3.6: máquinas por usuário — hub WS, pareamento, run, escopo
     r = await call("GET", "/provedores", { key: TESTKEY });
     f.check("lista fica sem a linha apagada", !(r.json?.provedores ?? []).some((x: any) => x.nome === "sonda319"), r.texto.slice(0, 160));
 
-    /* v3.35.1 — campo vazio é "conversa pura" e SOBREVIVE ao boot: antes, cada subida do
-       container regravava as regras da casa em todo campo vazio (UPDATE no initProvider),
-       então quem apagasse as instruções as via voltar sem ter salvo nada. */
-    await call("PUT", "/config/instrucoes", { key: OPKEY, corpo: { texto: "", tenant: "teste" } });
-    if (CONTAINER) {
-      execFileSync("docker", ["restart", CONTAINER], { stdio: "ignore" });
-      let subiu351 = 0;
-      for (let i = 0; i < 40; i++) {
-        try {
-          const p = await fetch(BASE + "/health");
-          if (p.status === 200) {
-            subiu351 = i + 1;
-            break;
-          }
-        } catch {
-          /* ainda subindo */
-        }
-        await dormir(2000);
-      }
-      const depoisBoot = await call("GET", "/config/provider?tenant=teste", { key: OPKEY });
-      f.check("v3.35.1: campo vazio sobrevive ao boot (nada entra por baixo)", subiu351 > 0 && String(depoisBoot.json?.system_prompt ?? "?") === "" && depoisBoot.json?.tem_system_prompt === false, `${subiu351 ? "subiu" : "não subiu"}: ${JSON.stringify(depoisBoot.json?.system_prompt ?? null).slice(0, 120)}`);
-    }
-
-    await call("PUT", "/config/instrucoes", { key: OPKEY, corpo: { texto: promptAntes335, tenant: "teste" } });
+    /* v3.35.1: a prova de boot ("campo vazio sobrevive") mora no bloco v3.1 desde 04/12 —
+       um reinício de container serve as duas provas de boot (economiza ~22 s por rodada). */
     await call("DELETE", `/chat?memoria=${GAV}`, { key: TESTKEY });
     if (CONTAINER) execFileSync("docker", ["exec", CONTAINER, "sh", "-c", `${pkill(PORTA)} || true`]);
     f.fechar("v3.19 provedores");
@@ -3901,7 +4004,7 @@ await bloco(t, "v3.6: máquinas por usuário — hub WS, pareamento, run, escopo
       ",'127.0.0.1');setTimeout(()=>process.exit(0),120000);",
     ].join("");
     execFileSync("docker", ["exec", "-d", CONTAINER, "node", "-e", cod]);
-    await dormir(1200);
+    falsoNoAr(PORTF);
 
     await call("PUT", "/config/provider", {
       key: OPKEY,
@@ -3963,7 +4066,7 @@ await bloco(t, "v3.6: máquinas por usuário — hub WS, pareamento, run, escopo
       ",'127.0.0.1');setTimeout(()=>process.exit(0),120000);",
     ].join("");
     execFileSync("docker", ["exec", "-d", CONTAINER, "node", "-e", cod]);
-    await dormir(1200);
+    falsoNoAr(PORTF);
 
     await call("PUT", "/config/provider", {
       key: OPKEY,
@@ -4046,8 +4149,7 @@ await bloco(t, "v3.6: máquinas por usuário — hub WS, pareamento, run, escopo
       "});});",
       "s.listen(9917,'127.0.0.1');setTimeout(()=>process.exit(0),240000);",
     ].join("");
-    execFileSync("docker", ["exec", "-d", CONTAINER, "node", "-e", codSteer]);
-    await dormir(1200);
+    subirFalso(codSteer, 9917);
 
     let r = await call("POST", "/ingest", {
       key: TESTKEY,
@@ -4810,8 +4912,7 @@ await bloco(t, "v3.6: máquinas por usuário — hub WS, pareamento, run, escopo
       "diz('ok');});});",
       "s.listen(9916,'127.0.0.1');setTimeout(()=>process.exit(0),180000);",
     ].join("");
-    execFileSync("docker", ["exec", "-d", String(process.env.CONTAINER ?? ""), "node", "-e", codProv]);
-    await dormir(1200);
+    subirFalso(codProv, 9916);
 
     const provedor = (modelo: string) =>
       call("PUT", "/config/provider", {
@@ -4896,8 +4997,7 @@ await bloco(t, "v3.6: máquinas por usuário — hub WS, pareamento, run, escopo
       "});}else{r.end(JSON.stringify({data:[{id:'v369'}]}));}});",
       "s.listen(9921,'127.0.0.1');setTimeout(()=>process.exit(0),240000);",
     ].join("");
-    execFileSync("docker", ["exec", "-d", String(CONTAINER), "node", "-e", cod]);
-    await dormir(1200);
+    subirFalso(cod, 9921);
 
     /* 1) provedor nomeado COM tetos próprios na linha (memória 3) */
     let r = await call("PUT", "/provedores", {
@@ -4982,8 +5082,7 @@ await bloco(t, "v3.6: máquinas por usuário — hub WS, pareamento, run, escopo
       "res.end(JSON.stringify({choices:[{message:{role:'assistant',content:texto},finish_reason:'stop'}]}));",
       "});});s.listen(9915,'127.0.0.1');setTimeout(()=>process.exit(0),240000);",
     ].join("");
-    execFileSync("docker", ["exec", "-d", CONTAINER, "node", "-e", codFake]);
-    await dormir(1200);
+    subirFalso(codFake, 9915);
 
     const linha = (nome: string, modelo: string) =>
       `('*','${nome}','openai','http://127.0.0.1:9915/v1','','${modelo}',0.2,'',true,4,true,false,true,32768,0,0,2048)`;
@@ -5075,8 +5174,7 @@ await bloco(t, "v3.6: máquinas por usuário — hub WS, pareamento, run, escopo
       "});});",
       "s.listen(9931,'127.0.0.1');setTimeout(()=>process.exit(0),240000);",
     ].join("");
-    execFileSync("docker", ["exec", "-d", String(CONTAINER), "node", "-e", cod]);
-    await dormir(1200);
+    subirFalso(cod, 9931);
 
     /* a linha própria do `teste` (legado) tem prioridade sobre o padrão: desliga antes */
     await call("PUT", "/config/provider", {
@@ -5230,8 +5328,7 @@ await bloco(t, "v3.6: máquinas por usuário — hub WS, pareamento, run, escopo
       execFileSync("docker", ["exec", String(CONTAINER), "sh", "-c", pkill(9936)], { stdio: "ignore" });
     } catch {}
     noContainer("rm -f /tmp/v374-payload.jsonl");
-    execFileSync("docker", ["exec", "-d", CONTAINER, "node", "-e", codFake]);
-    await dormir(1200);
+    subirFalso(codFake, 9936);
 
     const linha = `('*','suite-v374','openai','http://127.0.0.1:9936/v1','','v374fake',0.2,'',true,8,true,false,true,32768,0,0,2048)`;
     psql(`DELETE FROM provedores WHERE nome='suite-v374'`);
@@ -6579,6 +6676,98 @@ await bloco(t, "v3.6: máquinas por usuário — hub WS, pareamento, run, escopo
     f.fechar("ferramentas-3.91.7");
   });
 
+  await bloco(t, "ferramentas 3.95: olhar a imagem, sintaxe de TypeScript e navegador na máquina", async () => {
+    const f = fiscal();
+    const CONTAINER = process.env.CONTAINER ?? "";
+
+    /* (1) o schema conta a verdade ao modelo: o navegador existe e diz o que faz, o
+       analisar_imagem ganhou `olhar` e o escrever_arquivo promete checar .ts/.tsx */
+    const tls = await call("POST", "/mcp", { key: TESTKEY, corpo: { jsonrpc: "2.0", id: 490, method: "tools/list" } });
+    const tools: any[] = tls.json?.result?.tools ?? [];
+    const nav = tools.find((x) => x.name === "navegador");
+    f.check("v3.95 tools/list traz o navegador da máquina", Boolean(nav) && /capturar/.test(String(nav?.description ?? "")), String(nav?.description ?? "").slice(0, 120));
+    const acoesNav = (nav?.inputSchema?.properties?.acao?.enum ?? []) as string[];
+    f.check("v3.95 navegador oferece abrir/clicar/avaliar/capturar/texto", ["abrir", "clicar", "avaliar", "capturar", "texto"].every((a) => acoesNav.includes(a)), JSON.stringify(acoesNav));
+    const img = tools.find((x) => x.name === "analisar_imagem");
+    f.check("v3.95 analisar_imagem ganhou olhar=true", Boolean(img?.inputSchema?.properties?.olhar), JSON.stringify(Object.keys(img?.inputSchema?.properties ?? {})));
+    const esc = tools.find((x) => x.name === "escrever_arquivo");
+    f.check("v3.95 escrever_arquivo promete checar .ts/.tsx", /\.tsx?/.test(String(esc?.description ?? "")), String(esc?.description ?? "").slice(0, 160));
+
+    /* (2) olhar=true: a imagem volta como VISÃO (base64 puro, sem OCR e sem texto gigante) */
+    const png395 = Buffer.from("iVBORw0KGgoAAAANSUhEUgAAAAgAAAAICAIAAABLbSncAAAAD0lEQVR4nGP4jwMwDC0JALoev0Ewkwr8AAAAAElFTkSuQmCC", "base64");
+    const idPng395 = `ver${Date.now().toString(16)}${Math.random().toString(16).slice(2, 8)}`.slice(0, 28);
+    await fetch(`${BASE}/anexos/enviar?${new URLSearchParams({ id: idPng395, offset: "0", total: String(png395.length), nome: "print395.png", mime: "image/png" })}`, {
+      method: "POST",
+      headers: { Authorization: "B" + "earer " + TESTKEY, "content-type": "application/octet-stream" },
+      body: new Uint8Array(png395),
+      signal: AbortSignal.timeout(60000),
+    });
+    let r = await call("POST", "/mcp", { key: TESTKEY, corpo: { jsonrpc: "2.0", id: 491, method: "tools/call",
+      params: { name: "analisar_imagem", arguments: { anexo_id: idPng395, olhar: true } } } });
+    const ver395: any = JSON.parse(String(r.json?.result?.content?.[0]?.text ?? "{}"));
+    f.check("v3.95 olhar=true devolve a imagem inteira como visão (mesmo base64 do anexo)",
+      ver395.ok === true && ver395.olhar === true && ver395.visao?.mime === "image/png" && ver395.visao?.base64 === png395.toString("base64"),
+      JSON.stringify({ ok: ver395.ok, olhar: ver395.olhar, mime: ver395.visao?.mime, chars: String(ver395.visao?.base64 ?? "").length }).slice(0, 200));
+    f.check("v3.95 olhar=true NÃO roda OCR nem devolve texto", ver395.texto === undefined && ver395.chars === undefined, JSON.stringify(Object.keys(ver395)).slice(0, 200));
+    r = await call("POST", "/mcp", { key: TESTKEY, corpo: { jsonrpc: "2.0", id: 492, method: "tools/call",
+      params: { name: "analisar_imagem", arguments: { base64: Buffer.from("isto nao e imagem").toString("base64"), olhar: true } } } });
+    const verErro = String(r.json?.result?.content?.[0]?.text ?? r.texto ?? "");
+    f.check("v3.95 olhar recusa o que não é png/jpeg/webp (não finge sucesso)", /nao serve para olhar/.test(verErro), verErro.slice(0, 160));
+
+    /* (3) máquina falsa: o .ts é checado pelo transpileModule (só sintaxe) e o navegador
+       devolve o JSON da ponte — nada aqui depende de Windows de verdade */
+    const FAKE = [
+      'const WebSocket=require("/app/node_modules/ws");',
+      'const token=process.env.F395_TOKEN||"",host=process.env.F395_HOST||"maq";',
+      'const ws=new WebSocket(process.env.F395_URL||"ws://127.0.0.1:8000/maquina/ws");',
+      'const dec=(c)=>{const i=c.indexOf("-EncodedCommand");if(i<0)return c;const t=c.slice(i+15).trim();try{return Buffer.from(t,"base64").toString("utf16le")}catch{return c}};',
+      'const b64=(s)=>Buffer.from(s,"utf8").toString("base64");',
+      'const envia=(o)=>ws.send(JSON.stringify(o));',
+      'ws.on("open",()=>ws.send(JSON.stringify({token,host,os:"windows",user:"suite"})));',
+      'ws.on("message",(b)=>{let m={};try{m=JSON.parse(String(b))}catch{return}',
+      'if(typeof m.cmd!=="string")return;',
+      'const c=dec(m.cmd);',
+      'if(c.includes("$env:TEMP")){envia({exit:0,stdout:"C:\\\\Users\\\\suite\\\\AppData\\\\Local\\\\Temp",stderr:""});return}',
+      'if(c.indexOf("eval(Buffer.from(")>=0){const i=c.indexOf("Buffer.from(")+13;const fim=c.indexOf(String.fromCharCode(39),i);let js="";try{js=Buffer.from(c.slice(i,fim),"base64").toString("utf8")}catch(e){};if(js.indexOf("SEM_TYPESCRIPT")>=0){const ruim=c.indexOf("ruim.ts")>=0;envia({exit:0,stdout:ruim?"SINTAXE ERRO: linha 2: \';\' esperado":"SINTAXE OK",stderr:""});return}}',
+      'if(c.indexOf("ponte.js")>=0){const ps=c.split(String.fromCharCode(39));const ac=(ps[ps.length-4]||"").trim();const js=ac==="texto"?JSON.stringify({ok:true,acao:"texto",url:"https://exemplo.test/",titulo:"Exemplo",texto:"conteudo da pagina",chars:18}):JSON.stringify({ok:true,acao:ac});envia({exit:0,stdout:js,stderr:""});return}',
+      'if(c.includes("node --check")){envia({exit:0,stdout:"SINTAXE OK",stderr:""});return}',
+      'envia({exit:0,stdout:"1234\\r\\n",stderr:""})});',
+    ].join("");
+    execFileSync("docker", ["exec", "-i", CONTAINER, "sh", "-c", "cat > /app/maq395.js"], { input: FAKE });
+    r = await call("POST", "/maquinas", { key: TESTKEY, corpo: { nome: "ver-395" } });
+    const par395 = String(r.json?.token ?? "");
+    execFileSync("docker", ["exec", "-d", CONTAINER, "sh", "-c",
+      `F395_TOKEN='${par395}' F395_HOST='ver-395' node /app/maq395.js`]);
+    const DB395 = process.env.DBCONTAINER ?? CONTAINER.replace("-nexos-1", "-nexos-db-1").replace("-api-", "-db-");
+    for (let i = 0; i < 40; i++) {
+      const so395 = execFileSync("docker", ["exec", DB395, "sh", "-c",
+        "psql -U \"$POSTGRES_USER\" -d \"$POSTGRES_DB\" -tAc \"SELECT coalesce(so,'') FROM maquinas WHERE host='ver-395'\""],
+        { encoding: "utf8" }).trim();
+      if (so395 === "windows") break;
+      await dormir(300);
+    }
+    const rpc395 = (id: number, name: string, args: Record<string, unknown>) =>
+      call("POST", "/mcp", { key: TESTKEY, corpo: { jsonrpc: "2.0", id, method: "tools/call", params: { name, arguments: args } } });
+    const corpo395 = (x: any) => { try { return JSON.parse(String(x.json?.result?.content?.[0]?.text ?? "{}")); } catch { return {}; } };
+
+    r = await rpc395(492, "escrever_arquivo", { host: "ver-395", caminho: "C:\\d\\ok.ts", conteudo: "const a: number = 1;\n" });
+    const tsOk = corpo395(r);
+    f.check("v3.95 escrever .ts confere a sintaxe (transpileModule do projeto)", tsOk.ok === true && tsOk.sintaxe?.checada === true && tsOk.sintaxe?.ok === true, JSON.stringify(tsOk.sintaxe ?? {}).slice(0, 200));
+    r = await rpc395(493, "escrever_arquivo", { host: "ver-395", caminho: "C:\\d\\ruim.ts", conteudo: "const a: number = ;\n" });
+    const tsRuim = corpo395(r);
+    f.check("v3.95 .ts quebrado AVISA sem bloquear a escrita", tsRuim.ok === true && tsRuim.sintaxe?.checada === true && tsRuim.sintaxe?.ok === false && /esperado/.test(String(tsRuim.sintaxe?.erro ?? "")), JSON.stringify(tsRuim.sintaxe ?? {}).slice(0, 220));
+
+    r = await rpc395(494, "navegador", { host: "ver-395", acao: "texto" });
+    const navTexto = corpo395(r);
+    f.check("v3.95 navegador texto devolve a página lida pela ponte", navTexto.ok === true && navTexto.acao === "texto" && navTexto.texto === "conteudo da pagina" && navTexto.url === "https://exemplo.test/", JSON.stringify(navTexto).slice(0, 220));
+    r = await rpc395(495, "navegador", { host: "ver-395", acao: "xpto" });
+    const navRuim = String(r.json?.result?.content?.[0]?.text ?? r.texto ?? "");
+    f.check("v3.95 navegador recusa ação inexistente (422 com a lista)", /acao invalida/.test(navRuim) && /capturar/.test(navRuim), navRuim.slice(0, 160));
+
+    execFileSync("docker", ["exec", CONTAINER, "sh", "-c", "pkill -f '[m]aq395.js' || true"]);
+    f.fechar("ferramentas-3.95");
+  });
+
   await bloco(t, "ferramentas 3.91.8: segundo plano que não bloqueia e log de processo vivo", async () => {
     const f = fiscal();
     const CONTAINER = process.env.CONTAINER ?? "";
@@ -6846,6 +7035,126 @@ await bloco(t, "v3.6: máquinas por usuário — hub WS, pareamento, run, escopo
     f.fechar("ferramentas-3.92");
   });
 
+  /* Carga e limites (04/12) — lacuna declarada em docs/testes.md até aqui: nenhuma prova de
+     concorrência nem de payload gigante. Não é benchmark; é prova de que o serviço responde
+     sob N chamadas simultâneas sem 5xx, ingere em paralelo sem perder documento, e RECUSA
+     payload acima do teto com 4xx limpo (e continua vivo depois). */
+  await bloco(t, "v0.2: carga simultânea, ingestão em paralelo e payload acima do teto", async () => {
+    const f = fiscal();
+    const GAV = "carga";
+
+    /* 1) 12 leituras/buscas simultâneas — nenhuma pode dar 5xx nem estourar o prazo */
+    const t0 = Date.now();
+    const pedidos = [
+      ...Array.from({ length: 4 }, () => call("GET", "/docs", { key: TESTKEY })),
+      ...Array.from({ length: 4 }, () => call("POST", "/search", { key: TESTKEY, corpo: { query: "carga concorrente", k: 3 } })),
+      ...Array.from({ length: 2 }, () => call("GET", "/gavetas", { key: TESTKEY })),
+      ...Array.from({ length: 2 }, () => call("GET", "/sistema", { key: TESTKEY })),
+    ];
+    const respostas = await Promise.all(pedidos);
+    const ms12 = Date.now() - t0;
+    const ruins = respostas.filter((r) => r.status >= 500 || r.status === 0);
+    f.check("12 chamadas simultâneas sem nenhum 5xx", ruins.length === 0, `${ruins.length} ruim(ns): ${[...new Set(ruins.map((r) => r.status))].join(",")}`);
+    f.check("as 12 responderam em menos de 20 s", ms12 < 20_000, `${ms12} ms`);
+
+    /* 2) 6 ingestões em paralelo — todas aceitas, todos os jobs concluídos, todos visíveis */
+    const docs = Array.from({ length: 6 }, (_, i) => `carga-${i}`);
+    const aceites = await Promise.all(
+      docs.map((d) => call("POST", "/ingest", { key: TESTKEY, corpo: { doc_id: d, content: `documento ${d} sobre carga simultânea`, memoria: GAV } })),
+    );
+    f.check("6 ingestões simultâneas aceitas (202)", aceites.every((r) => r.status === 202), aceites.map((r) => r.status).join(","));
+    const jobs = await Promise.all(aceites.map((r) => esperarJob(TESTKEY, r.json?.job_id, 60)));
+    f.check("os 6 jobs concluíram", jobs.every((j) => j?.status === "concluido"), jobs.map((j) => j?.status).join(","));
+    const lista = await call("GET", `/docs?memoria=${GAV}`, { key: TESTKEY });
+    const achados = new Set((lista.json?.docs ?? []).map((d: any) => d.doc_id));
+    f.check("os 6 documentos ficaram visíveis (nada se perdeu na concorrência)", docs.every((d) => achados.has(d)), [...achados].join(","));
+
+    /* 3) payload acima do teto: recusa 4xx limpa, sem 5xx e sem derrubar o serviço */
+    const grande = "x".repeat(600_000); /* teto de content é 500.000 chars */
+    const ing = await call("POST", "/ingest", { key: TESTKEY, corpo: { doc_id: "carga-grande", content: grande } });
+    f.check("ingest com 600k chars recusado com 4xx (não 5xx)", ing.status >= 400 && ing.status < 500, ing.status);
+    const busca = await call("POST", "/search", { key: TESTKEY, corpo: { query: "y".repeat(3000) } });
+    f.check("busca com query de 3.000 chars recusada com 4xx", busca.status >= 400 && busca.status < 500, busca.status);
+    const chat = await call("POST", "/chat", { key: TESTKEY, corpo: { pergunta: "z".repeat(600_000), memoria: GAV } });
+    f.check("chat com pergunta de 600k chars recusado com 4xx", chat.status >= 400 && chat.status < 500, chat.status);
+    const vivo = await call("GET", "/health");
+    f.check("o serviço continua de pé depois dos payloads gigantes", vivo.status === 200 && vivo.json?.status === "ok", vivo.status);
+
+    /* faxina: a rodada não deixa documento para trás (senão a próxima acusa ambiente sujo) */
+    for (const d of docs) await call("DELETE", `/docs/${d}?memoria=${GAV}`, { key: TESTKEY });
+    await call("DELETE", `/gavetas/${GAV}`, { key: TESTKEY });
+    f.fechar("v0.2 carga e limites");
+  });
+
+  await bloco(t, "v3.97: T072 — a tarefa é da CONVERSA (filtro por conversa_id; fim do turno fantasma)", async () => {
+    const f = fiscal();
+    const GAV = "suite-v397";
+    const CONTAINER = process.env.CONTAINER ?? "";
+    if (!CONTAINER || !OPKEY) {
+      f.check("v3.97 precisa do container (provedor falso dentro dele) e da chave de operador", true, "bloco não executável aqui");
+      f.fechar("v3.97 T072");
+      return;
+    }
+    /* falso que segura a tarefa ~6 s: dá tempo de consultar a lista com o turno VIVO (é o estado
+       em que o defeito aparecia — abrir B com o turno de A rodando). */
+    const cod = [
+      "const http=require('http');",
+      "const s=http.createServer((req,res)=>{let b='';req.on('data',c=>b+=c);req.on('end',()=>{",
+      "res.setHeader('content-type','application/json');",
+      "setTimeout(()=>{res.end(JSON.stringify({choices:[{message:{role:'assistant',content:'resposta da conversa'}}]}));},6000);",
+      "});});",
+      "s.listen(9925,'127.0.0.1');setTimeout(()=>process.exit(0),120000);",
+    ].join("");
+    subirFalso(cod, 9925);
+    let r = await call("PUT", "/config/provider", {
+      key: OPKEY,
+      corpo: { tipo: "litellm", base_url: "http://127.0.0.1:9925/v1", modelo: "segura", temperatura: 0, system_prompt: "", mcp_interno: true, max_rodadas: 2, ativo: true, global: true },
+    });
+    f.check("provedor que segura o turno armado", r.status === 200, r.texto.slice(0, 160));
+
+    const ca = await call("POST", "/conversas", { key: TESTKEY, corpo: { memoria: GAV, titulo: "T072 A" } });
+    const cb = await call("POST", "/conversas", { key: TESTKEY, corpo: { memoria: GAV, titulo: "T072 B" } });
+    const idA = Number(ca.json?.id);
+    const idB = Number(cb.json?.id);
+    f.check("duas conversas na mesma gaveta", Number.isInteger(idA) && Number.isInteger(idB) && idA !== idB, `${idA}/${idB}`);
+
+    r = await call("POST", "/chat/tarefa", { key: TESTKEY, corpo: { pergunta: "pergunta da conversa A", memoria: GAV, conversa_id: idA } });
+    const idT = String(r.json?.id ?? "");
+    f.check("tarefa criada NA conversa A", r.status === 201 && idT.length >= 8, r.texto.slice(0, 140));
+
+    /* 1) sem filtro: o retorno antigo continua igual, só ganha o campo novo */
+    const semFiltro = await call("GET", `/chat/tarefas?memoria=${GAV}`, { key: TESTKEY });
+    const linha = ((semFiltro.json?.tarefas ?? []) as any[]).find((x) => String(x.id) === idT);
+    f.check("lista sem filtro traz a tarefa com conversa_id", Boolean(linha) && Number(linha?.conversa_id) === idA, JSON.stringify(linha ?? null).slice(0, 220));
+
+    /* 2) o defeito do T072: B adotava a tarefa de A (era "a primeira da gaveta") */
+    const emB = await call("GET", `/chat/tarefas?memoria=${GAV}&conversa_id=${idB}`, { key: TESTKEY });
+    f.check("conversa B NÃO recebe a tarefa da conversa A", emB.status === 200 && ((emB.json?.tarefas ?? []) as unknown[]).length === 0, JSON.stringify(emB.json).slice(0, 220));
+
+    const emA = await call("GET", `/chat/tarefas?memoria=${GAV}&conversa_id=${idA}`, { key: TESTKEY });
+    const listaA = (emA.json?.tarefas ?? []) as any[];
+    f.check("conversa A recebe a própria tarefa pelo filtro", emA.status === 200 && listaA.length === 1 && Number(listaA[0]?.conversa_id) === idA, JSON.stringify(emA.json).slice(0, 220));
+
+    /* 3) filtro inválido não pode ser ignorado em silêncio (devolveria a lista da gaveta) */
+    const invalido = await call("GET", `/chat/tarefas?memoria=${GAV}&conversa_id=abc`, { key: TESTKEY });
+    f.check("conversa_id não numérico é 422", invalido.status === 422, invalido.texto.slice(0, 160));
+
+    /* 4) a tarefa cancelada sai da lista (o front não readota fantasma) */
+    await call("POST", `/chat/tarefa/${idT}/cancelar`, { key: TESTKEY, corpo: {} });
+    let depois: any = null;
+    for (let i = 0; i < 40; i++) {
+      depois = await call("GET", `/chat/tarefas?memoria=${GAV}&conversa_id=${idA}`, { key: TESTKEY });
+      if (((depois.json?.tarefas ?? []) as unknown[]).length === 0) break;
+      await dormir(300);
+    }
+    f.check("cancelada, a conversa A não tem mais tarefa viva", ((depois?.json?.tarefas ?? []) as unknown[]).length === 0, JSON.stringify(depois?.json ?? null).slice(0, 160));
+
+    /* faxina: as duas conversas saem da lista (arquivar, nada é apagado) */
+    await call("DELETE", `/conversas/${idA}`, { key: TESTKEY });
+    await call("DELETE", `/conversas/${idB}`, { key: TESTKEY });
+    f.fechar("v3.97 T072");
+  });
+
   await bloco(t, "freio de força bruta (último: bloqueia o IP)", async () => {
     const f = fiscal();
     for (let i = 0; i < 10; i++) {
@@ -6875,12 +7184,23 @@ await bloco(t, "v3.6: máquinas por usuário — hub WS, pareamento, run, escopo
       "provedor de IA real (o seu modelo atrás do gateway): aqui é falso por regra",
       "SSE atrás do proxy de produção (buffering do Caddy) — smoke no domínio depois do deploy",
       "pertinência do resultado: o trecho certo ficou no topo? a resposta está certa?",
-      "carga, concorrência e latência por etapa (modelo × ferramenta × compactação)",
-      "matriz completa rota × papel (só as rotas críticas são varridas)",
-      "degradação: disco cheio, banco cai no meio do job, payload gigante",
+      "latência por etapa (modelo × ferramenta × compactação) — v0.2 mede só o total sob concorrência",
+      "degradação por falha de infraestrutura: disco cheio e banco caindo no meio do job (exige injetar falha no host)",
+      "rotas de ESCRITA na matriz de papéis (v0.1 só varre GET; escrita é provada bloco a bloco)",
+      "tools de MÁQUINA contra Windows real (a suíte usa máquina falsa; bateria ao vivo no script da skill)",
       "infra: build em host limpo sem cache, backup/restore, migração entre versões",
       "segurança de cadeia: dependências, CSP/CORS, rotação de credencial",
     ]) console.log("  - " + b);
     console.log("alvo, escopo e como fechar cada lacuna: docs/testes.md");
+    /* relatório de tempo (04/12): os mais lentos primeiro — é o que faz ver a rodada engordar */
+    if (temposBloco.length) {
+      const porTempo = [...temposBloco].sort((a, b) => b.ms - a.ms);
+      const soma = temposBloco.reduce((s, x) => s + x.ms, 0);
+      console.log(`\n== TEMPO POR BLOCO == (${temposBloco.length} blocos, ${(soma / 1000).toFixed(1)} s de teste)`);
+      for (const x of porTempo.slice(0, 10)) console.log(`  ${(x.ms / 1000).toFixed(1).padStart(6)} s  ${x.nome}`);
+      const resto = porTempo.slice(10);
+      if (resto.length)
+        console.log(`  ... mais ${resto.length} bloco(s), todos abaixo de ${(porTempo[9].ms / 1000).toFixed(1)} s (soma ${(resto.reduce((s, x) => s + x.ms, 0) / 1000).toFixed(1)} s)`);
+    }
   });
 });
