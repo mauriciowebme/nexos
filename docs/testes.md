@@ -173,6 +173,18 @@ sem medir a rodada inteira duas vezes** — foi o erro desta versão.
 Os tempos de 03/12 e o recorte em quatro partes continuam válidos como histórico de quando uma chamada
 de terminal cortava em 600 s; hoje a rodada inteira cabe em uma chamada só.
 
+### 9.3 O que a v3.98 acrescentou (medido 07/12)
+
+- **3 checagens novas no bloco de abertura**: o pacote do front que o servidor entrega é baixado e
+  lido — tem de conter a seção `Administração` e **não** pode conter o rótulo `"Painel"` (a tela
+  saiu). Prova no arquivo servido, não na árvore: um front que não foi para a imagem reprova aqui.
+- **Prova de tela (camada visual, 07/12)**: clique real no ambiente de teste — Configurações › Sistema
+  com o menu já separado (`Chat, Máquinas, MCP, Habilidades, Arquivos` · filete · `ADMINISTRAÇÃO` ·
+  `Usuários, Configurações`) e a linha `acervo: 2 contas · 0 documentos · 0 trechos`. Também medido:
+  `#/painel` cai no Chat. A captura direta do daemon travou por timeout (duas tentativas); a imagem
+  entregue é o DOM real serializado renderizado com o CSS do build (`left` idêntico, zero injeção na
+  tela viva).
+
 Histórico 03/12/2026 (v3.92.1) — 57 blocos nomeados (o runner reporta `tests N+1` porque conta o teste-raiz da suíte junto), **911 checagens**
 **medidas em 03/12/2026 (v3.92.1), nas quatro partes abaixo: 377 + 228 + 213 + 93, `fail 0` em todas** (logs
 `run392A1.log` / `run392A2b.log` / `run392A3.log` / `run392B2b.log`, no cache de scratch da sessão). A conta
