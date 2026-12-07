@@ -324,6 +324,25 @@ test("nexos v2 — suíte completa", async (t) => {
       antigo.status,
     );
 
+    console.log("-- v3.98: menu com andar de admin e sem a tela Painel");
+    /* O pacote servido é o mesmo que o navegador baixa: prova que o menu novo foi
+       para a imagem, não só para a árvore. */
+    const achouPacote = String(p.texto).match(/\/painel\/assets\/(index-[A-Za-z0-9_-]+\.js)/);
+    const pacote = achouPacote
+      ? await fetch(BASE + "/painel/assets/" + achouPacote[1]).then((r) => r.text())
+      : "";
+    f.check("v3.98 pacote do front baixa", pacote.length > 100000, pacote.length);
+    f.check(
+      "v3.98 menu: seção Administração no pacote servido",
+      pacote.includes("Administração"),
+      pacote.length,
+    );
+    f.check(
+      "v3.98 menu: a tela Painel saiu do pacote",
+      pacote.length > 0 && !pacote.includes('"Painel"'),
+      pacote.includes('"Painel"'),
+    );
+
     console.log("-- ingest vira documento com fonte");
     const C1 = "O farol da baia guia os barcos na neblina de novembro. ".repeat(3);
     const chk = await ingerir(TESTKEY, "nota1", C1);
