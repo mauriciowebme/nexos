@@ -25,9 +25,7 @@ Este arquivo tem **só o que está em aberto** — as tarefas entregues foram re
 > sondas dentro do container e uma leitura feita de fora, pela internet).
 >
 > **Mesmo dia, decisões do dono:** **T060 encerrada sem código** (o dono da máquina tem acesso total a
-> ela, porque é o dono — ver o bloco) e **T061 retirada da fila** (backup suspenso: *"vamos deixar isso
-> quieto por enquanto"*; a medição foi preservada na seção *Ideias ainda não numeradas* porque o bloco
-> nunca foi commitado). No mesmo fio, **T062 encerrada sem código**: *"nada de limite. pode manter como
+> ela, porque é o dono — ver o bloco) e **T061 retirada da fila pelo dono**. No mesmo fio, **T062 encerrada sem código**: *"nada de limite. pode manter como
 > esta!"* — sem cota por conta e sem teto de chamadas; o esquecimento continua nos padrões do código
 > (180 dias arquiva, +365 dias apaga, 30 dias de carência).
 
@@ -272,11 +270,3 @@ Este arquivo tem **só o que está em aberto** — as tarefas entregues foram re
 - **Suíte testar o caminho Windows**: hoje a suíte roda em Linux e nunca exercita o upload por
   PowerShell — foi por isso que os três defeitos de 30/10 passaram. Um teste que rode na máquina
   real (ou um duplo do cliente Windows) fecha essa lacuna.
-- **Backup do nexos — suspenso pelo dono em 19/11** (*"vamos deixar isso quieto por enquanto"*). Era
-  T061; saiu do índice e do corpo do arquivo, mas a medição fica aqui porque o bloco nunca chegou a
-  ser commitado: **não há nenhum dump do Postgres do nexos** em `/opt/data/backups` (só os zips
-  diários do Hermes, ~7,4 GB cada) e nada de `pg_dump`/`restic` no compose; o host da Contabo não foi
-  verificado (o Dokploy pode ter serviço de backup próprio). Em jogo, lido no banco de produção em
-  19/11: **14 documentos / 265 chunks em 4 contas**, ~2.600 linhas em `comandos_log`, 4 máquinas
-  pareadas e os arquivos originais no volume `nexos-jidbmc_nexos_arquivos`. **A VPS é hoje a única
-  cópia do que existe.** Quando o dono reabrir isto, o número T061 já foi usado, o T065 ficou com o acabamento do chat no celular e o T066 com a resposta vazia (ambos entregues na 3.82.0); **o T067 foi tomado pela tela Arquivos (3.85.0, na árvore) e o T068 foi apagado do roadmap sem rastro — reabrir backup com T069 se a ideia das pastas órfãs não o tomar antes**.
