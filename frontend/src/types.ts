@@ -109,7 +109,6 @@ export type HealthResp = { status?: string; versao?: string; operador?: boolean;
 export type Escopo = { tenant: string; memoria: string };
 /** telas de TOPO do menu lateral; "arquivos" e "editor" são passos do caminho */
 export type Vista =
-  | "painel"
   | "gavetas"
   | "chat"
   | "buscar"

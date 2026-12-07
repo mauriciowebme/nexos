@@ -4,7 +4,7 @@ import { Login } from "./components/Login";
 import { Gavetas } from "./components/Gavetas";
 import { Arquivos } from "./components/Arquivos";
 import { Editor } from "./components/Editor";
-import { Painel } from "./components/Painel";
+import { Fragment } from "react";
 import { Chat } from "./components/Chat";
 import { Conversas } from "./components/Conversas";
 import { criarConversa, listarConversas } from "./lib/conversas";
@@ -32,9 +32,11 @@ const IC = {
   config: <><circle cx="12" cy="12" r="3" /><path d="M19.4 15a1.7 1.7 0 0 0 .3 1.9l.1.1a2 2 0 1 1-2.8 2.8l-.1-.1a1.7 1.7 0 0 0-1.9-.3 1.7 1.7 0 0 0-1 1.5V21a2 2 0 1 1-4 0v-.1A1.7 1.7 0 0 0 9 19.4a1.7 1.7 0 0 0-1.9.3l-.1.1a2 2 0 1 1-2.8-2.8l.1-.1a1.7 1.7 0 0 0 .3-1.9 1.7 1.7 0 0 0-1.5-1H3a2 2 0 1 1 0-4h.1A1.7 1.7 0 0 0 4.6 9a1.7 1.7 0 0 0-.3-1.9l-.1-.1a2 2 0 1 1 2.8-2.8l.1.1a1.7 1.7 0 0 0 1.9.3H9a1.7 1.7 0 0 0 1-1.5V3a2 2 0 1 1 4 0v.1a1.7 1.7 0 0 0 1 1.5 1.7 1.7 0 0 0 1.9-.3l.1-.1a2 2 0 1 1 2.8 2.8l-.1.1a1.7 1.7 0 0 0-.3 1.9V9a1.7 1.7 0 0 0 1.5 1H21a2 2 0 1 1 0 4h-.1a1.7 1.7 0 0 0-1.5 1z" /></>,
 };
 
+/* v3.98 (dono, 07/12): a lista tem dois andares — o que todo mundo usa em cima e,
+   depois do filete "Administração", só o que é do admin. O Painel saiu do menu e da
+   tela: os números dele viraram uma linha no cartão Sistema (Configurações). */
 const MENU: { id: Vista; rotulo: string; icone: keyof typeof IC }[] = [
   { id: "chat", rotulo: "Chat", icone: "chat" },
-  { id: "painel", rotulo: "Painel", icone: "painel" },
   { id: "maquinas", rotulo: "Máquinas", icone: "maquinas" },
   /* v3.36 — onde o usuário vê que a conta dele pode ser servidor MCP e escolhe o que liberar */
   { id: "mcp", rotulo: "MCP", icone: "mcp" },
@@ -46,19 +48,24 @@ const MENU: { id: Vista; rotulo: string; icone: keyof typeof IC }[] = [
   { id: "config", rotulo: "Configurações", icone: "config" },
 ];
 
+/* primeiro item da seção de admin — é nele que o filete/rótulo entra */
+const PRIMEIRO_DO_ADMIN: Vista = "gavetas";
+
 const DENTRO_DO_CAMINHO = new Set<Vista>(["gavetas", "arquivos", "editor"]);
 
 /* v3.27 (dono, 27/10): a tela mora no ENDEREÇO (#/chat, #/painel, #/buscar...).
    O app é servido na raiz e o hash diz onde o usuário está: sobrevive ao F5,
    funciona no voltar/avançar e o link pode ser copiado com a tela certa. */
 const VISTAS_TODAS: Vista[] = [
-  "chat", "painel", "maquinas", "mcp", "habilidades", "buscar", "jobs", "gavetas", "config", "arquivos", "editor",
+  "chat", "maquinas", "mcp", "habilidades", "buscar", "jobs", "gavetas", "config", "arquivos", "editor",
 ];
 
 function vistaDoHash(): Vista | null {
   const bruto = window.location.hash.replace(/^#\/?/, "").trim();
   /* v3.48 (T050) — Buscar e Fila viraram abas de Arquivos: link salvo cai na tela nova */
   if (bruto === "buscar" || bruto === "fila" || bruto === "jobs") return "arquivos";
+  /* v3.98: a tela Painel deixou de existir — link antigo cai no Chat */
+  if (bruto === "painel") return "chat";
   return (VISTAS_TODAS as string[]).includes(bruto) ? (bruto as Vista) : null;
 }
 
@@ -69,7 +76,6 @@ function vistaDoHash(): Vista | null {
 const VISTAS_DO_COMUM: Vista[] = ["chat", "maquinas", "mcp", "habilidades", "arquivos"];
 
 const TITULOS: Record<Vista, string> = {
-  painel: "Painel",
   gavetas: "Usuários",
   arquivos: "Arquivos",
   editor: "Editor",
@@ -413,7 +419,14 @@ export default function App() {
             )}
           </button>
         );
-        if (m.id !== "config") return botao;
+        /* v3.98: filete + rótulo "Administração" entram antes do primeiro item de admin */
+        const secao =
+          operador && m.id === PRIMEIRO_DO_ADMIN ? (
+            <div className="nav-secao" key="secao-admin">
+              <span>Administração</span>
+            </div>
+          ) : null;
+        if (m.id !== "config") return <Fragment key={m.id}>{secao}{botao}</Fragment>;
         /* v3.94 — submenu INLINE (árvore indentada dentro da própria barra). O quadrinho
            flutuante da 3.93 resolvia o recorte, mas ficou feio e fora do padrão: agora o
            grupo abre embaixo do pai, com filete-guia, animação de altura e a seção atual
@@ -557,8 +570,6 @@ export default function App() {
               : "pb-12")
           }
         >
-          {vista === "painel" && <Painel tenant={tenant} operador={operador} />}
-
           {vista === "gavetas" && (
             <Gavetas
               operador={operador}
@@ -637,7 +648,6 @@ export default function App() {
               operador={operador}
               tenant={tenant}
               onChaveNova={(c) => sessao.trocarChave(c)}
-              onIrPainel={() => navegar("painel")}
               onControleMaquinas={setControleMaq}
               aba={abaConfig}
             />

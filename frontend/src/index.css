@@ -430,6 +430,17 @@
   .nav-item-suave {
     @apply bg-sup3 font-[550] text-txt;
   }
+  /* v3.98: filete + rótulo "Administração" — separa o que é do admin dentro da barra.
+     Recolhida (64px) o texto não cabe: sobra o filete, que é o sinal. */
+  .nav-secao {
+    @apply mt-2 flex w-full items-center border-t border-borda pt-[10px] pl-[11px]
+      text-[9.5px] font-semibold uppercase text-txt3;
+    letter-spacing: 0.12em;
+  }
+  .rail:not(.rail-aberto) .nav-secao {
+    @apply mx-auto mt-2 w-[44px] justify-center pl-0;
+    font-size: 0;
+  }
   .nav-rail {
     /* linha-guia da árvore: o filho continua alinhado no x do texto do pai */
     margin-left: 18px;

@@ -3,6 +3,7 @@ import { del, get, patch, post, put, qs } from "../services/api";
 import { useToast } from "./Toast";
 import type {
   ConfigResp,
+  DashboardResp,
   HealthResp,
   ProviderResp,
   Provedor,
@@ -41,8 +42,6 @@ export function Config({
   operador: boolean;
   tenant: string;
   onChaveNova: (chave: string) => void;
-  /** v3.69: o atalho "ver no painel" saiu de Providers; o App continua passando — mantido no contrato */
-  onIrPainel?: () => void;
   onControleMaquinas?: (v: boolean) => void;
   aba: Aba;
 }) {
@@ -1270,11 +1269,17 @@ function Sistema() {
   const { toast } = useToast();
   const [h, setH] = useState<HealthResp | null>(null);
   const [c, setC] = useState<ConfigResp | null>(null);
+  /* v3.98: a tela Painel saiu; os totais do acervo que só ela mostrava vêm para cá */
+  const [d, setD] = useState<DashboardResp | null>(null);
 
   useEffect(() => {
     void get<HealthResp>("/sistema").then(setH).catch((e) => toast("sistema: " + (e as Error).message, "erro"));
     void get<ConfigResp>("/config").then(setC).catch(() => undefined);
+    void get<DashboardResp>("/dashboard").then(setD).catch(() => undefined);
   }, [toast]);
+
+  const n = d?.numeros;
+  const mil = (v: number) => v.toLocaleString("pt-BR");
 
   return (
     <div className="cartao">
@@ -1284,6 +1289,13 @@ function Sistema() {
         <div className="it"><span className="dot" /> versão<span className="v mono">{h?.versao ?? c?.versao ?? "?"}</span></div>
         <div className="it"><span className="dot cinza" /> modelo de embedding<span className="v mono">{c?.modelo_embedding ?? "?"}</span></div>
       </div>
+      {n && (
+        <p id="totaisAcervo" className="mt-3 text-[12.8px] text-txt3">
+          acervo: <span className="text-txt2">{mil(n.usuarios)}</span> {n.usuarios === 1 ? "conta" : "contas"}
+          {" · "}<span className="text-txt2">{mil(n.documentos)}</span> {n.documentos === 1 ? "documento" : "documentos"}
+          {" · "}<span className="text-txt2">{mil(n.chunks)}</span> {n.chunks === 1 ? "trecho" : "trechos"}
+        </p>
+      )}
     </div>
   );
 }
