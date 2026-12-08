@@ -116,6 +116,38 @@ function lerChaveEmbutida() {
   }
 }
 
+/* v3.99.0: cola a chave do cliente no fim de um ARQUIVO BAIXADO (o .novo do auto-update).
+   O binário servido por /maquina/cliente/ é genérico — sem rodapé —, então quem atualizava
+   perdia a chave em disco e a cópia para outra máquina deixava de ativar. Nunca escreve no
+   exe EM EXECUÇÃO (o Windows não deixa): só no temporário, antes da troca. Se o arquivo já
+   vier com rodapé, ele é removido antes de colar o novo. */
+function assarChave(arquivo, chave) {
+  if (!chave) return false;
+  try {
+    const fd = fs.openSync(arquivo, "r");
+    const st = fs.fstatSync(fd);
+    const corte = Math.min(8192, st.size);
+    const b = Buffer.alloc(corte);
+    fs.readSync(fd, b, 0, corte, st.size - corte);
+    fs.closeSync(fd);
+    let util = st.size;
+    if (b.slice(-4).toString("ascii") === "MRQK") {
+      const len = b.readUInt32BE(b.length - 8);
+      if (len > 0 && len <= corte - 8) util = st.size - 8 - len;
+    }
+    const payload = Buffer.from(JSON.stringify({ v: 1, k: chave }), "utf8");
+    const rodape = Buffer.alloc(8);
+    rodape.writeUInt32BE(payload.length, 0);
+    rodape.write("MRQK", 4, "ascii");
+    fs.truncateSync(arquivo, util);
+    fs.appendFileSync(arquivo, Buffer.concat([payload, rodape]));
+    return true;
+  } catch (e) {
+    log("aviso: não consegui recolocar a chave no exe novo (" + e.message + ") — a cópia deste arquivo vai precisar de download");
+    return false;
+  }
+}
+
 let chaveEmbutida = "";
 let tokenDoConf = false;
 let token = flag("token", "");
@@ -123,7 +155,15 @@ if (!token) {
   const doConf = lerConf().token || "";
   if (doConf) { token = doConf; tokenDoConf = true; } // token adotado numa conexão anterior
 }
-if (!token) { chaveEmbutida = lerChaveEmbutida(); token = chaveEmbutida; }
+/* v3.99.0: a chave do cliente (a colada no fim do exe baixado — vale 1 ano e serve para
+   VÁRIAS máquinas) passa a morar TAMBÉM no conf. O motivo é o defeito medido em 08/12:
+   o auto-update baixava o exe genérico, sem chave, e o arquivo em disco perdia a chave;
+   a partir daí copiar o exe para outra máquina nunca mais ativava. Com a chave no conf,
+   ela é recolada no arquivo novo antes da troca e o exe continua copiável. */
+function chaveDoCliente() {
+  return String(lerConf().chave || "") || lerChaveEmbutida();
+}
+if (!token) { chaveEmbutida = chaveDoCliente(); token = chaveEmbutida; }
 let tentouChaveDepoisDoErro = false;
 let negadoPermanente = false;
 
@@ -192,14 +232,6 @@ function faxinaLog() {
     }
     fs.writeFileSync(LOG_PATH, texto);
   } catch { /* sem permissão: o log segue gravando sem faxina */ }
-}
-function esperarEnter() {
-  // duplo clique no Windows: sem isto a janela fecha antes de a pessoa ler
-  const rl = require("node:readline").createInterface({ input: process.stdin, output: process.stdout });
-  return new Promise((res) => {
-    rl.question("\n[ENTER para fechar esta janela]\n", () => { rl.close(); res(); });
-    rl.on("close", res); // stdin fechado (serviço/pipe): não pendura
-  });
 }
 
 /* v3.54: saida de comando no Windows chega em cp850 (cmd.exe), nao UTF-8 — sem
@@ -342,6 +374,7 @@ const estado = {
   conectou_em: null,
   ultima_tentativa: null, // v3.13.1: quando o laço tentou por último (a tela mostra)
   negado: null,
+  negado_local: false,
   atualizacao: null,
   comandos: [],
 };
@@ -353,8 +386,8 @@ function evocar(ev) {
 function setOnline(v) {
   estado.online = v;
   estado.conectou_em = v ? new Date().toISOString() : null;
-  if (!v) estado.negado = null;
-  evocar({ tipo: "status", online: v, conectou_em: estado.conectou_em, negado: estado.negado });
+  if (!v) { estado.negado = null; estado.negado_local = false; }
+  evocar({ tipo: "status", online: v, conectou_em: estado.conectou_em, negado: estado.negado, negado_local: estado.negado_local === true });
 }
 function setAtualizacao(patch) {
   estado.atualizacao = { de: VERSAO_CLIENTE, ...(estado.atualizacao || {}), ...patch };
@@ -586,7 +619,7 @@ const PAINEL_HTML = "<!doctype html><html lang=pt-br><head><meta charset=utf-8>"
 "var d=document.getElementById('dot');d.className='dot '+(e.online?'on':'off');" +
 "document.getElementById('ctxt').textContent=e.online?'ONLINE no nexos':'desconectado — reconecta sozinho';" +
 "document.getElementById('quando').textContent=e.online?'conectado desde '+new Date(e.conectou_em).toLocaleString('pt-BR'):tempoDaUltima(e);" +
-"document.getElementById('negado').textContent=e.negado?'servidor negou: '+e.negado:'';" +
+"document.getElementById('negado').textContent=e.negado?(e.negado_local?'':'servidor negou: ')+e.negado:'';" +
 "document.getElementById('dir').textContent='v'+e.versao+(e.porta?' · porta '+e.porta:'');" +
 "var m='';m+='<span class=k>nome da máquina</span><span class=v>'+e.host+'</span>';" +
 "m+='<span class=k>usuário</span><span class=v>'+e.usuario+'</span>';" +
@@ -606,7 +639,7 @@ const PAINEL_HTML = "<!doctype html><html lang=pt-br><head><meta charset=utf-8>"
 "setInterval(function(){if(!ultimo.host||ultimo.online)return;document.getElementById('quando').textContent=tempoDaUltima(ultimo);},1000);" +
 "function liga(){es=new EventSource('/evento');es.onmessage=function(x){try{var o=JSON.parse(x.data);" +
 "if(o.estado){ultimo=o.estado;apply(ultimo);}" +
-"else if(o.tipo==='status'&&ultimo.host){ultimo.online=o.online;ultimo.conectou_em=o.conectou_em;ultimo.negado=o.negado;apply(ultimo);}" +
+"else if(o.tipo==='status'&&ultimo.host){ultimo.online=o.online;ultimo.conectou_em=o.conectou_em;ultimo.negado=o.negado;ultimo.negado_local=o.negado_local;apply(ultimo);}" +
 "else if(o.tipo==='tentativa'&&ultimo.host){ultimo.ultima_tentativa=o.ultima_tentativa;if(!ultimo.online)document.getElementById('quando').textContent=tempoDaUltima(ultimo);}" +
 "else if(o.tipo==='atualizacao'&&ultimo.host){ultimo.atualizacao=o.atualizacao;apply(ultimo);}" +
 "else if(o.tipo==='comando'&&o.comando&&ultimo.host){ultimo.comandos=[o.comando].concat(ultimo.comandos||[]).slice(0,15);apply(ultimo);}" +
@@ -639,6 +672,19 @@ let vigiaSoquete = () => null; // devolve o soquete ABERTO atual, ou null
  * A trava jaReagendou garante um unico agendamento por soquete. */
 function conectar() {
   if (morrendo) return;
+  /* v3.99.0: exe copiado para outra máquina sem chave e sem token guardado. Antes ele
+     mandava "oi" vazio, o servidor respondia "oi sem host/token" e a tela ficava em
+     "servidor negou" tentando a cada 30 s — parecia defeito de rede. Agora a tela diz o
+     que fazer, e a tentativa é rara (5 min) para não encher o log. */
+  if (!token) {
+    setOnline(false);
+    estado.negado = "sem chave — este arquivo foi copiado sem a chave do cliente; baixe um novo no painel";
+    estado.negado_local = true;
+    evocar({ tipo: "status", online: false, conectou_em: null, negado: estado.negado, negado_local: true });
+    log("SEM CHAVE: nem chave no arquivo, nem token guardado (" + confPath + ") — baixe um cliente novo no painel");
+    setTimeout(conectar, 300000);
+    return;
+  }
   ultimaTentativa = Date.now();
   proximaJanela = 0; // até o soquete morrer de novo, não há janela marcada
   estado.ultima_tentativa = new Date(ultimaTentativa).toISOString();
@@ -692,10 +738,17 @@ function conectar() {
         negadoPermanente = false;
         log("ONLINE no nexos");
         setOnline(true);
+        /* v3.99.0: guarda a chave do cliente no conf (mesmo quando o token veio de lá) —
+         * é o que permite recolá-la no exe depois de cada atualização. */
+        const confAgora = lerConf();
+        const chaveAtual = chaveEmbutida || String(confAgora.chave || "");
         if (m.token && m.token !== token) {
           token = m.token; // PAREAMENTO → token de máquina: adota e persiste (reconexão não pode usar o pareamento queimado)
-          gravarConf({ ...lerConf(), token, host, url: base, desde: new Date().toISOString() });
+          gravarConf({ ...confAgora, token, host, url: base, desde: new Date().toISOString(), ...(chaveAtual ? { chave: chaveAtual } : {}) });
           log("token de máquina adotado e guardado em " + confPath);
+        } else if (chaveAtual && confAgora.chave !== chaveAtual) {
+          gravarConf({ ...confAgora, chave: chaveAtual, host, url: base });
+          log("chave do cliente guardada em " + confPath + " — o exe continua copiável para outras máquinas");
         }
       } else if (m.ack === "negado") {
         const motivo = m.motivo || "?";
@@ -706,7 +759,7 @@ function conectar() {
          * repetindo "token desconhecido" a cada 15s para sempre. */
         if (/desconhec/i.test(motivo) && tokenDoConf && !tentouChaveDepoisDoErro) {
           tentouChaveDepoisDoErro = true;
-          chaveEmbutida = chaveEmbutida || lerChaveEmbutida();
+          chaveEmbutida = chaveEmbutida || chaveDoCliente();
           if (chaveEmbutida) {
             gravarConf({ ...lerConf(), token: "", host, url: base });
             token = chaveEmbutida;
@@ -857,6 +910,14 @@ async function verificarAtualizacao() {
     const tmp = eu + ".novo";
     tmpArq = tmp;
     await baixar(tmp, new URL("/maquina/cliente/" + meuPlat, base).toString());
+    /* v3.99.0: o binário servido é GENÉRICO (sem rodapé de chave). Recolar a chave aqui é o
+     * que mantém o exe em disco copiável: sem isto, cada atualização apagava a chave. */
+    const chaveParaAssar = chaveDoCliente();
+    if (chaveParaAssar) {
+      if (assarChave(tmp, chaveParaAssar)) log("chave do cliente recolada no exe novo antes da troca");
+    } else {
+      log("aviso: atualizei SEM chave (este cliente não guarda chave) — copiar este exe exigirá download novo");
+    }
     setAtualizacao({ fase: "trocando", pct: 100 });
     const novoExe = trocarExe(eu, tmp, j.versao);
     log("exe novo no lugar (" + novoExe.split(/[\\/]/).pop() + ") — reabrindo em janela própria (minimizada, sem roubar tua tela)");
@@ -881,15 +942,21 @@ async function verificarAtualizacao() {
  * Antes: spawn com stdio inherit — o filho morava NO console do pai; o pai saía e a
  * janela fechava com o agente vivo por trás ("fechou e não reabriu", cobrado 23/10). */
 function relancar(caminho, args) {
+  /* v3.99.0: a versão do sucessor vem do ARQUIVO novo. Herdar NEXOS_CLIENTE_VERSAO
+     (usada em teste/promoção manual) fazia o filho se ver velho de novo e rebaixar
+     120 MB em loop a cada volta. */
+  const envLimpo = { ...process.env };
+  delete envLimpo.NEXOS_CLIENTE_VERSAO;
+  delete envLimpo.MINIRAG_CLIENTE_VERSAO;
   if (EH_WIN) {
-    const w = spawn("cmd.exe", ["/d", "/c", "start", "", "/min", caminho, ...args], { windowsHide: true });
+    const w = spawn("cmd.exe", ["/d", "/c", "start", "", "/min", caminho, ...args], { windowsHide: true, env: envLimpo });
     return new Promise((res) => {
       w.on("error", res);
       w.on("exit", (code) => res(code ? new Error("start saiu com código " + code) : null));
     });
   }
   try {
-    const filho = spawn(caminho, args, { detached: true, stdio: "ignore" });
+    const filho = spawn(caminho, args, { detached: true, stdio: "ignore", env: envLimpo });
     filho.unref();
     return Promise.resolve(null);
   } catch (e) {
@@ -909,13 +976,19 @@ process.on("SIGINT", () => {
 (async function principal() {
   faxinaLog();
   if (!token) {
-    log("sem token ainda — assim funciona:");
-    log("  1) painel " + base.replace(/\/$/, "") + "/painel/  → aba Máquinas → 'gerar token' (aparece 1 vez)");
-    log("  2) ou baixe o seu cliente pronto direto do painel (botão gerar cliente) e dê dois cliques nele");
-    log("  depois da primeira vez o arquivo " + confPath + " guarda o token definitivo");
-    log("  (tudo o que acontecer fica escrito em " + LOG_PATH + ")");
-    await esperarEnter();
-    process.exit(2);
+    /* v3.99.0: o arquivo copiado sem a chave cai aqui. Antes o programa só imprimia
+       instruções e saía (exit 2) — sem janela, sem motivo claro. Agora mostra o estado
+       no painel local e fica tentando de 5 em 5 minutos: se a chave aparecer (conf
+       corrigido ou arquivo trocado), ele entra sozinho. */
+    const motivo = "sem chave — este arquivo foi copiado sem a chave do cliente; baixe um novo no painel (um cliente novo serve em várias máquinas)";
+    log("SEM CHAVE: nem chave no arquivo, nem token em " + confPath);
+    log("  → " + motivo);
+    estado.negado = motivo;
+    estado.negado_local = true;
+    iniciarPainel();
+    evocar({ tipo: "status", online: false, conectou_em: null, negado: motivo, negado_local: true });
+    conectar(); // o guarda do conectar() segura o laço com espera longa
+    return;
   }
   log("log do cliente em " + LOG_PATH);
   iniciarPainel();

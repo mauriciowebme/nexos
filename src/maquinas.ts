@@ -494,12 +494,14 @@ function fila(l: Ligacao, espera: number, cmd: string, bg = false) {
 }
 
 /* ------------------------------------------- chave assada no cliente (v3.7) --
-   O painel gera um exe com a chave UNICA colada no fim do arquivo (trailer
+   O painel gera um exe com a chave colada no fim do arquivo (trailer
    JSON + tamanho + magic). A chave: (a) pertence ao usuario que gerou;
-   (b) so abre o cano de maquina — jamais REST/chat/painel; (c) queima no
-   primeiro "oi" bem-sucedido e a maquina recebe entao a chave definitiva;
-   (d) morre em 24h se o arquivo nao for levado a nenhuma maquina; (e)
-   remover no painel corta na hora, ativada ou nao (depois de ativada =
+   (b) so abre o cano de maquina — jamais REST/chat/painel; (c) desde a v3.10
+   serve para VARIAS maquinas: cada uma ativa e recebe o token definitivo dela
+   (bloquear/apagar continua sendo por maquina); (d) vence em 1 ano, e cada
+   ativacao empurra o vencimento para +1 ano (T073, v3.99.0) — o cliente recoloca
+   a chave no exe a cada auto-update, entao o arquivo baixado continua copiavel;
+   (e) remover no painel corta na hora, ativada ou nao (depois de ativada =
    apaga a maquina inteira). NADA de autostart no boot: conecta quando o
    dono roda, reconecta enquanto aberto. */
 
@@ -649,10 +651,15 @@ async function receberOi(ws: WebSocket, oi: OiFrame, httpBase = ""): Promise<voi
         [ch.tenant, host, host, String(oi.os ?? "").slice(0, 40), String(oi.user ?? "").slice(0, 64), hashChave(tokenNovo)],
       );
       const nova = rMaq.rows[0]?.nova === true;
+      /* T073 (3.99.0): a chave do cliente é MULTI-máquina e não vence enquanto for usada.
+         Cada ativação empurra o vencimento para +1 ano — a mesma chave baixada hoje
+         continua servindo para copiar o exe em 2027/2028, desde que alguma máquina a use
+         uma vez por ano. Só a revogação no painel corta. */
       await q(
         `UPDATE chaves_cliente SET usada = true, host_ativado = COALESCE(host_ativado, $2),
-           ativacoes = ativacoes + $3 WHERE token_hash = $1`,
-        [hash, host, nova ? 1 : 0],
+           ativacoes = ativacoes + $3, expira_em = now() + make_interval(secs => $4)
+         WHERE token_hash = $1`,
+        [hash, host, nova ? 1 : 0, CHAVE_CLIENTE_SEG],
       );
       registro = { tenant: ch.tenant, host, nome: host };
       log(`maquinas: CLIENTE ATIVADO ${ch.tenant}|${host}${nova ? "" : " (reinstalação da mesma máquina)"}`);
