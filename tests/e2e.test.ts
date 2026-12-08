@@ -10,9 +10,10 @@
  * ÚLTIMO bloco.
  */
 import { inflateRawSync } from "node:zlib";
-import { execFileSync } from "node:child_process";
-import { readFileSync } from "node:fs";
+import { execFileSync, spawn } from "node:child_process";
+import { readFileSync, writeFileSync, mkdirSync, chmodSync, copyFileSync, truncateSync, rmSync, existsSync, statSync } from "node:fs";
 import { join } from "node:path";
+import { tmpdir } from "node:os";
 import test from "node:test";
 import assert from "node:assert/strict";
 
@@ -7172,6 +7173,212 @@ await bloco(t, "v3.6: máquinas por usuário — hub WS, pareamento, run, escopo
     await call("DELETE", `/conversas/${idA}`, { key: TESTKEY });
     await call("DELETE", `/conversas/${idB}`, { key: TESTKEY });
     f.fechar("v3.97 T072");
+  });
+
+  /* T069 (dono, 07/12): "pasta de anexo órfã é só lixo? pode limpar." — a retenção da v3.45
+     apagava a FICHA do anexo vencido e deixava o byte no volume: na produção de 07/12 eram 167
+     pastas para 81 fichas. Como NENHUMA rota lista o disco (todo acesso a anexo parte da ficha
+     e monta o caminho a partir dela), pasta sem ficha é arquivo que ninguém consegue abrir.
+     A regra passou a viver na faxina; este bloco prova as três situações que importam: órfã
+     parada morre, órfã recém-criada sobrevive (upload em andamento), pasta COM ficha não é
+     tocada nem se o byte estiver parado há um ano. */
+  await bloco(t, "v3.99: lixo de disco — pasta de anexo sem ficha morre na faxina", async () => {
+    const f = fiscal();
+    const CONTAINER = process.env.CONTAINER ?? "";
+    const sh = (cmd: string) => execFileSync("docker", ["exec", CONTAINER, "sh", "-c", cmd], { encoding: "utf8" });
+    const sufixo = String(Date.now()).slice(-6);
+    const raiz = "/app/dados/anexos/teste";
+    const orfa = `e2e-orfa-${sufixo}`;
+    const viva = `e2e-viva-${sufixo}`;
+
+    /* sobe um anexo pelo canal normal (a ficha nasce aqui, e a pasta junto) */
+    async function subir(nome: string, dados: Buffer): Promise<string> {
+      const id = `lixo${Date.now().toString(16)}${Math.random().toString(16).slice(2, 10)}`.replace(/[^A-Za-z0-9]/g, "").slice(0, 32);
+      const rr = await fetch(`${BASE}/anexos/enviar?${new URLSearchParams({ id, offset: "0", total: String(dados.length), nome, mime: "text/plain" })}`, {
+        method: "POST",
+        headers: { Authorization: "B" + "earer " + TESTKEY, "content-type": "application/octet-stream" },
+        body: new Uint8Array(dados),
+        signal: AbortSignal.timeout(60000),
+      });
+      f.check(`v3.99 subida de "${nome}" aceita`, rr.status === 201, rr.status);
+      return id;
+    }
+
+    /* 1) as três pastas do tenant: órfã parada desde janeiro, órfã recém-criada e uma com ficha
+           (o byte desta também é envelhecido de propósito, para provar que a ficha é o critério) */
+    sh(`mkdir -p ${raiz}/${orfa} && printf 'lixo que ninguem abre\\n' > ${raiz}/${orfa}/e2e-lixo.txt && touch -t 202501010000 ${raiz}/${orfa}/e2e-lixo.txt ${raiz}/${orfa}`);
+    sh(`mkdir -p ${raiz}/${viva} && printf 'upload em andamento\\n' > ${raiz}/${viva}/parcial.txt`);
+    const idComFicha = await subir(`e2e-com-ficha-${sufixo}.txt`, Buffer.from(`com ficha, byte parado ha um ano ${sufixo}\n`, "utf8"));
+    sh(`touch -t 202501010000 ${raiz}/${idComFicha}/* ${raiz}/${idComFicha}`);
+    const antes = sh(`ls -d ${raiz}/${orfa} ${raiz}/${viva} ${raiz}/${idComFicha} 2>/dev/null | wc -l`).trim();
+    f.check("v3.99 as três pastas existem antes da faxina", antes === "3", antes);
+
+    /* 2) POST /decay roda a MESMA faxina do loop de 60 min, no escopo do tenant */
+    let r = await call("POST", "/decay", { key: TESTKEY, corpo: {} });
+    f.check("v3.99 /decay devolve as pastas de lixo e os bytes liberados",
+      r.status === 200 && Number(r.json?.expurgo?.lixo_pastas) >= 1 && Number(r.json?.expurgo?.lixo_bytes) >= 10,
+      `${r.status} ${JSON.stringify(r.json?.expurgo ?? null).slice(0, 200)}`);
+
+    /* 3) a órfã velha sumiu do volume */
+    const sobraOrfa = sh(`find /app/dados/anexos -name "${orfa}" | head -1`).trim();
+    f.check("v3.99 a pasta sem ficha e parada morreu na faxina", sobraOrfa === "", sobraOrfa.slice(0, 160));
+
+    /* 4) a órfã RECÉM-CRIADA sobrevive: é o upload em andamento (a ficha nasce antes do bloco) */
+    const viveViva = sh(`ls -d ${raiz}/${viva} 2>/dev/null | wc -l`).trim();
+    f.check("v3.99 a pasta sem ficha mas recém-criada NÃO é tocada", viveViva === "1", viveViva);
+
+    /* 5) a pasta COM ficha não é tocada nem com o byte parado há um ano, e o download vive */
+    const viveFicha = sh(`ls -d ${raiz}/${idComFicha} 2>/dev/null | wc -l`).trim();
+    f.check("v3.99 a pasta que tem ficha sobrevive à varredura", viveFicha === "1", viveFicha);
+    r = await call("GET", `/anexos/${idComFicha}`, { key: TESTKEY });
+    f.check("v3.99 o anexo com ficha continua baixando depois da varredura", r.status === 200, `${r.status} ${r.texto.slice(0, 120)}`);
+
+    /* 6) rastro do teste: apaga o anexo pelo fluxo da tela (some ficha E bytes) e a pasta falsa */
+    await call("POST", "/arquivos/excluir", { key: TESTKEY, corpo: { ids: [idComFicha] } });
+    await call("DELETE", "/arquivos/lixeira", { key: TESTKEY });
+    sh(`rm -rf ${raiz}/${viva}`);
+    const sobra = sh(`find /app/dados/anexos -name "e2e-*-${sufixo}" | head -3`).trim();
+    f.check("v3.99 o teste não deixa rastro no volume", sobra === "", sobra.slice(0, 160));
+
+    f.fechar("lixo-disco-3.99");
+  });
+
+  /* T073 (3.99.0): o MESMO arquivo de cliente serve em VÁRIAS máquinas — inclusive depois
+     do auto-update. O defeito medido em 08/12 na produção: o binário servido por
+     /maquina/cliente/ é genérico (sem a chave no fim), e o auto-update trocava o exe em
+     disco justamente por ele; a chave sumia e a cópia para outra máquina nunca mais
+     ativava ("só funciona se eu baixar um novo"). O conserto: o cliente guarda a chave no
+     conf e recoloca no arquivo novo antes da troca; o servidor empurra o vencimento da
+     chave a cada ativação. */
+  await bloco(t, "v3.99: cliente copiado — mesmo arquivo serve em várias máquinas", async () => {
+    const f = fiscal();
+    const sufixo = String(Date.now()).slice(-6);
+    const raiz = join(tmpdir(), `e2e-cliente-${sufixo}`);
+    mkdirSync(raiz, { recursive: true });
+    const filhos: any[] = [];
+
+    /** lê o rodapé de chave de um binário do cliente (formato do rodapé: JSON + tamanho + MRQK) */
+    function chaveNoArquivo(caminho: string): { magic: string; chave: string } {
+      const b = readFileSync(caminho);
+      const fim = b.subarray(Math.max(0, b.length - 8));
+      const magic = fim.subarray(4).toString("ascii");
+      if (magic !== "MRQK") return { magic, chave: "" };
+      const tam = fim.readUInt32BE(0);
+      try {
+        const o = JSON.parse(b.subarray(b.length - 8 - tam, b.length - 8).toString("utf8"));
+        return { magic, chave: String(o?.k ?? "") };
+      } catch {
+        return { magic, chave: "" };
+      }
+    }
+
+    /* 1) baixa o cliente Linux pelo painel, como a tela faz: bilhete → download */
+    const bil = await call("POST", "/maquinas/cliente/linux/bilhete", { key: TESTKEY, corpo: {} });
+    const baixado = join(raiz, "nexos-cliente-linux");
+    const resp = await fetch(`${BASE}${String(bil.json?.url ?? "")}`, { signal: AbortSignal.timeout(180000) });
+    writeFileSync(baixado, Buffer.from(await resp.arrayBuffer()));
+    chmodSync(baixado, 0o755);
+    const doPainel = chaveNoArquivo(baixado);
+    f.check("v3.99 o cliente baixado do painel vem com a chave colada no fim do arquivo",
+      doPainel.magic === "MRQK" && doPainel.chave.length >= 20,
+      `${doPainel.magic} ${doPainel.chave ? "chave ok" : "SEM chave"}`);
+
+    async function esperarOnline(host: string, ms = 45000) {
+      const t0 = Date.now();
+      while (Date.now() - t0 < ms) {
+        const r = await call("GET", "/maquinas", { key: TESTKEY });
+        const m = (r.json?.maquinas ?? []).find((x: any) => x.host === host);
+        if (m?.online) return m;
+        await new Promise((res) => setTimeout(res, 400));
+      }
+      return null;
+    }
+    function subir(caminho: string, home: string, host: string, env: Record<string, string> = {}) {
+      mkdirSync(home, { recursive: true });
+      const p = spawn(caminho, ["--url", BASE, "--host", host, "--sem-janela"], {
+        env: { ...process.env, HOME: home, ...env },
+        stdio: "ignore",
+      });
+      filhos.push(p);
+      return p;
+    }
+    function derrubar() {
+      for (const p of filhos.splice(0)) {
+        try { p.kill("SIGKILL"); } catch { /* já foi */ }
+      }
+      // o update RELANÇA o cliente num processo próprio: matar o pai não mata o filho
+      try { execFileSync("pkill", ["-9", "-f", raiz], { stdio: "ignore" }); } catch { /* nenhum */ }
+    }
+    const conf = (home: string) => {
+      try { return JSON.parse(readFileSync(join(home, ".nexos-maquina.json"), "utf8")); } catch { return {}; }
+    };
+
+    /* 2) máquina A ativa com o arquivo baixado */
+    const hostA = `e2e-copia-a-${sufixo}`;
+    const hostB = `e2e-copia-b-${sufixo}`;
+    subir(baixado, join(raiz, "pc-a"), hostA);
+    const a = await esperarOnline(hostA);
+    f.check("v3.99 a primeira máquina ativa com o arquivo baixado", !!a, hostA);
+    derrubar();
+
+    /* 3) CÓPIA do mesmo arquivo em outro HOME e outro hostname: ativa sozinha */
+    const copiado = join(raiz, "nexos-cliente-linux-copia");
+    copyFileSync(baixado, copiado);
+    chmodSync(copiado, 0o755);
+    subir(copiado, join(raiz, "pc-b"), hostB);
+    const b = await esperarOnline(hostB);
+    f.check("v3.99 o MESMO arquivo copiado ativa numa segunda máquina", !!b, hostB);
+    const lista = (await call("GET", "/maquinas", { key: TESTKEY })).json?.maquinas ?? [];
+    const hosts = lista.map((x: any) => String(x.host));
+    f.check("v3.99 as duas máquinas ficam registradas na mesma conta", hosts.includes(hostA) && hosts.includes(hostB), hosts.filter((h: string) => h.includes(sufixo)).join(","));
+    f.check("v3.99 o cliente guarda a chave do cliente no conf (é o que sobrevive à atualização)",
+      String(conf(join(raiz, "pc-b")).chave ?? "") === doPainel.chave, String(conf(join(raiz, "pc-b")).chave ?? "vazio").slice(0, 40));
+    derrubar();
+
+    /* 4) ATUALIZAÇÃO preserva a chave: parte de uma cópia SEM chave no arquivo (o estado em
+          que a produção ficou) e com a chave só no conf; o update precisa recolá-la no exe */
+    const semChave = join(raiz, "nexos-cliente-sem-chave");
+    copyFileSync(baixado, semChave);
+    chmodSync(semChave, 0o755);
+    const tamRodape = readFileSync(semChave).readUInt32BE(statSync(semChave).size - 8);
+    truncateSync(semChave, statSync(semChave).size - 8 - tamRodape);
+    const antesDoUpdate = chaveNoArquivo(semChave);
+    f.check("v3.99 ponto de partida do teste de atualização: arquivo SEM chave",
+      antesDoUpdate.magic !== "MRQK", antesDoUpdate.magic);
+    const homeC = join(raiz, "pc-c");
+    mkdirSync(homeC, { recursive: true });
+    writeFileSync(join(homeC, ".nexos-maquina.json"), JSON.stringify({ chave: doPainel.chave, url: BASE }, null, 2));
+    const hostC = `e2e-copia-c-${sufixo}`;
+    subir(semChave, homeC, hostC, { NEXOS_CLIENTE_VERSAO: "0.0.1" }); // finge versão velha → atualiza de verdade
+    const c = await esperarOnline(hostC);
+    f.check("v3.99 máquina com a chave só no conf ativa (sem chave dentro do arquivo)", !!c, hostC);
+    let depois: { magic: string; chave: string } = { magic: "", chave: "" };
+    for (let i = 0; i < 60; i++) {
+      await new Promise((res) => setTimeout(res, 1000));
+      depois = chaveNoArquivo(semChave);
+      if (depois.magic === "MRQK") break;
+    }
+    f.check("v3.99 o auto-update RECOLOU a chave no arquivo novo", depois.magic === "MRQK" && depois.chave === doPainel.chave, depois.magic);
+    derrubar();
+
+    /* 5) o arquivo que passou pela atualização continua copiável: terceira máquina ativa com ele */
+    const aposUpdate = join(raiz, "nexos-cliente-pos-update");
+    copyFileSync(semChave, aposUpdate);
+    chmodSync(aposUpdate, 0o755);
+    const hostD = `e2e-copia-d-${sufixo}`;
+    subir(aposUpdate, join(raiz, "pc-d"), hostD);
+    const d = await esperarOnline(hostD);
+    f.check("v3.99 depois da atualização o arquivo AINDA serve para outra máquina", !!d, hostD);
+    derrubar();
+
+    /* 6) rastro: apaga as máquinas criadas e a pasta de trabalho */
+    for (const h of [hostA, hostB, hostC, hostD]) await call("DELETE", `/maquinas/${encodeURIComponent(h)}`, { key: TESTKEY });
+    const sobrou = ((await call("GET", "/maquinas", { key: TESTKEY })).json?.maquinas ?? [])
+      .filter((x: any) => String(x.host).includes(sufixo)).length;
+    f.check("v3.99 o teste não deixa máquina para trás", sobrou === 0, sobrou);
+    try { rmSync(raiz, { recursive: true, force: true }); } catch { /* já foi */ }
+
+    f.fechar("cliente-copia-3.99");
   });
 
   await bloco(t, "freio de força bruta (último: bloqueia o IP)", async () => {
