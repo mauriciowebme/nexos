@@ -117,10 +117,23 @@ que o segredo some da tela, não que a escrita é idempotente.
 
 ## 9. Estado da suíte hoje
 
-**Rodada inteira em uma chamada: 61 blocos, 62 testes, 1019 checagens, `fail 0`, 786 s** (medido em
-04/12/2026, v3.97.0, volume novo depois de `scripts/up-test.sh`, log `/tmp/suite397.log`). Antes da
-v3.97 a rodada era 60 blocos / 1011 checagens / 683 s (v3.96.0) — o bloco novo `v3.97 T072` soma
-8 checagens e o custo dele é ~1,4 s.
+**Rodada mais recente (08/12/2026, v3.99.0): 63 blocos, 65 testes, 1040 checagens, `fail 0`** — rodada em
+**duas metades** por `SO_BLOCOS` (31 + 32 blocos; 414,6 s + 181,4 s = 596 s de runner; logs
+`e2e_h1.log` / `e2e_h2.log` no cache de scratch), cada metade em volume novo depois de
+`scripts/up-test.sh`. Antes delas, no mesmo dia: 62 blocos / 1030 checagens (439 s + 166 s); 07/12: 61
+blocos / 62 testes / `fail 0` em 623,7 s (v3.98.0 — a rodada não contou as checagens no log); 04/12: 61
+blocos / 1019 checagens / 786 s em uma chamada só (v3.97.0, log `/tmp/suite397.log`) e 60 blocos / 1011
+checagens / 683 s (v3.96.0). Os dois blocos novos da 3.99 somam **18 checagens**: `v3.99: lixo de disco`
+(8, ~3 s) e `v3.99: cliente copiado` (10, ~15 s).
+
+> **Como dividir sem errar (pegadinha medida em 07/12, re-medida em 08/12 com 63 blocos):** dezenas de nomes
+> de bloco **têm vírgula**, e
+> `SO_BLOCOS` é separado por vírgula — colar a lista de nomes completos parte o filtro. Receita: extrair os
+> nomes (`grep -o 'bloco(t, "[^"]*"' tests/e2e.test.ts`), cortar na primeira vírgula e, de cada um, pegar o
+> **menor prefixo único** no conjunto; o `freio de força bruta` fica
+> sempre na segunda metade, porque ele bloqueia o IP e tem de ser o último. Guardar os dois filtros em
+> arquivo (`h1.txt` / `h2.txt`) e conferir: nenhum filtro pode conter vírgula. Em 08/12 a conta saiu
+> 31 + 32 blocos com a primeira metade mais lenta (414 s contra 181 s) — metade não é metade de tempo.
 
 **Camada nova fora da suíte de contrato: o estado do chat.** `npm run test:conversa` (compile próprio
 em `tsconfig.conversa.json`, sem React e sem rede) roda `tests/conversa.test.ts` — **5 testes** que
@@ -184,6 +197,48 @@ de terminal cortava em 600 s; hoje a rodada inteira cabe em uma chamada só.
   `#/painel` cai no Chat. A captura direta do daemon travou por timeout (duas tentativas); a imagem
   entregue é o DOM real serializado renderizado com o CSS do build (`left` idêntico, zero injeção na
   tela viva).
+
+### 9.4 O que a v3.99 acrescentou (medido 07/12)
+
+- **`v3.99: lixo de disco — pasta de anexo sem ficha morre na faxina` (8 checagens, ~3 s)**: é o primeiro
+  teste que olha o **volume**, não a resposta HTTP. Monta três pastas em `dados/anexos/teste` dentro do
+  container (uma órfã com `mtime` de janeiro, uma órfã recém-criada, e uma pasta de anexo subido pela API
+  com o byte envelhecido à mão), chama `POST /decay` e cobra: a órfã parada **sumiu do disco**, a recém-criada
+  **sobreviveu** (upload em andamento), a que tem ficha **sobreviveu** e o `GET /anexos/:id` continua 200, e
+  `expurgo.lixo_pastas ≥ 1` com `lixo_bytes` condizente. No fim apaga o próprio anexo pelo fluxo da tela
+  (`/arquivos/excluir` + esvaziar lixeira) e exige **zero rastro** no volume — se a limpeza do disco falhar,
+  o rastro reprova.
+- **Exige `CONTAINER`** (mesma regra dos blocos que mexem no container): sem ela o `docker exec` virou
+  ruído e o bloco tem de se declarar não executável, nunca verde falso.
+- **Por que este bloco era necessário:** até aqui nenhuma checagem provava o que acontecia com o **byte**
+  depois que a ficha morria — a retenção da v3.45 apagava a linha e o arquivo ficava, e a suíte continuava
+  verde porque o arquivo sem ficha é invisível para todas as rotas. Teste de disco é a única forma de pegar
+  o lixo que não tem porta de entrada.
+- **O corte de idade (8 dias = `arquivosDias + 1`) é o que o bloco exercita**, não um valor fixo: a órfã
+  nova de janeiro morre, a de hoje não.
+
+### 9.5 O que a v3.99 acrescentou no cliente de máquina (medido 08/12)
+
+- **`v3.99: cliente copiado — mesmo arquivo serve em várias máquinas` (10 checagens, ~15 s)**: o único
+  bloco da suíte que roda o **binário de verdade** do cliente (Linux, baixado do painel pelo caminho da
+  tela: `POST /maquinas/cliente/linux/bilhete` → `GET` do bilhete). Ele prova, em sequência: o arquivo
+  baixado tem o rodapé `MRQK` com a chave; a máquina A ativa com ele; uma **cópia** do mesmo arquivo (outro
+  `HOME`, outro `--host`) ativa sozinha e as duas ficam na mesma conta; o conf guarda a chave do cliente;
+  partindo de um arquivo **sem** chave (o estado em que a produção ficou) com a chave só no conf, a máquina C
+  ativa; o auto-update — forçado com `NEXOS_CLIENTE_VERSAO=0.0.1`, que finge versão velha — **recola a
+  chave** no arquivo novo; e esse arquivo pós-update ainda ativa uma quarta máquina. No fim apaga as
+  máquinas criadas e confere que não sobrou nenhuma.
+- **Por que ele precisou existir:** nenhum bloco tocava o cliente real — os blocos de máquina usam um
+  cliente **falso** (script) que nunca passou pelo auto-update. O defeito de 08/12 ("copiar o cliente para
+  outra máquina não funciona") vivia justamente no arquivo em disco, e a suíte ficava verde.
+- **Cuidados que o bloco toma:** cada execução usa `HOME` próprio (o cliente guarda o token e a chave em
+  `~/.nexos-maquina.json`, nunca ao lado do exe), hostnames próprios (`--host e2e-…`) e `--sem-janela` (sem
+  abrir navegador no host de teste). Como o update **relança** o cliente num processo separado, o bloco
+  mata por `pkill -9 -f <pasta do teste>` — `child.kill()` sozinho deixa o sucessor vivo.
+- **O que ficou medido no caminho:** o cliente atualiza **antes** de conectar (o boot faz
+  `await verificarAtualizacao(); conectar();`), e o processo filho herdava `NEXOS_CLIENTE_VERSAO` — com a
+  versão forçada, o sucessor se via velho de novo e rebaixava 120 MB em loop. `relancar` agora descarta
+  essas duas variáveis.
 
 Histórico 03/12/2026 (v3.92.1) — 57 blocos nomeados (o runner reporta `tests N+1` porque conta o teste-raiz da suíte junto), **911 checagens**
 **medidas em 03/12/2026 (v3.92.1), nas quatro partes abaixo: 377 + 228 + 213 + 93, `fail 0` em todas** (logs
