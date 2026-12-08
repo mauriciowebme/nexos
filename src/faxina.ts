@@ -11,6 +11,9 @@
  *     esquecido por um ano (configurável) morre. Chunks VIVOS do mesmo doc impedem
  *     o expurgo (bool_and), e o marco usado é o archived_at MAIS RECENTE do doc
  *     (revivals parciais renovaem o relógio).
+ *  3. v3.99 — LIXEIRA da tela Arquivos (30 dias) e PASTA DE ANEXO SEM FICHA parada além da
+ *     janela de retenção. A ficha é a única porta de entrada do arquivo; sem ela o byte no
+ *     volume é ilegível por qualquer rota, então é lixo de disco e some junto.
  *
  * Nada aqui corre sozinho em request de leitura: só no loop periódico e no
  * POST /decay (que sempre foi "forçar agora").
@@ -22,6 +25,7 @@ import { q, tx } from "./db";
 import { lerEsquecimento } from "./esquecimento";
 import { recarregarUsuarios } from "./usuarios";
 import { expurgarLixeira } from "./arquivos"; // v3.85: lixeira da tela Arquivos morre em 30 dias
+import { varrerLixoDeDisco } from "./anexos"; // v3.99: pasta de anexo sem ficha é lixo de volume
 
 export type FaxinaResultado = {
   usuarios_apagados: string[];
@@ -30,6 +34,9 @@ export type FaxinaResultado = {
   /* v3.85: o que a LIXEIRA da tela Arquivos perdeu (30 dias) */
   lixeira_arquivos: number;
   lixeira_pastas: number;
+  /* v3.99: pastas de anexo SEM ficha que o volume perdeu (e os bytes liberados) */
+  lixo_pastas: number;
+  lixo_bytes: number;
 };
 
 /** Expurgo físico do tenant inteiro. Tx única: ou sai tudo, não sai nada. */
@@ -76,7 +83,7 @@ async function apagarTenant(nome: string): Promise<void> {
 export async function faxina(tenant?: string | null): Promise<FaxinaResultado> {
   const { efetivos } = await lerEsquecimento();
   const alvo = tenant !== null && tenant !== undefined ? tenant : null;
-  const resultado: FaxinaResultado = { usuarios_apagados: [], docs_expurgados: 0, chunks_expurgados: 0, lixeira_arquivos: 0, lixeira_pastas: 0 };
+  const resultado: FaxinaResultado = { usuarios_apagados: [], docs_expurgados: 0, chunks_expurgados: 0, lixeira_arquivos: 0, lixeira_pastas: 0, lixo_pastas: 0, lixo_bytes: 0 };
 
   // 1) contas agendadas vencidas
   const venc = await q<{ nome: string }>(
@@ -143,6 +150,14 @@ export async function faxina(tenant?: string | null): Promise<FaxinaResultado> {
   resultado.lixeira_arquivos = lixo.arquivos;
   resultado.lixeira_pastas = lixo.pastas;
 
+  // 4) v3.99 — LIXO DE DISCO: pasta de anexo sem ficha. A retenção da v3.45 matava a ficha e
+  //    esquecia o byte no volume (167 pastas × 81 fichas na produção de 07/12). Regra ÚNICA no
+  //    sistema: pasta parada além da janela de retenção e sem linha em `anexos_maquina` morre —
+  //    é o mesmo byte que nenhuma rota consegue abrir, porque todo acesso parte da ficha.
+  const lixoDisco = await varrerLixoDeDisco(alvo);
+  resultado.lixo_pastas = lixoDisco.pastas;
+  resultado.lixo_bytes = lixoDisco.bytes;
+
   void CONFIG; // (defaults já entram via lerEsquecimento; mantém o import útil se a política mudar)
   return resultado;
 }
@@ -155,11 +170,15 @@ export function iniciarFaxinaLoop(onUsuarioApagou: (nomes: string[]) => void): v
   timer = setInterval(async () => {
     try {
       const r = await faxina();
-      if (r.usuarios_apagados.length || r.docs_expurgados || r.lixeira_arquivos || r.lixeira_pastas) {
+      if (r.usuarios_apagados.length || r.docs_expurgados || r.lixeira_arquivos || r.lixeira_pastas || r.lixo_pastas) {
         if (r.usuarios_apagados.length) onUsuarioApagou(r.usuarios_apagados);
+        const extras = [
+          r.docs_expurgados ? `${r.docs_expurgados} doc(s) arquivado(s) apagado(s)` : "",
+          r.lixeira_arquivos || r.lixeira_pastas ? `lixeira: ${r.lixeira_arquivos} arquivo(s)/${r.lixeira_pastas} pasta(s)` : "",
+          r.lixo_pastas ? `lixo de disco: ${r.lixo_pastas} pasta(s) sem ficha, ${(r.lixo_bytes / 1_048_576).toFixed(1)} MB liberados` : "",
+        ].filter(Boolean).join(", ");
         process.stdout.write(
-          `[nexos] faxina: ${r.usuarios_apagados.length} conta(s), ${r.docs_expurgados} doc(s) arquivado(s) apagado(s)` +
-            `${r.lixeira_arquivos || r.lixeira_pastas ? `, lixeira: ${r.lixeira_arquivos} arquivo(s)/${r.lixeira_pastas} pasta(s)` : ""}\n`,
+          `[nexos] faxina: ${r.usuarios_apagados.length} conta(s)` + (extras ? `, ${extras}` : "") + "\n",
         );
       }
     } catch (e) {

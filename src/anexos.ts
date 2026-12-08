@@ -166,6 +166,73 @@ export async function iniciarAnexos(): Promise<void> {
   await q(`DELETE FROM ${TABELA} WHERE NOT completo AND atualizado_em < now() - interval '7 days'`);
 }
 
+/**
+ * v3.99 (dono, 07/12) — LIXO DE DISCO: pasta de anexo que ficou SEM ficha.
+ *
+ * A retenção acima sempre apagou a ficha vencida (`DELETE FROM anexos_maquina`) e nunca o
+ * byte: o registro morria em `arquivosDias` e a pasta continuava no volume para sempre. Na
+ * produção de 07/12 eram 167 pastas no disco contra 81 fichas — 86 órfãs, ~15 MB, e o mesmo
+ * buraco existia para conta apagada antes da correção da v3.85.
+ *
+ * Por que é lixo de verdade: **nada neste sistema lista o disco**. Todo acesso a anexo
+ * (`abrirAnexo`, `estadoDoEnvio`, `copiarAnexo`, `trocarNomeArquivo`, download) parte da
+ * ficha e usa o caminho que ela monta — sem linha na tabela, aquele byte é ilegível por
+ * definição: não aparece na tela Arquivos, não baixa, não é citado em conversa. Só ocupa disco.
+ *
+ * Guarda da idade: a pasta tem que estar parada há mais que a janela de retenção (+1 dia).
+ * Envio em andamento é seguro porque a ficha nasce ANTES do primeiro bloco (`abrirEnvio`
+ * insere a linha, `gravarBloco` cria a pasta) — pasta sem ficha nunca é upload vivo.
+ */
+export async function varrerLixoDeDisco(
+  alvo: string | null,
+  dias = CONFIG.arquivosDias + 1,
+): Promise<{ pastas: number; bytes: number }> {
+  const saida = { pastas: 0, bytes: 0 };
+  const limite = Date.now() - Math.max(1, dias) * 86_400_000;
+  let tenants: string[];
+  try {
+    tenants = alvo
+      ? [pastaDe(alvo)]
+      : (await fsp.readdir(RAIZ, { withFileTypes: true }))
+          .filter((e) => e.isDirectory())
+          .map((e) => e.name);
+  } catch {
+    return saida; // volume não montado / raiz ausente: nada a varrer
+  }
+  for (const t of tenants) {
+    const dirTenant = path.join(RAIZ, t);
+    let ids: string[];
+    try {
+      ids = (await fsp.readdir(dirTenant, { withFileTypes: true }))
+        .filter((e) => e.isDirectory() && /^[A-Za-z0-9_.-]{1,64}$/.test(e.name))
+        .map((e) => e.name);
+    } catch {
+      continue; // conta sem pasta (ou sem permissão): pula, não aborta a faxina
+    }
+    if (!ids.length) continue;
+    const r = await q<{ id: string }>(`SELECT id FROM ${TABELA} WHERE id = ANY($1::text[])`, [ids]).catch(() => null);
+    if (!r) continue; // banco indisponível: SEM fichas lidas, apagar seria às cegas
+    const fichas = new Set(r.rows.map((x) => String(x.id)));
+    for (const id of ids) {
+      if (fichas.has(id)) continue;
+      const dir = path.join(dirTenant, id);
+      let idade = await fsp.stat(dir).then((s) => s.mtimeMs).catch(() => Number.POSITIVE_INFINITY);
+      let bytes = 0;
+      for (const nome of await fsp.readdir(dir).catch(() => [] as string[])) {
+        const s = await fsp.stat(path.join(dir, nome)).catch(() => null);
+        if (!s) continue;
+        bytes += s.size;
+        if (s.mtimeMs > idade) idade = s.mtimeMs;
+      }
+      if (idade > limite) continue;
+      await fsp.rm(dir, { recursive: true, force: true }).catch(() => undefined);
+      saida.pastas += 1;
+      saida.bytes += bytes;
+    }
+  }
+  return saida;
+}
+
 async function raizGravavel(): Promise<string> {
   const tentar = async (dir: string): Promise<boolean> => {
     try {
