@@ -603,39 +603,51 @@ function fecharJanelasNexos() {
 const PAINEL_HTML = "<!doctype html><html lang=pt-br><head><meta charset=utf-8>" +
 "<meta name=viewport content='width=device-width,initial-scale=1'>" +
 "<title>nexos · cliente</title><style>" +
-":root{color-scheme:dark}*{box-sizing:border-box}body{margin:0;font:13px/1.4 system-ui,Segoe UI,Roboto,sans-serif;background:radial-gradient(1200px 600px at 70% -10%,#123 0,#0b1020 55%,#090d18 100%);color:#dbe4f3;min-height:100vh}" +
-"header{display:flex;align-items:center;gap:10px;padding:10px 18px;border-bottom:1px solid #1c2740}" +
-"header .logo{width:18px;height:18px;flex:none}h1{font-size:14px;margin:0;font-weight:600}header .dir{margin-left:auto;font-size:11.5px;color:#8fa1c0;text-align:right}" +
-"main{display:grid;grid-template-columns:repeat(auto-fit,minmax(300px,1fr));gap:10px;padding:12px 18px;max-width:1100px;margin:0 auto}" +
-"section{background:#10182bcc;border:1px solid #1e2a47;border-radius:12px;padding:10px 14px}" +
-"h2{font-size:10.5px;text-transform:uppercase;letter-spacing:.08em;color:#8fa1c0;margin:0 0 6px}" +
-".dot{display:inline-block;width:9px;height:9px;border-radius:50%;margin-right:7px;background:#666}" +
-".dot.on{background:#3ddc84;box-shadow:0 0 10px #3ddc8480}.dot.off{background:#ff5d5d;box-shadow:0 0 10px #ff5d5d80}.dot.meio{background:#f0b429}" +
-".linha{display:flex;align-items:center;gap:7px;font-size:14px}" +
-".sub{color:#8fa1c0;font-size:11.5px;margin-top:3px}" +
-".grade{display:grid;grid-template-columns:1fr 1fr;gap:2px 12px;font-size:12px}.k{color:#8fa1c0}.v{font-weight:600;word-break:break-all}" +
-".bar{height:8px;background:#1c2740;border-radius:6px;overflow:hidden;margin-top:8px}.bar i{display:block;height:100%;width:0%;background:linear-gradient(90deg,#4f8cff,#3ddc84);transition:width .3s}" +
-".atv{grid-column:1/-1}.atv-h{display:flex;align-items:center;justify-content:space-between;gap:10px;margin-bottom:6px}.atv-h h2{margin:0}" +
-".tabs{display:flex;gap:2px;background:#0a0f1e;border:1px solid #1e2a47;border-radius:8px;padding:2px}" +
-".tab{font:inherit;font-size:11.5px;color:#8fa1c0;background:transparent;border:0;border-radius:6px;padding:3px 10px;cursor:pointer}" +
-".tab[aria-selected=true]{background:#1c2740;color:#dbe4f3;font-weight:600}" +
-".atv-box{height:168px;overflow:auto;overscroll-behavior:contain}.atv-box[hidden]{display:none}" +
-"table{width:100%;border-collapse:collapse;font-size:12px}td,th{padding:3px 6px;text-align:left;border-bottom:1px solid #1c2740}th{color:#8fa1c0;font-weight:500;font-size:11px;position:sticky;top:0;background:#10182b}" +
-".ok{color:#3ddc84}.ruim{color:#ff5d5d}pre{margin:0;background:#0a0f1e;border-radius:8px;padding:8px 10px;font-size:11px;color:#aebcd8;white-space:pre-wrap;word-break:break-word}" +
-"footer{padding:4px 18px 12px;font-size:10.5px;color:#5f6f90;text-align:center}" +
+":root{color-scheme:dark;--fundo:#0e131b;--cartao:#161e2a;--borda:#2b384b;--texto:#e4ebf6;--suave:#a3b2c7;--azul:#8cb9ff;--verde:#64dca5;--vermelho:#ffa0a6}" +
+"*{box-sizing:border-box}body{margin:0;font:13px/1.4 system-ui,Segoe UI,Roboto,sans-serif;background:var(--fundo);color:var(--texto)}" +
+"header{background:#121923;border-bottom:1px solid var(--borda)}.cabecalho,main,footer{max-width:1100px;margin:0 auto}" +
+".cabecalho{display:flex;align-items:center;flex-wrap:wrap;gap:6px 10px;padding:10px 18px}" +
+".logo{width:28px;height:28px;flex:none;padding:4px;background:#1e2d43;border-radius:8px}" +
+"h1{font-size:16px;margin:0;font-weight:650}h1 span{margin-left:8px;color:var(--suave);font-size:12px;font-weight:400}" +
+".dir{margin-left:auto;color:var(--suave);font-size:12px;font-variant-numeric:tabular-nums}" +
+"main{display:grid;grid-template-columns:minmax(0,1.08fr) minmax(0,1fr);gap:12px;padding:14px 18px 10px}" +
+"section{min-width:0;background:var(--cartao);border:1px solid var(--borda);border-radius:12px;padding:12px 14px}" +
+"h2{margin:0 0 8px;font-size:12px;font-weight:650;color:var(--suave)}" +
+".linha{display:flex;align-items:center;gap:8px;font-size:15px;overflow-wrap:anywhere}" +
+".dot{width:8px;height:8px;flex:none;border-radius:50%;background:var(--suave)}" +
+".dot.on{background:var(--verde);box-shadow:0 0 0 3px #64dca520}.dot.off{background:var(--vermelho);box-shadow:0 0 0 3px #ffa0a620}" +
+".sub{color:var(--suave);font-size:12px;margin-top:3px;overflow-wrap:anywhere}.sub:empty{display:none}#negado{color:var(--vermelho)}" +
+".atualizacao{margin-top:10px;padding-top:8px;border-top:1px solid var(--borda);font-size:12px;overflow-wrap:anywhere}" +
+".atualizacao strong{margin-right:8px;font-weight:600}#up{color:var(--suave);font-variant-numeric:tabular-nums}" +
+".bar{height:5px;margin-top:7px;background:var(--borda);border-radius:8px;overflow:hidden}" +
+".bar i{display:block;height:100%;width:0;background:var(--azul);border-radius:inherit}" +
+"@media(prefers-reduced-motion:no-preference){.bar i{transition:width .3s}}" +
+".grade{display:grid;grid-template-columns:max-content minmax(0,1fr);gap:4px 14px}.k{color:var(--suave)}.v{font-weight:550;overflow-wrap:anywhere}" +
+".atv{grid-column:1/-1}.atv-h{display:flex;align-items:center;justify-content:space-between;gap:10px;margin-bottom:8px}.atv-h h2{margin:0}" +
+".tabs{display:flex;gap:2px;background:var(--fundo);border:1px solid var(--borda);border-radius:8px;padding:2px}" +
+".tab{font:inherit;font-size:12px;font-weight:600;color:var(--suave);background:transparent;border:0;border-radius:5px;padding:4px 10px;cursor:pointer}" +
+".tab:hover{color:var(--texto)}.tab[aria-selected=true]{background:#243853;color:#dceaff}.tab:focus-visible{outline:2px solid var(--azul);outline-offset:-2px}" +
+".atv-box{height:168px;overflow:auto;overscroll-behavior:contain;background:var(--fundo);border:1px solid var(--borda);border-radius:8px}.atv-box[hidden]{display:none}" +
+"table{width:100%;border-spacing:0;font-size:12px}td,th{padding:5px 10px;text-align:left;border-bottom:1px solid var(--borda)}" +
+"th{position:sticky;top:0;background:#1c2635;color:var(--suave);font-weight:600}td{overflow-wrap:anywhere}tbody tr:last-child td{border-bottom:0}" +
+"th:first-child,th:nth-child(n+3){width:1%;white-space:nowrap}td:first-child,td:nth-child(n+3){font-variant-numeric:tabular-nums;white-space:nowrap}" +
+"th:nth-child(n+3),td:nth-child(n+3){text-align:right}.vazio{color:var(--suave);text-align:left}" +
+".ok{color:var(--verde)}.ruim{color:var(--vermelho)}pre{margin:0;padding:8px 10px;font:12px/1.45 ui-monospace,Consolas,monospace;color:#c2cfe1;white-space:pre-wrap;overflow-wrap:anywhere}" +
+"footer{padding:0 18px 12px;font-size:12px;color:var(--suave);text-align:center}" +
+"@media(max-width:599px){main{grid-template-columns:minmax(0,1fr)}.cabecalho,main,footer{padding-left:12px;padding-right:12px}}" +
 "</style></head><body>" +
-"<header><svg class=logo viewBox='0 0 20 20' aria-hidden='true'><circle cx='10' cy='10' r='3' fill='#4f8cff'/><circle cx='10' cy='10' r='7.5' fill='none' stroke='#3ddc84' stroke-width='1.2' opacity='.7'/></svg><h1>nexos — cliente da máquina</h1><div class=dir id=dir></div></header>" +
+"<header><div class=cabecalho><svg class=logo viewBox='0 0 20 20' aria-hidden='true'><circle cx='10' cy='10' r='3' fill='#8cb9ff'/><circle cx='10' cy='10' r='7.5' fill='none' stroke='#64dca5' stroke-width='1.2'/></svg><h1>nexos <span>Cliente da máquina</span></h1><div class=dir id=dir></div></div></header>" +
 "<main>" +
-"<section><h2>Conexão</h2><div class=linha><i class='dot off' id=dot></i><b id=ctxt>carregando…</b></div><div class=sub id=quando></div><div class=sub id=negado style='color:#ff8d8d'></div></section>" +
+"<section><h2>Conexão</h2><div class=linha><i class=dot id=dot aria-hidden=true></i><b id=ctxt>carregando…</b></div><div class=sub id=quando></div><div class=sub id=negado></div>" +
+"<div class=atualizacao><strong>Atualização</strong><span id=up>—</span><div class=bar id=wrapbar hidden><i id=fill></i></div></div></section>" +
 "<section><h2>Máquina</h2><div class=grade id=mach></div></section>" +
-"<section><h2>Atualização</h2><div class=sub id=up style='margin-top:0'>—</div><div class=bar id=wrapbar style=display:none><i id=fill></i></div></section>" +
 "<section class=atv><div class=atv-h><h2>Atividade</h2><div class=tabs role=tablist aria-label='Atividade'>" +
 "<button class=tab role=tab aria-selected=true aria-controls=pane-comandos id=tb-comandos>Comandos</button>" +
 "<button class=tab role=tab aria-selected=false aria-controls=pane-log id=tb-log>Log</button></div></div>" +
-"<div class=atv-box id=pane-comandos role=tabpanel aria-labelledby=tb-comandos><table><thead><tr><th>hora</th><th>rótulo</th><th>exit</th><th>bytes</th></tr></thead><tbody id=cms><tr><td colspan=4 style='color:#5f6f90'>nada ainda</td></tr></tbody></table></div>" +
+"<div class=atv-box id=pane-comandos role=tabpanel aria-labelledby=tb-comandos><table><thead><tr><th>Hora</th><th>Rótulo</th><th>Exit</th><th>Bytes</th></tr></thead><tbody id=cms><tr><td class=vazio colspan=4>Nenhum comando recebido</td></tr></tbody></table></div>" +
 "<div class=atv-box id=pane-log role=tabpanel aria-labelledby=tb-log hidden><pre id=lg></pre></div>" +
 "</section>" +
-"</main><footer>Página local deste cliente (só este computador a enxerga). A janela de terminal continua funcionando por baixo.</footer>" +
+"</main><footer>Painel local · Disponível apenas neste computador</footer>" +
 "<script>" +
 "function hora(s){return s? new Date(s).toLocaleTimeString('pt-BR'):''}" +
 "function tempoDaUltima(e){if(!ultimo.host||!e.ultima_tentativa)return'';var s=Math.max(0,Math.round((Date.now()-new Date(e.ultima_tentativa))/1000));return 'última tentativa há '+s+'s — o programa continua tentando sozinho'}" +
@@ -654,10 +666,11 @@ const PAINEL_HTML = "<!doctype html><html lang=pt-br><head><meta charset=utf-8>"
 "m+='<span class=k>servidor</span><span class=v>'+e.servidor+'</span>';" +
 "document.getElementById('mach').innerHTML=m;" +
 "var a=e.atualizacao,u=document.getElementById('up'),w=document.getElementById('wrapbar'),f=document.getElementById('fill');" +
-"if(a&&a.fase==='baixando'){u.textContent=a.de+' → '+a.para+' · '+a.mb+' MB de '+a.total_mb+' MB ('+a.pct+'%) · '+a.velocidade+' MB/s';w.style.display='block';f.style.width=a.pct+'%';}" +
-"else if(a&&a.fase==='trocando'){u.textContent=a.de+' → '+a.para+' · download pronto, trocando o programa';w.style.display='block';f.style.width='100%';}" +
-"else if(a&&a.fase==='reiniciando'){u.textContent='reabrindo na versão '+a.para;}" +
-"else u.textContent='versão em uso: '+e.versao+' (o servidor manda novidade sozinha)';" +
+"w.hidden=!(a&&(a.fase==='baixando'||a.fase==='trocando'));" +
+"if(a&&a.fase==='baixando'){u.textContent=a.de+' → '+a.para+' · Baixando '+a.mb+' MB de '+a.total_mb+' MB ('+a.pct+'%) · '+a.velocidade+' MB/s';f.style.width=a.pct+'%';}" +
+"else if(a&&a.fase==='trocando'){u.textContent=a.de+' → '+a.para+' · Download concluído, trocando o programa';f.style.width='100%';}" +
+"else if(a&&a.fase==='reiniciando'){u.textContent='Reabrindo na versão '+a.para;}" +
+"else u.textContent='Versão em uso: '+e.versao+' · Atualização automática';" +
 "var t=document.getElementById('cms'),L=(e.comandos||[]).slice(0,15);" +
 "if(L.length){t.innerHTML='';for(var i=0;i<L.length;i++){var c=L[i],tr=document.createElement('tr');" +
 "tr.innerHTML='<td>'+hora(c.ts)+'</td><td>'+c.rotulo+'</td><td class=\"'+(c.exit===0?'ok':'ruim')+'\">'+c.exit+'</td><td>'+c.bytes+'</td>';t.appendChild(tr);}}}" +
