@@ -21,7 +21,10 @@ import { tmpdir } from "node:os";
 import { HttpError } from "./errors";
 import { GUI_UIA_PS } from "./gui_uia_ps";
 import type { Usuario } from "./config";
-import { rodar, alvoMaquina, soConectado, httpBaseDaMaquina, criarRecebimento, consumirRecebimento, corrigirSo } from "./maquinas";
+import {
+  rodar, alvoMaquina, chaveDaMaquina, soConectado, httpBaseDaMaquina, criarRecebimento, consumirRecebimento,
+  corrigirSo, controleDeMaquinaAtivo, registrarTool, resultadoToolFalhou, PRAZO_HERMES, CONTROLE_MAQUINAS_DESLIGADO,
+} from "./maquinas";
 import { abrirAnexo, chaveDoEnvio, criarAnexo, idDoEnvio, mimePorNome, MAX_ANEXO, type AnexoMeta } from "./anexos";
 import { q } from "./db";
 
@@ -200,12 +203,15 @@ export function consumirUpload(chave: string, host: string): Buffer | null {
    quem ativava um ambiente (venv, NODE_ENV, PORTA) perdia tudo na chamada seguinte. */
 type Sessao = { pasta: string; env: Record<string, string> };
 const sessoes = new Map<string, Map<string, Sessao>>();
-const sessaoDe = (host: string, nome: string): Sessao | undefined => sessoes.get(host)?.get(nome);
+const sessaoDe = (maquina: string, nome: string): Sessao | undefined => sessoes.get(maquina)?.get(nome);
 const nomeSeguro = (n: string): boolean => /^[A-Za-z0-9._-]{1,40}$/.test(n);
 
 /* ------------------------------------------------------------------ execução */
 
-type Ctx = { u: Usuario; alvo: string; host: string; so: string; origem: string; tool: string; httpBase: () => string | null };
+type Ctx = {
+  u: Usuario; alvo: string; host: string; maquina: string; so: string; origem: string; tool: string;
+  httpBase: () => string | null; tenantAnexo?: string;
+};
 
 /** T071 (3.89.0): marcas que provam que a máquina é Windows mesmo quando o cadastro diz outra
  *  coisa (o cliente antigo não declarava o SO e o servidor mandava `ls`/`ps`/`/bin/sh`). */
@@ -218,8 +224,9 @@ async function exec(
   espera: number,
   stdoutMax = 20000,
   bg = false,
+  prazo?: number,
 ): Promise<{ exit: number; stdout: string; stderr: string; truncado: boolean }> {
-  const r = await rodar(ctx.u, ctx.alvo, ctx.host, cmd, espera, `${ctx.origem}:${ctx.tool}`, stdoutMax, bg);
+  const r = await rodar(ctx.u, ctx.alvo, ctx.host, cmd, espera, `${ctx.origem}:${ctx.tool}`, stdoutMax, bg, prazo);
   /* T071 (3.89.0): saída com cara de Windows debaixo de cadastro não-Windows = cadastro
      errado. Corrige no banco e diz para repetir, em vez de devolver erro confuso da máquina. */
   if (ctx.so !== "windows" && r.exit !== 0 && MARCA_WINDOWS.test(r.stderr)) {
@@ -244,6 +251,33 @@ function esperaDe(args: Record<string, unknown>, padrao: number): number {
   return Math.max(1, Math.min(900, Number(args.timeout ?? padrao) || padrao));
 }
 
+/** find interpreta alguns caminhos relativos como expressão; grep lê "-" pelo stdin. */
+const raizShell = (caminho: string): string => sq(/^[-!()]/.test(caminho) ? `./${caminho}` : caminho);
+
+/** Drena o produtor até o fim para preservar seu exit e detectar erros após o limite. */
+function limitarBusca(produtor: string, limite: number): string {
+  return `bash -o pipefail -c ${sq(`${produtor} | awk 'NR <= ${limite + 1}'`)}`;
+}
+
+/** grep sai com 1 quando a busca termina sem nenhuma correspondência. */
+const grepSemErroSeVazio = (comando: string): string => `{ ${comando}; status=$?; [ "$status" -eq 1 ] || exit "$status"; }`;
+
+function estadoDaBusca(
+  tool: string,
+  res: Awaited<ReturnType<typeof exec>>,
+  temResultados: boolean,
+  excedeuLimite = false,
+) {
+  const stderr = stderrLimpo(res, 8000);
+  if (res.exit !== 0 && !temResultados)
+    throw new HttpError(res.exit === -124 ? 504 : 502, `${tool} falhou (exit=${res.exit})${stderr ? `: ${stderr}` : ""}`);
+  const truncado = res.truncado || excedeuLimite;
+  return {
+    ok: res.exit === 0, parcial: res.exit !== 0 || truncado, truncado,
+    exit: res.exit, ...(stderr ? { stderr } : {}),
+  };
+}
+
 async function listarArquivos(ctx: Ctx, args: Record<string, unknown>): Promise<unknown> {
   const caminho = S(args.caminho);
   const padrao = S(args.padrao) || "*";
@@ -251,16 +285,21 @@ async function listarArquivos(ctx: Ctx, args: Record<string, unknown>): Promise<
   let cmd: string;
   if (ctx.so === "windows") {
     cmd = psEncoded(
-      "$ErrorActionPreference='Stop'\n" +
-        `Get-ChildItem -LiteralPath '${pq(caminho)}' -Filter '${pq(padrao)}' -Force -ErrorAction SilentlyContinue | ` +
+      "$ErrorActionPreference='Continue'\n" +
+        `Get-ChildItem -LiteralPath '${pq(caminho)}' -Filter '${pq(padrao)}' -Force -ErrorVariable falhas | ` +
         "Sort-Object Name | ForEach-Object {\n" +
         "  $t = if ($_.PSIsContainer) { 'D' } else { 'F' }\n" +
         "  $s = if ($_.PSIsContainer) { '-' } else { $_.Length }\n" +
         "  \"$t`t$s`t$($_.LastWriteTime.ToString('dd/MM/yyyy HH:mm:ss'))`t$($_.FullName)\"\n" +
-        "}\n",
+        "}\nif ($falhas) { exit 2 }\n",
     );
   } else {
-    cmd = shCmd(`ls -la --time-style='+%d/%m/%Y %H:%M:%S' -- ${sq(caminho)} 2>/dev/null`);
+    cmd = shCmd(
+      `p=${raizShell(caminho)}; ` +
+        '[ ! -d "$p" ] || set -- -mindepth 1; ' +
+        `find -H "$p" "$@" -maxdepth 1 -name ${sq(padrao)} ` +
+        "-exec ls -ld --time-style='+%d/%m/%Y %H:%M:%S' -- {} +",
+    );
   }
   const res = await exec(ctx, cmd, esperaDe(args, 30));
   const itens: unknown[] = [];
@@ -272,15 +311,32 @@ async function listarArquivos(ctx: Ctx, args: Record<string, unknown>): Promise<
         itens.push({ tipo: partes[0], tamanho: partes[1], modificado: partes[2], caminho: partes[3] });
     } else itens.push({ linha });
   }
-  return { ok: true, host: ctx.host, caminho, total: itens.length, itens };
+  return { ...estadoDaBusca("listar_arquivos", res, itens.length > 0), host: ctx.host, caminho, total: itens.length, itens };
 }
 
-/** 3.91.7 — leitura por LINHA: offset = linha inicial (1-based), limite = nº de linhas.
- *  O modo byte (padrão) continua igual; aqui quem lê código fonte pede "linha 400, 80 linhas"
- *  em vez de calcular byte. `proximo_offset` diz onde continuar; `fim` diz que acabou. */
+async function executarLeitura(ctx: Ctx, args: Record<string, unknown>, caminho: string, cmd: string) {
+  const espera = esperaDe(args, 45);
+  const res = await exec(ctx, cmd, espera, 3_200_000);
+  if (res.exit === -124)
+    throw new HttpError(504, `ler_arquivo: prazo de máquina de ${espera}s esgotado. ${stderrLimpo(res)} Reduza 'limite' e pagine com 'offset'.`);
+  if (res.exit !== 0) {
+    const txt = stderrLimpo(res) || saida(ctx.so, res);
+    if (arquivoAusente(txt)) throw new HttpError(422, `ler_arquivo: arquivo nao existe nesta maquina: ${caminho}`);
+    throw new HttpError(502, `leitura falhou (exit=${res.exit}): ${txt}`);
+  }
+  if (res.truncado) throw new HttpError(502, "saída de leitura truncada — reduza 'limite' e pagine com 'offset'");
+  const [cab, ...linhas] = res.stdout.split("\n");
+  const b64 = linhas.join("").replace(/\s+/g, "");
+  const dados = Buffer.from(b64, "base64");
+  if (dados.toString("base64") !== b64) throw new HttpError(502, "saída de leitura com base64 inválido");
+  return { cab: cab.trim(), b64, dados };
+}
+
+/** offset e limite contam linhas, a partir de 1. `proximo_offset` permite continuar. */
 async function lerPorLinha(ctx: Ctx, args: Record<string, unknown>, caminho: string): Promise<unknown> {
-  const ini = Math.max(1, Number(args.offset ?? 1) || 1);
-  const max = Math.max(1, Math.min(5000, Number(args.limite ?? 200) || 200));
+  const ini = Math.trunc(Math.max(1, Number(args.offset ?? 1) || 1));
+  const max = Math.trunc(Math.max(1, Math.min(5000, Number(args.limite ?? 200) || 200)));
+  if (!Number.isSafeInteger(ini + max)) throw new HttpError(422, "offset de linha fora do intervalo");
   let cmd: string;
   if (ctx.so === "windows") {
     cmd = psEncoded(
@@ -299,44 +355,31 @@ async function lerPorLinha(ctx: Ctx, args: Record<string, unknown>, caminho: str
         "Write-Output ([Convert]::ToBase64String([Text.Encoding]::UTF8.GetBytes(($sb -join \"`n\"))))\n",
     );
   } else {
-    /* uma linha A MAIS de propósito: é ela que prova que ainda há conteúdo depois */
+    /* A última linha pedida a sed serve para descobrir se ainda há conteúdo. */
     cmd = shCmd(
-      `f=${sq(caminho)}; t=$(mktemp) || exit 9; ` +
-        `tail -n +${ini} "$f" | head -n ${max + 1} > "$t" || exit 8; ` +
-        `printf "%s\\n" "$(grep -c '' "$t" | tr -dc 0-9)"; ` +
-        `base64 -w 0 "$t"; rm -f "$t"`,
+      `f=${raizShell(caminho)}; t=$(mktemp) || exit 9; ` +
+        `trap 'rm -f -- "$t"' EXIT; ` +
+        `sed -n '${ini},${ini + max}p;${ini + max}q' -- "$f" > "$t" || exit 8; ` +
+        `n=$(grep -ac '' "$t") || [ "$?" -eq 1 ] || exit 8; printf '%s\\n' "$n"; ` +
+        `base64 -w 0 "$t"`,
     );
   }
-  const res = await exec(ctx, cmd, esperaDe(args, 45), 3_200_000);
-  if (res.exit === -124)
-    throw new HttpError(504, `leitura sem resposta em 53s — reduza 'limite' (ex.: 200 linhas) ou suba 'offset'`);
-  if (res.exit !== 0) {
-    const txt = stderrLimpo(res) || saida(ctx.so, res);
-    if (arquivoAusente(txt)) throw new HttpError(422, `ler_arquivo: arquivo nao existe nesta maquina: ${caminho}`);
-    throw new HttpError(502, `leitura falhou (exit=${res.exit}): ${txt}`);
-  }
-  const linhas = String(res.stdout).split("\n");
-  const cab = (linhas[0] ?? "").trim().split(/\s+/);
-  const bruto = Number(cab[0]);
-  if (!Number.isFinite(bruto))
-    throw new HttpError(502, `saída de leitura inesperada: ${(res.stdout ?? "").slice(0, 120)}`);
-  const b64 = (linhas.slice(1).join("") ?? "").replace(/\s+/g, "");
-  let texto = Buffer.from(b64, "base64").toString("utf8");
-  let mais: boolean;
-  if (ctx.so === "windows") {
-    mais = Number(cab[1]) === 1;
-  } else {
-    mais = bruto > max;
-    const arr = texto.split("\n");
-    if (arr[arr.length - 1] === "") arr.pop();
-    texto = arr.slice(0, max).join("\n");
-  }
-  const lidas = ctx.so === "windows" ? bruto : Math.min(bruto, max);
+  const { cab, dados } = await executarLeitura(ctx, args, caminho, cmd);
+  const win = ctx.so === "windows";
+  const campos = (win ? /^(\d+)\s+([01])$/ : /^(\d+)$/).exec(cab);
+  const bruto = Number(campos?.[1]);
+  const conteudo = dados.toString("utf8");
+  const linhas = conteudo.split("\n");
+  if (linhas.at(-1) === "" && (!win || bruto === 0)) linhas.pop();
+  const mais = win ? campos?.[2] === "1" : bruto > max;
+  if (!campos || bruto > max + (win ? 0 : 1) || bruto !== linhas.length || (mais && bruto < max))
+    throw new HttpError(502, "saída de leitura inesperada: cabeçalho ou número de linhas inválido");
+  const lidas = Math.min(bruto, max);
   return {
     ok: true, host: ctx.host, caminho, por_linha: true,
     linha_inicio: ini, linhas: lidas, fim: !mais,
     proximo_offset: mais ? ini + lidas : null,
-    texto,
+    texto: linhas.slice(0, max).join("\n"),
   };
 }
 
@@ -344,8 +387,9 @@ async function lerArquivo(ctx: Ctx, args: Record<string, unknown>): Promise<unkn
   const caminho = S(args.caminho);
   if (!caminho) throw new HttpError(422, "caminho obrigatório");
   if (args.por_linha === true) return lerPorLinha(ctx, args, caminho);
-  const offset = Math.max(0, Number(args.offset ?? 0) || 0);
-  const limite = Math.max(1, Math.min(800000, Number(args.limite ?? 200000) || 200000));
+  const offset = Math.trunc(Math.max(0, Number(args.offset ?? 0) || 0));
+  const limite = Math.trunc(Math.max(1, Math.min(800000, Number(args.limite ?? 200000) || 200000)));
+  if (!Number.isSafeInteger(offset + limite)) throw new HttpError(422, "offset em bytes fora do intervalo");
   const binario = Boolean(args.binario);
   let cmd: string;
   if (ctx.so === "windows") {
@@ -367,38 +411,23 @@ async function lerArquivo(ctx: Ctx, args: Record<string, unknown>): Promise<unkn
   } else {
     cmd = shCmd(
       `f=${sq(caminho)}; t=$(mktemp) || exit 9; ` +
-        `tail -c +${offset + 1} "$f" | head -c ${limite} > "$t" || exit 8; ` +
-        `printf "%s %s\\n" "$(wc -c < "$f" | tr -dc 0-9)" "$(wc -c < "$t" | tr -dc 0-9)"; ` +
-        `base64 -w 0 "$t"; rm -f "$t"`,
+        `trap 'rm -f -- "$t"' EXIT; ` +
+        `dd status=none if="$f" iflag=fullblock,skip_bytes,count_bytes skip=${offset} count=${limite} > "$t" || exit 8; ` +
+        `tam=$(wc -c < "$f") && n=$(wc -c < "$t") || exit 8; printf '%s %s\\n' "$tam" "$n"; ` +
+        `base64 -w 0 "$t"`,
     );
   }
-  const res = await exec(ctx, cmd, esperaDe(args, 45), 3_200_000);
-  /* v3.43: -124 aqui é SILÊNCIO, não demora. Antes a mensagem genérica mandava
-     "aumente timeout (max 900s)" — campo que o ler_arquivo não tem — e o modelo
-     repetia a mesma chamada pagando 53 s por tentativa. */
-  if (res.exit === -124)
-    throw new HttpError(504, `leitura sem resposta em 53s — reduza 'limite' (ex.: 200000) ou use 'offset'; nao existe 'timeout' nesta ferramenta`);
-  if (res.exit !== 0) {
-    const txt = stderrLimpo(res) || saida(ctx.so, res);
-    /* 3.91.2: arquivo que não existe é erro de uso (422) — e a mensagem do PowerShell
-       ("Exceção ao chamar OpenRead…") não ajuda ninguém. Medido na JPPC em 02/12. */
-    if (arquivoAusente(txt)) throw new HttpError(422, `ler_arquivo: arquivo nao existe nesta maquina: ${caminho}`);
-    throw new HttpError(502, `leitura falhou (exit=${res.exit}): ${txt}`);
-  }
-  const linhas = String(res.stdout).split("\n");
-  const cab = (linhas[0] ?? "").trim().split(/\s+/);
-  const tamanho = Number(cab[0]);
-  const lidos = Number(cab[1]);
-  if (!Number.isFinite(tamanho) || !Number.isFinite(lidos))
-    throw new HttpError(502, `saída de leitura inesperada: ${(res.stdout ?? "").slice(0, 120)}`);
-  const b64 = (linhas.slice(1).join("") ?? "").replace(/\s+/g, "");
-  const dados = Buffer.from(b64, "base64");
+  const { cab, b64, dados } = await executarLeitura(ctx, args, caminho, cmd);
+  const campos = /^(\d+)\s+(\d+)$/.exec(cab);
+  const tamanho = Number(campos?.[1]);
+  const lidos = Number(campos?.[2]);
+  if (!Number.isSafeInteger(tamanho) || lidos > limite || lidos !== dados.length || (lidos === 0 && offset < tamanho))
+    throw new HttpError(502, "saída de leitura inesperada: cabeçalho ou número de bytes inválido");
   const out: Record<string, unknown> = {
     ok: true, host: ctx.host, caminho, tamanho_total: tamanho, offset, lidos,
     fim: offset + lidos >= tamanho,
     /* 3.91.7: onde continuar a leitura — antes era preciso somar offset+lidos na mão */
     proximo_offset: offset + lidos >= tamanho ? null : offset + lidos,
-    ...(res.truncado ? { truncado: true } : {}),
   };
   if (binario) out.base64 = b64;
   else out.texto = dados.toString("utf8");
@@ -589,25 +618,26 @@ async function buscarArquivos(ctx: Ctx, args: Record<string, unknown>): Promise<
   const raiz = S(args.raiz);
   const nome = S(args.nome) || "*";
   const conteudo = S(args.conteudo);
-  const mx = Math.max(1, Math.min(1000, Number(args.max_resultados ?? 200) || 200));
+  const mx = Math.trunc(Math.max(1, Math.min(1000, Number(args.max_resultados ?? 200) || 200)));
   if (!raiz) throw new HttpError(422, "raiz obrigatória");
   let cmd: string;
   if (ctx.so === "windows") {
     cmd = psEncoded(
       "$ErrorActionPreference='Continue'\n" +
         `$conteudo = '${pq(conteudo)}'\n` +
-        `Get-ChildItem -LiteralPath '${pq(raiz)}' -Recurse -File -Force -Filter '${pq(nome)}' -ErrorAction SilentlyContinue | ` +
-        "Where-Object {\n" +
+        `Get-ChildItem -LiteralPath '${pq(raiz)}' -Recurse -File -Force -Filter '${pq(nome)}' -ErrorVariable +falhas | ` +
+        "Where-Object -ErrorVariable +falhas -FilterScript {\n" +
         "  if (-not $conteudo) { return $true }\n" +
         "  if ($_.Length -ge 20MB) { return $false }\n" +
         "  return [bool](Select-String -LiteralPath $_.FullName -SimpleMatch -Pattern $conteudo -Quiet)\n" +
-        "} | Select-Object -First " + mx + " | ForEach-Object { \"$($_.Length)`t$($_.FullName)\" }\n",
+        `} | Select-Object -First ${mx + 1} -Wait | ForEach-Object { "$($_.Length)\`t$($_.FullName)" }\n` +
+        "if ($falhas) { exit 2 }\n",
     );
   } else {
     const busk = conteudo
-      ? `grep -rl --include=${sq(nome)} -F ${sq(conteudo)} ${sq(raiz)} 2>/dev/null`
-      : `find ${sq(raiz)} -type f -name ${sq(nome)} 2>/dev/null`;
-    cmd = shCmd(`${busk} | head -n ${mx}`);
+      ? grepSemErroSeVazio(`grep -rl --include=${sq(nome)} -F -- ${sq(conteudo)} ${raizShell(raiz)}`)
+      : `find ${raizShell(raiz)} -type f -name ${sq(nome)}`;
+    cmd = limitarBusca(busk, mx);
   }
   const res = await exec(ctx, cmd, esperaDe(args, 120));
   const arquivos: unknown[] = [];
@@ -618,7 +648,8 @@ async function buscarArquivos(ctx: Ctx, args: Record<string, unknown>): Promise<
       arquivos.push({ caminho: rest.join("\t"), tamanho: /^\d+$/.test(tam) ? Number(tam) : null });
     } else arquivos.push({ caminho: linha });
   }
-  return { ok: true, host: ctx.host, raiz, nome, conteudo: conteudo || null, total: arquivos.length, truncado: arquivos.length >= mx, arquivos };
+  const estado = estadoDaBusca("buscar_arquivos", res, arquivos.length > 0, arquivos.length > mx);
+  return { ...estado, host: ctx.host, raiz, nome, conteudo: conteudo || null, total: Math.min(arquivos.length, mx), arquivos: arquivos.slice(0, mx) };
 }
 
 /** 3.91.4 — a resposta do grep vinha com ruído que atrapalha quem lê:
@@ -647,25 +678,27 @@ async function grepRemoto(ctx: Ctx, args: Record<string, unknown>): Promise<unkn
   const raiz = S(args.raiz);
   const padrao = S(args.padrao);
   const glob = S(args.glob) || "*";
-  const ctxn = Math.max(0, Math.min(10, Number(args.contexto ?? 0) || 0));
-  const mx = Math.max(1, Math.min(1000, Number(args.max_resultados ?? 100) || 100));
+  const ctxn = Math.trunc(Math.max(0, Math.min(10, Number(args.contexto ?? 0) || 0)));
+  const mx = Math.trunc(Math.max(1, Math.min(1000, Number(args.max_resultados ?? 100) || 100)));
   const rx = Boolean(args.regex);
   const ic = args.ignore_case === undefined ? true : Boolean(args.ignore_case);
   if (!raiz || !padrao) throw new HttpError(422, "raiz e padrao obrigatórios");
   if (padrao.includes("\n")) throw new HttpError(422, "grep_remoto busca UMA linha; use buscar_arquivos/editar p/ multiline");
+  const limiteLinhas = ctxn ? mx * 3 : mx;
   let cmd: string;
   if (ctx.so === "windows") {
     const flags = (rx ? "" : " -SimpleMatch") + (ctxn ? ` -Context ${ctxn},${ctxn}` : "");
     const sens = ic ? "" :
       " | Where-Object { if ($hregex) { $_.Line -cmatch $hpat } else { $_.Line.Contains($hpat) } }";
-    cmd = psOut(
+    cmd = psEncoded(
+      "$ErrorActionPreference='Continue'\n" +
       `$hpat = '${pq(padrao)}'\n` +
       `$hregex = ${rx ? "$true" : "$false"}\n` +
-      `$hits = @(Get-ChildItem -LiteralPath '${pq(raiz)}' -Recurse -File -Force -Filter '${pq(glob)}' -ErrorAction SilentlyContinue | ` +
+      `$hits = @(Get-ChildItem -LiteralPath '${pq(raiz)}' -Recurse -File -Force -Filter '${pq(glob)}' -ErrorVariable +falhas | ` +
       "Where-Object { $_.Length -lt 20MB } | Select-String -Pattern $hpat" + flags +
-      " -ErrorAction SilentlyContinue" + sens + ` | Select-Object -First ${mx})\n` +
+      " -ErrorVariable +falhas" + sens + ` | Select-Object -First ${mx + 1} -Wait)\n` +
       "$sb = New-Object System.Collections.Generic.List[string]\n" +
-      "foreach ($h in $hits) {\n" +
+      `foreach ($h in ($hits | Select-Object -First ${mx})) {\n` +
       /* 3.91.2: a linha de contexto vinha só com "| texto" — em busca de vários
          arquivos não dava para saber de QUAL arquivo era. Agora leva arquivo:linha. */
       /* 3.91.4: sem -Context o PreContext é $null e @($null) vira 1 item vazio —
@@ -676,21 +709,29 @@ async function grepRemoto(ctx: Ctx, args: Record<string, unknown>): Promise<unkn
       "  $pos = @($h.Context.PostContext) | Where-Object { $null -ne $_ }\n" +
       "  for ($i=0; $i -lt $pos.Count; $i++) { $ln = $h.LineNumber + 1 + $i; $sb.Add(('{0}:{1}-| {2}' -f $h.Path, $ln, $pos[$i])) }\n" +
       "}\n" +
-      '$out = (($sb -join "`n") + "`nTOTAL=$($hits.Count)")\n',
+      '$out = $sb -join "`n"\n' +
+      `$cortou = $hits.Count -gt ${mx} -or $out.Length -gt 60000\n` +
+      '$out = $out.Substring(0, [Math]::Min(60000, $out.Length)) + "`nTOTAL=$([Math]::Min(' + mx + ', $hits.Count))"\n' +
+      'if ($cortou) { $out += "`nTRUNCADO=1" }\n' +
+      "Write-Output ([Convert]::ToBase64String([Text.Encoding]::UTF8.GetBytes($out)))\n" +
+      "if ($falhas) { exit 2 }\n",
     );
   } else {
-    cmd = shCmd(
+    cmd = limitarBusca(grepSemErroSeVazio(
       "grep -rn " + (rx ? "-E " : "-F ") + (ic ? "-i " : "") + `--include=${sq(glob)} ` +
-      (ctxn ? `-C ${ctxn} ` : "") + `-- ${sq(padrao)} ${sq(raiz)} 2>/dev/null | head -n ${mx * 3}`,
-    );
+      (ctxn ? `-C ${ctxn} ` : "") + `-- ${sq(padrao)} ${raizShell(raiz)}`,
+    ), limiteLinhas);
   }
-  const res = await exec(ctx, cmd, esperaDe(args, 120));
-  const achados = limparSaidaGrep(saida(ctx.so, res));
-  /* T071 (3.89.0): `grep` que ACHOU saía 502 porque o exit do PowerShell vinha ≠ 0 — a tool
-     jogava fora a lista inteira de ocorrências. Agora só é erro quando não há saída nenhuma. */
-  if (res.exit !== 0 && !achados.trim())
-    throw new HttpError(502, `grep falhou (exit=${res.exit}): ${stderrLimpo(res)}`);
-  return { ok: true, host: ctx.host, raiz, padrao, resumo: achados.slice(0, 60000) };
+  const res = await exec(ctx, cmd, esperaDe(args, 120), ctx.so === "windows" ? 320_000 : 60_000);
+  const bruto = saida(ctx.so, res);
+  const linhas = bruto.split("\n");
+  const excedeuLimite = ctx.so === "windows" ? linhas.pop() === "TRUNCADO=1" : linhas.length > limiteLinhas;
+  const achados = limparSaidaGrep(ctx.so === "windows"
+    ? (excedeuLimite ? linhas.join("\n") : bruto)
+    : linhas.slice(0, limiteLinhas).join("\n"));
+  const estado = estadoDaBusca("grep_remoto", res, Boolean(achados.replace(/(?:^|\n)TOTAL=0$/, "").trim()),
+    excedeuLimite || achados.length > 60000);
+  return { ...estado, host: ctx.host, raiz, padrao, resumo: achados.slice(0, 60000) };
 }
 
 async function editarNoLocal(ctx: Ctx, args: Record<string, unknown>): Promise<unknown> {
@@ -1097,9 +1138,13 @@ async function rede(ctx: Ctx, args: Record<string, unknown>): Promise<unknown> {
     else throw new HttpError(422, "acao deve ser ping, dns, tracado, portas, espera_porta ou info");
   }
   const res = await exec(ctx, cmd, espera);
-  if (res.exit !== 0)
-    throw new HttpError(502, `rede falhou (exit=${res.exit}): ${(saida(ctx.so, res).slice(0, 120) || stderrLimpo(res))}`);
   const txt = saida(ctx.so, res);
+  if (res.exit !== 0) {
+    const semResposta = ctx.so !== "windows" && acao === "dns" && res.exit === 2;
+    const detalhe = txt.slice(0, 120) || stderrLimpo(res) || "o comando de rede não emitiu diagnóstico";
+    throw new HttpError(res.exit === -124 ? 504 : 502,
+      `rede ${acao}${alvo ? ` para '${alvo}'` : ` em '${ctx.host}'`} falhou (exit=${res.exit}): ${semResposta ? "sem resposta" + (txt ? ` — ${txt.slice(0, 120)}` : "") : detalhe}`);
+  }
   if (acao === "espera_porta" && txt.includes("TEMPO_ESGOTADO")) throw new HttpError(502, `porta ${alvo} nao abriu em ${timeoutEp}s`);
   /* T043: `info` aceitava `alvo` e ignorava — agora filtra as linhas (IP, interface, gateway
      ou DNS que contenham o valor). Sem casar nada, 422 em vez de devolver tudo como resposta. */
@@ -1172,75 +1217,151 @@ async function power(ctx: Ctx, args: Record<string, unknown>): Promise<unknown> 
   return { ok: true, host: ctx.host, acao, resumo: (saida(ctx.so, res) || "EXECUTADO").slice(0, 300) };
 }
 
+type ItemLote = { n: number; comando: string };
+
+function scriptDoLote(itens: ItemLote[], windows: boolean, pasta: string, env: Record<string, string>, marca: string): string {
+  if (!windows) {
+    const prefixo = envDentro(env) + (pasta ? `cd ${sq(pasta)} && ` : "");
+    return itens.map(({ n, comando }) =>
+      `echo '### ${n}'; ${prefixo}bash -c ${sq(psAutoencode(comando))} 2>&1; printf '\nexit=%s\n%s\n' "$?" '${marca} ${n}'`,
+    ).join("\n");
+  }
+  const prefixo = pasta ? `cd /d ${pasta} && ` : "";
+  return "$ErrorActionPreference='Continue'\n" + envPsLinhas(env) + itens.map(({ n, comando }) => {
+    const c = psAutoencode(comando);
+    const longo = c.length > 7500 && c !== comando
+      ? /^\s*(powershell(?:\.exe)?|pwsh(?:\.exe)?)\s+([^\r\n]+)$/i.exec(c) : null;
+    // Um -EncodedCommand longo cabe no CreateProcess, mas não em outra chamada de cmd.exe.
+    const executar = longo
+      ? "$p = New-Object Diagnostics.ProcessStartInfo\n" +
+        `$p.FileName = '${longo[1]}'\n$p.Arguments = '${pq(longo[2])}'\n` +
+        (pasta ? `$p.WorkingDirectory = '${pq(pasta)}'\n` : "") +
+        "$p.UseShellExecute = $false\n$p.CreateNoWindow = $true\n" +
+        "$p.RedirectStandardOutput = $true\n$p.RedirectStandardError = $true\n" +
+        "$filho = $null\ntry {\n  $filho = [Diagnostics.Process]::Start($p)\n" +
+        "  $stdout = $filho.StandardOutput.ReadToEndAsync(); $stderr = $filho.StandardError.ReadToEndAsync()\n" +
+        "  $r = $stdout.GetAwaiter().GetResult() + $stderr.GetAwaiter().GetResult()\n" +
+        "  $filho.WaitForExit(); $exit = $filho.ExitCode\n" +
+        "} catch { $r = $_.Exception.Message; $exit = 1 } finally { if ($filho) { $filho.Dispose() } }\n"
+      : `$r = (cmd.exe /c '${pq(prefixo + c)}' 2>&1) | Out-String\n$exit = $LASTEXITCODE\n`;
+    return executar +
+      `$texto = ('### ${n} exit=' + $exit + [Environment]::NewLine + ([string]$r).TrimEnd())\n` +
+      `Write-Output ('${marca} ${n} ' + [Convert]::ToBase64String([Text.Encoding]::UTF8.GetBytes($texto)) + '!')\n`;
+  }).join("");
+}
+
+function comandoParaScriptDoLote(ctx: Ctx, script: string): string {
+  const base = ctx.httpBase();
+  if (!base) throw new HttpError(500, "máquina conectou sem Host de retorno — sem canal de upload");
+  const chave = criarUpload(Buffer.from(script, "utf8"), ctx.host);
+  const url = `${base}/maquina/u?k=${chave}&host=${encodeURIComponent(ctx.host)}`;
+  return ctx.so === "windows"
+    ? psEncoded(
+      "$ErrorActionPreference='Stop'\n$tmp = [IO.Path]::GetTempFileName()\ntry {\n" +
+      `  curl.exe -sS --fail -o $tmp '${pq(url)}'\n` +
+      "  if ($LASTEXITCODE -ne 0) { exit 7 }\n" +
+      "  $script = [ScriptBlock]::Create([IO.File]::ReadAllText($tmp, [Text.Encoding]::UTF8))\n" +
+      "} finally { Remove-Item -LiteralPath $tmp -Force -ErrorAction SilentlyContinue }\n& $script\n",
+    )
+    : shCmd(
+      'tmp=$(mktemp) || exit 9\ntrap \'rm -f -- "$tmp"\' EXIT\n' +
+      `curl -sS --fail -o "$tmp" ${sq(url)} && /bin/sh "$tmp"`,
+    );
+}
+
 async function rodarLote(ctx: Ctx, args: Record<string, unknown>): Promise<unknown> {
   const comandos = args.comandos;
   if (!Array.isArray(comandos) || comandos.length < 1 || comandos.length > 20)
     throw new HttpError(422, "comandos: lista de 1 a 20 strings");
   if (!comandos.every((c) => typeof c === "string" && c.trim()))
     throw new HttpError(422, "todo comando deve ser texto nao-vazio");
-  /* T044: o teto de 4000 do `rodar` é medido no comando JÁ codificado (base64 de base64),
-     que infla ~11x. Aqui o usuário paga o limite pelo texto que escreveu. */
   const charsTexto = (comandos as string[]).reduce((s, c) => s + c.length, 0);
   if (charsTexto > 4000)
     throw new HttpError(422, `lote grande demais: ${charsTexto} chars de texto (teto 4000 por lote)`);
-  const lista = (comandos as string[]).map(psAutoencode);
-  let env = validaEnv(args.env);
-  let prefixo = "";
+
+  const tetoSeg = esperaDe(args, 120);
+  const prazo = performance.now() + tetoSeg * 1000;
   const sessNome = S(args.sessao).trim();
-  if (sessNome) {
-    const s = sessaoDe(ctx.host, sessNome);
-    if (!s) throw new HttpError(422, `sessao '${sessNome}' nao existe — abra com a tool sessao`);
-    prefixo = ctx.so === "windows" ? `cd /d ${s.pasta} && ` : `cd ${sq(s.pasta)} && `;
-    env = { ...s.env, ...env }; // 3.91.7: o env da sessão vale; o da chamada vence
-  }
-  /* T071 (3.88.0): o lote inteiro virava UMA linha de comando e o Windows devolvia
-     "Linha de comando muito longa" (7 vezes em 30 dias) — o -EncodedCommand infla a
-     string antes mesmo de sair daqui. Agora o lote é fatiado pelo tamanho JÁ codificado;
-     o '### N' mantém a numeração global e o timeout vale para o lote todo (prazo). */
-  const tetoSeg = Math.max(1, Math.min(900, Number(args.timeout ?? 120) || 120));
-  const prazo = Date.now() + tetoSeg * 1000;
-  const limiteFatia = ctx.so === "windows" ? 1800 : 4000;
-  const fatias: { n: number; c: string }[][] = [];
-  let atual: { n: number; c: string }[] = [];
-  let tam = 0;
-  lista.forEach((c, i) => {
-    if (atual.length && tam + c.length > limiteFatia) {
+  const sess = sessNome ? sessaoDe(ctx.maquina, sessNome) : undefined;
+  if (sessNome && !sess) throw new HttpError(422, `sessao '${sessNome}' nao existe — abra com a tool sessao`);
+  const env = { ...sess?.env, ...validaEnv(args.env) };
+  const windows = ctx.so === "windows";
+  const marca = `NEXOS_LOTE_${randomBytes(8).toString("hex")}`;
+  // O cliente Windows despacha por cmd.exe, que limita a linha completa a 8191 chars.
+  const limite = windows ? 7500 : 4000;
+  const scriptPara = (itens: ItemLote[]) => scriptDoLote(itens, windows, sess?.pasta ?? "", env, marca);
+  const montar = (itens: ItemLote[]) => {
+    const script = scriptPara(itens);
+    if (script.length > limite) return { itens, inline: "" };
+    const cmd = windows ? psEncoded(script) : shCmd(script);
+    return { itens, inline: (windows ? cmd.length : Buffer.byteLength(cmd)) <= limite ? cmd : "" };
+  };
+  const fatias: ReturnType<typeof montar>[] = [];
+  let atual = montar([]);
+  for (const [i, comando] of (comandos as string[]).entries()) {
+    const item = { n: i + 1, comando };
+    const candidata = montar([...atual.itens, item]);
+    if (atual.itens.length && !candidata.inline) {
       fatias.push(atual);
-      atual = [];
-      tam = 0;
-    }
-    atual.push({ n: i + 1, c });
-    tam += c.length;
-  });
-  if (atual.length) fatias.push(atual);
-  const partes: string[] = [];
-  for (let f = 0; f < fatias.length; f++) {
-    const itens = fatias[f];
-    let cmd: string;
-    if (ctx.so === "windows") {
-      let script = "$ErrorActionPreference='Continue'\n$out = @()\n" + envPsLinhas(env);
-      for (const { n, c } of itens) {
-        script += "$i = " + n + "\n" + "$r = (cmd.exe /c '" + pq(prefixo + c) + "' 2>&1) | Out-String\n" +
-          "$out += ('### ' + $i + ' exit=' + $LASTEXITCODE + [Environment]::NewLine + $r.TrimEnd())\n";
-      }
-      cmd = psOut(script);
-    } else {
-      const envpre = envDentro(env);
-      cmd = shCmd(
-        itens.map(({ n, c }) => `echo '### ${n}'; ${envpre}${prefixo}bash -c ${sq(c)} 2>&1; echo "exit=$?"`).join("; "),
-      );
-    }
-    const resta = Math.max(5, Math.ceil((prazo - Date.now()) / 1000));
-    const res = await exec(ctx, cmd, Math.min(resta, 900), 60000);
-    const txt = saida(ctx.so, res);
-    if (res.exit !== 0)
-      throw new HttpError(
-        502,
-        `rodar_lote falhou (exit=${res.exit}, fatia ${f + 1}/${fatias.length}): ${(txt.slice(0, 120) || stderrLimpo(res).slice(0, 200))}`,
-      );
-    partes.push(txt);
+      atual = montar([item]);
+    } else atual = candidata;
   }
-  return { ok: true, host: ctx.host, fatias: fatias.length, resumo: (partes.join("\n").trimEnd() + "\n### LOTE-FIM").slice(0, 60000) };
+  fatias.push(atual);
+
+  const concluidos: number[] = [];
+  const partes: string[] = [];
+  let truncado = false;
+  const resumo = () => partes.join("\n").trimEnd();
+  for (const [i, fatia] of fatias.entries()) {
+    const indices = fatia.itens.map(({ n }) => n);
+    const confirmados = new Set<number>();
+    const erroDePrazo = (detalhe: string) => new HttpError(504,
+      `rodar_lote: prazo esgotado (fatia ${i + 1}/${fatias.length}, lote de ${tetoSeg}s). ${detalhe} ${PRAZO_HERMES} Para comandos longos use rodar_comando com background=true e acompanhe com processo_bg acao=saida.`);
+    let enviado = false;
+    try {
+      if (performance.now() >= prazo) throw erroDePrazo("A fatia não foi enviada.");
+      const cmd = fatia.inline || comandoParaScriptDoLote(ctx, scriptPara(fatia.itens));
+      const restoMs = prazo - performance.now();
+      if (restoMs <= 0) throw erroDePrazo("A fatia não foi enviada.");
+      enviado = true;
+      const res = await exec(ctx, cmd, Math.ceil(restoMs / 1000), 60000, false, prazo);
+      const txt = res.stdout.replace(/\r\n/g, "\n");
+      const padrao = new RegExp(`^${marca} (\\d+)${windows ? " ([A-Za-z0-9+/=]+)!" : ""}$`, "gm");
+      let fim = 0;
+      for (const m of txt.matchAll(padrao)) {
+        const n = Number(m[1]);
+        if (n !== indices[confirmados.size]) break;
+        confirmados.add(n);
+        partes.push(windows ? Buffer.from(m[2], "base64").toString("utf8") : txt.slice(fim, m.index).trimEnd());
+        fim = m.index + m[0].length + 1;
+      }
+      truncado ||= res.truncado;
+      if (res.exit === -124) throw erroDePrazo(stderrLimpo(res, 500));
+      if (res.exit !== 0) throw new HttpError(502,
+        `rodar_lote falhou (exit=${res.exit}, fatia ${i + 1}/${fatias.length}): ${stderrLimpo(res, 200) || saida(ctx.so, res).slice(0, 120) || "sem diagnóstico da máquina"}`);
+      concluidos.push(...indices);
+      if (confirmados.size < indices.length && (!windows || !txt.includes(marca)))
+        partes.push(confirmados.size === 0 ? saida(ctx.so, res) : txt.slice(fim).trim());
+    } catch (e) {
+      concluidos.push(...confirmados);
+      const status = e instanceof HttpError ? e.status : 502;
+      const detalhe = (e as Error).message;
+      const erro = status === 504 && !detalhe.startsWith("rodar_lote:")
+        ? erroDePrazo(detalhe).detail : detalhe;
+      const incertos = enviado && ![404, 409, 422].includes(status) && !/comando n[aã]o enviado/.test(detalhe)
+        ? indices.filter((n) => !confirmados.has(n)) : [];
+      if (concluidos.length === 0 && incertos.length === 0) throw new HttpError(status, erro);
+      return {
+        ok: false, host: ctx.host, status, erro, concluidos, incertos, fatias: fatias.length,
+        parcial: true, truncado: truncado || resumo().length > 60000, resumo: resumo().slice(0, 60000),
+      };
+    }
+  }
+  const completo = resumo() + "\n### LOTE-FIM";
+  return {
+    ok: true, host: ctx.host, fatias: fatias.length, concluidos,
+    truncado: truncado || completo.length > 60000, resumo: completo.slice(0, 60000),
+  };
 }
 
 async function sessao(ctx: Ctx, args: Record<string, unknown>): Promise<unknown> {
@@ -1248,8 +1369,8 @@ async function sessao(ctx: Ctx, args: Record<string, unknown>): Promise<unknown>
   const nome = (S(args.nome) || "padrao").trim();
   if (!["abrir", "listar", "fechar"].includes(acao)) throw new HttpError(422, "acao deve ser abrir, listar ou fechar");
   if (!nomeSeguro(nome)) throw new HttpError(422, "nome deve ser alfanumerico simples (letras/digitos/._-, ate 40)");
-  const secs = sessoes.get(ctx.host) ?? new Map<string, Sessao>();
-  sessoes.set(ctx.host, secs);
+  const secs = sessoes.get(ctx.maquina) ?? new Map<string, Sessao>();
+  sessoes.set(ctx.maquina, secs);
   if (acao === "listar")
     return { ok: true, host: ctx.host, sessoes: [...secs.entries()].map(([n, s]) => ({ nome: n, pasta: s.pasta, env: Object.keys(s.env) })) };
   if (acao === "fechar") {
@@ -1553,10 +1674,16 @@ function nomeLimpoEnvio(n: string): string {
   return (base.replace(/[\u0000-\u001f\u007f]/g, "").replace(/[<>:"|?*]/g, "_").trim() || "arquivo").slice(0, 180);
 }
 
+async function removerTemporario(ctx: Ctx, cmd: string) {
+  // A limpeza usa o mesmo túnel e sua falha fica no log da etapa.
+  await exec({ ...ctx, tool: `${ctx.tool}:limpeza` }, cmd, 20, 200).catch(() => undefined);
+}
+
 async function capturarTela(ctx: Ctx, args: Record<string, unknown>): Promise<unknown> {
   const tela = args.tela === undefined ? 1 : Math.max(1, Math.min(4, Number(args.tela) || 1));
+  const arquivoTemp = `nexos_tela_${randomBytes(12).toString("hex")}.jpg`;
   if (ctx.so === "windows") {
-    const tmp = `Join-Path $env:TEMP ('nexos_tela_' + [guid]::NewGuid().ToString('N') + '.jpg')`;
+    const tmp = `Join-Path $env:TEMP '${arquivoTemp}'`;
     const pegar = tela === 1
       ? "$b=[System.Windows.Forms.Screen]::PrimaryScreen.Bounds\n"
       : `$ss=[System.Windows.Forms.Screen]::AllScreens\nif (${tela} -gt $ss.Count) { throw 'so existem ' + $ss.Count + ' telas' }\n$b=$ss[${tela} - 1].Bounds\n`;
@@ -1588,58 +1715,64 @@ async function capturarTela(ctx: Ctx, args: Record<string, unknown>): Promise<un
         "  Write-Output $p\n" +
         "}\n",
     );
-    const res = await exec(ctx, cmd, esperaDe(args, 60), 2000);
-    const linhas = saida(ctx.so, res).split("\n").map((l) => l.trim()).filter(Boolean);
-    const caminho = linhas[linhas.length - 1] ?? "";
-    if (res.exit !== 0 || !caminho) throw new HttpError(422, `nao consegui capturar a tela: ${stderrLimpo(res, 160)}`);
-    const flag = linhas.find((l) => l.startsWith("BLOQ=")) ?? "";
-    const bloqueada = /BLOQ=1/.test(flag);
-    const preto = /PRETO=1/.test(flag);
-    if (caminho === "SEM_IMAGEM" || bloqueada || preto) {
-      const brilho = Number((flag.match(/MAX=(\d+)/) ?? [])[1] ?? -1);
+    try {
+      const res = await exec(ctx, cmd, esperaDe(args, 60), 2000);
+      const linhas = saida(ctx.so, res).split("\n").map((l) => l.trim()).filter(Boolean);
+      const caminho = linhas[linhas.length - 1] ?? "";
+      if (res.exit !== 0 || !caminho) throw new HttpError(422, `nao consegui capturar a tela: ${stderrLimpo(res, 160)}`);
+      const flag = linhas.find((l) => l.startsWith("BLOQ=")) ?? "";
+      const bloqueada = /BLOQ=1/.test(flag);
+      const preto = /PRETO=1/.test(flag);
+      if (caminho === "SEM_IMAGEM" || bloqueada || preto) {
+        const brilho = Number((flag.match(/MAX=(\d+)/) ?? [])[1] ?? -1);
+        return {
+          ok: false, host: ctx.host, tela,
+          motivo: bloqueada ? "tela_bloqueada" : "quadro_preto",
+          tela_bloqueada: bloqueada, quadro_preto: preto, brilho_max: brilho,
+          resumo: bloqueada
+            ? "TELA BLOQUEADA — a maquina esta na tela de login (LogonUI) e a captura sai toda preta. Sem imagem util: destrave a maquina e tente de novo."
+            : `QUADRO PRETO — nenhum pixel aceso (brilho maximo ${brilho}/255): monitor desligado, app em tela preta ou sessao sem desktop. Sem imagem util.`,
+          dica: "Sem destravar a maquina: janelas (listar) mostra as janelas abertas e seus titulos; rodar_comando/processos mostram o que esta rodando.",
+        };
+      }
+      const nome = `tela-${new Date().toISOString().replace(/[:.]/g, "-")}.jpg`;
+      const meta = await enviarParaServidor(ctx, caminho, nome, "image/jpeg");
+      /* v3.91: guarda a malha do print — é o que deixa `gui` clicar em coordenada de print
+         (origem='print') sem adivinhar escala. Só conta print BEM-SUCEDIDO e recente. */
+      const geo = /GEO=(-?\d+),(-?\d+),(\d+),(\d+)\s+PT=(\d+)x(\d+)/.exec(saida(ctx.so, res));
+      if (geo) {
+        ultimoPrint.set(ctx.maquina, {
+          ts: Date.now(), x: Number(geo[1]), y: Number(geo[2]), w: Number(geo[3]), h: Number(geo[4]),
+          pw: Number(geo[5]), ph: Number(geo[6]),
+        });
+      }
       return {
-        ok: false, host: ctx.host, tela,
-        motivo: bloqueada ? "tela_bloqueada" : "quadro_preto",
-        tela_bloqueada: bloqueada, quadro_preto: preto, brilho_max: brilho,
-        resumo: bloqueada
-          ? "TELA BLOQUEADA — a maquina esta na tela de login (LogonUI) e a captura sai toda preta. Sem imagem util: destrave a maquina e tente de novo."
-          : `QUADRO PRETO — nenhum pixel aceso (brilho maximo ${brilho}/255): monitor desligado, app em tela preta ou sessao sem desktop. Sem imagem util.`,
-        dica: "Sem destravar a maquina: janelas (listar) mostra as janelas abertas e seus titulos; rodar_comando/processos mostram o que esta rodando.",
+        ok: true, host: ctx.host, tela, anexo: meta,
+        resumo: `TELA CAPTURADA (${Math.round(meta.bytes / 1024)} KB) — a imagem vai na conversa`,
+        coordenadas: "para clicar em cima do print use gui com origem='print' e x,y na imagem mostrada",
       };
+    } finally {
+      await removerTemporario(ctx, psEncoded(`Remove-Item -LiteralPath (${tmp}) -Force -ErrorAction SilentlyContinue`));
     }
-    const nome = `tela-${new Date().toISOString().replace(/[:.]/g, "-")}.jpg`;
-    const meta = await enviarParaServidor(ctx, caminho, nome, "image/jpeg");
-    await exec(ctx, psEncoded(`Remove-Item -LiteralPath '${pq(caminho)}' -Force -ErrorAction SilentlyContinue`), 20, 200);
-    /* v3.91: guarda a malha do print — é o que deixa `gui` clicar em coordenada de print
-       (origem='print') sem adivinhar escala. Só conta print BEM-SUCEDIDO e recente. */
-    const geo = /GEO=(-?\d+),(-?\d+),(\d+),(\d+)\s+PT=(\d+)x(\d+)/.exec(saida(ctx.so, res));
-    if (geo) {
-      ultimoPrint.set(ctx.host, {
-        ts: Date.now(), x: Number(geo[1]), y: Number(geo[2]), w: Number(geo[3]), h: Number(geo[4]),
-        pw: Number(geo[5]), ph: Number(geo[6]),
-      });
-    }
-    return {
-      ok: true, host: ctx.host, tela, anexo: meta,
-      resumo: `TELA CAPTURADA (${Math.round(meta.bytes / 1024)} KB) — a imagem vai na conversa`,
-      coordenadas: "para clicar em cima do print use gui com origem='print' e x,y na imagem mostrada",
-    };
   }
   /* Linux: precisa de X/Wayland com sessão gráfica */
-  const tmp = `/tmp/nexos_tela_${Date.now()}.jpg`;
+  const tmp = `/tmp/${arquivoTemp}`;
   const cmd = shCmd(
     `if command -v import >/dev/null 2>&1; then import -window root -quality 80 ${sq(tmp)}; ` +
       `elif command -v gnome-screenshot >/dev/null 2>&1; then gnome-screenshot -f ${sq(tmp)}; ` +
       `elif command -v scrot >/dev/null 2>&1; then scrot -o ${sq(tmp)}; ` +
       `else echo SEM_CAPTURA >&2; exit 3; fi; [ -s ${sq(tmp)} ] || exit 4; echo ok`,
   );
-  const res = await exec(ctx, cmd, esperaDe(args, 60), 2000);
-  if (res.exit !== 0) {
-    throw new HttpError(422, `capturar tela falhou (exit=${res.exit}): precisa de sessao grafica (import/gnome-screenshot/scrot). ${stderrLimpo(res, 140)}`);
+  try {
+    const res = await exec(ctx, cmd, esperaDe(args, 60), 2000);
+    if (res.exit !== 0) {
+      throw new HttpError(422, `capturar tela falhou (exit=${res.exit}): precisa de sessao grafica (import/gnome-screenshot/scrot). ${stderrLimpo(res, 140)}`);
+    }
+    const meta = await enviarParaServidor(ctx, tmp, `tela-${Date.now()}.jpg`, "image/jpeg");
+    return { ok: true, host: ctx.host, tela, anexo: meta, resumo: `TELA CAPTURADA (${Math.round(meta.bytes / 1024)} KB) — a imagem vai na conversa` };
+  } finally {
+    await removerTemporario(ctx, shCmd(`rm -f -- ${sq(tmp)}`));
   }
-  const meta = await enviarParaServidor(ctx, tmp, `tela-${Date.now()}.jpg`, "image/jpeg");
-  await exec(ctx, shCmd(`rm -f ${sq(tmp)}`), 15, 200);
-  return { ok: true, host: ctx.host, tela, anexo: meta, resumo: `TELA CAPTURADA (${Math.round(meta.bytes / 1024)} KB) — a imagem vai na conversa` };
 }
 
 async function baixarArquivo(ctx: Ctx, args: Record<string, unknown>): Promise<unknown> {
@@ -1655,69 +1788,98 @@ async function baixarArquivo(ctx: Ctx, args: Record<string, unknown>): Promise<u
   };
 }
 
-/** v3.46: manda para UMA máquina um arquivo que já está no servidor (anexo da
- *  conversa, enviado pelo navegador ou pela própria máquina). O destino baixa por
- *  stream, com retomada (`curl -C -`) e confere o sha256 no fim. */
-async function enviarParaMaquina(ctx: Ctx, args: Record<string, unknown>): Promise<unknown> {
-  const anexoId = S(args.anexo_id);
-  const hostDestino = S(args.host);
-  if (!anexoId || !hostDestino) throw new HttpError(422, "anexo_id e host sao obrigatorios");
-  const ficha = await abrirAnexo(anexoId, ctx.u);
-  const conferir = args.conferir === undefined ? true : Boolean(args.conferir);
-  const destino = S(args.destino) || "";
-  const soDestino = await soDaMaquina(ctx.alvo, hostDestino);
-  const nomeSeguro = ficha.nome.replace(/['"`$\\]/g, "_");
-  const alvoDestino =
-    destino ||
-    (soDestino === "windows" ? `%USERPROFILE%\\Downloads\\${nomeSeguro}` : `~/Downloads/${nomeSeguro}`);
-  /* O pedaço que vai para o shell tem QUOTE próprio: caminho com espaço não quebra,
-     e o caminho padrão usa a pasta do usuário da máquina (ExpandEnvironment / $HOME). */
-  /* v3.49.2 — pq() só duplica aspas simples; sem as aspas de fora o PS lia o caminho como
-     nome de comando ("O termo 'C:\...' não é reconhecido como nome de cmdlet"). */
-  const caminhoWin = destino
-    ? `'${pq(destino)}'`
-    : `(Join-Path (Join-Path $env:USERPROFILE 'Downloads') '${pq(nomeSeguro)}')`;
-  const caminhoUnix = destino ? sq(destino) : `"$HOME/Downloads/${nomeSeguro}"`;
-
-  const chave = criarUploadDeArquivo(ficha.caminho, ficha.nome, ficha.bytes, hostDestino);
-  const base = ctx.httpBase();
-  if (!base) throw new HttpError(500, "maquina conectou sem Host de retorno — sem canal de envio");
-  const url = `${base}/maquina/u?k=${chave}&host=${encodeURIComponent(hostDestino)}`;
-
+/** Baixa pelo canal assinado, retoma por anexo e publica o arquivo validado no destino. */
+async function receberArquivoNoDestino(
+  ctx: Ctx, anexoId: string, host: string, destino: string, conferir: boolean, timeout: number,
+) {
+  const ficha = await abrirAnexo(anexoId, ctx.u, ctx.tenantAnexo ?? ctx.alvo);
+  const so = await soDaMaquina(ctx.alvo, host);
+  const nome = ficha.nome.replace(/['"`$\\]/g, "_");
+  const alvo = destino || (so === "windows" ? `%USERPROFILE%\\Downloads\\${nome}` : `~/Downloads/${nome}`);
+  const base = httpBaseDaMaquina(ctx.alvo, host);
+  if (!base) throw new HttpError(404, "máquina destino fora do ar (sem canal de transferência)");
   const hashServidor = conferir ? await sha256DeArquivo(ficha.caminho) : "";
+  const chave = criarUploadDeArquivo(ficha.caminho, ficha.nome, ficha.bytes, host);
+  const url = `${base}/maquina/u?k=${chave}&host=${encodeURIComponent(host)}`;
+  const etapa = ".nexos-" + createHash("sha256")
+    .update(JSON.stringify([ctx.alvo, host, alvo, anexoId, ficha.bytes])).digest("hex").slice(0, 32);
   let cmd: string;
-  if (soDestino === "windows") {
+  if (so === "windows") {
+    const caminho = destino ? `'${pq(destino)}'` : `(Join-Path (Join-Path $env:USERPROFILE 'Downloads') '${pq(nome)}')`;
     cmd = psEncoded(
       "$ErrorActionPreference='Stop'\n" +
-        `$destino = ${caminhoWin}\n` +
-        "$pai = Split-Path -Parent $destino\n" +
-        "if ($pai -and -not (Test-Path -LiteralPath $pai)) { New-Item -ItemType Directory -Force -Path $pai | Out-Null }\n" +
-        `curl.exe -sS --fail --retry 3 -C - -o $destino '${pq(url)}'\n` +
-        "if ($LASTEXITCODE -ne 0) { exit 7 }\n" +
-        "Write-Output ((Get-Item -LiteralPath $destino).Length)\n" +
-        (conferir ? "Write-Output ((Get-FileHash -LiteralPath $destino -Algorithm SHA256).Hash.ToLower())\n" : ""),
+      `$destino = [IO.Path]::GetFullPath(${caminho})\n` +
+      "$pai = Split-Path -Parent $destino\n[void][IO.Directory]::CreateDirectory($pai)\n" +
+      "if ([IO.Directory]::Exists($destino)) { throw 'destino é uma pasta' }\n" +
+      `$etapa = Join-Path $pai '${etapa}'\n[void][IO.Directory]::CreateDirectory($etapa)\n` +
+      "if ((Get-Item -LiteralPath $etapa -Force).Attributes -band [IO.FileAttributes]::ReparsePoint) { throw 'pasta parcial inválida' }\n" +
+      "$parcial = Join-Path $etapa 'dados.part'\n" +
+      "$item = Get-Item -LiteralPath $parcial -Force -ErrorAction SilentlyContinue\n" +
+      "if ($item -and ($item.PSIsContainer -or ($item.Attributes -band [IO.FileAttributes]::ReparsePoint))) { throw 'arquivo parcial inválido' }\n" +
+      `$total = ${ficha.bytes}\n` +
+      "if ($item -and $item.Length -gt $total) { Remove-Item -LiteralPath $parcial -Force; $item = $null }\n" +
+      "for ($i = 0; $i -lt 3 -and (!$item -or $item.Length -lt $total); $i++) {\n" +
+      `  curl.exe -sS --fail -C - -o $parcial '${pq(url)}'\n` +
+      "  $item = Get-Item -LiteralPath $parcial -Force -ErrorAction SilentlyContinue\n}\n" +
+      "if (!$item -or $item.Length -ne $total) { throw 'tamanho no destino difere do anexo; repita para retomar o parcial' }\n" +
+      (conferir
+        ? "$hash = (Get-FileHash -LiteralPath $parcial -Algorithm SHA256).Hash.ToLowerInvariant()\n" +
+          `if ($hash -ne '${hashServidor}') { Remove-Item -LiteralPath $parcial -Force; throw 'sha256 no destino não confere' }\n`
+        : "") +
+      "if ([IO.File]::Exists($destino)) { [IO.File]::Replace($parcial, $destino, [NullString]::Value) }\n" +
+      "else { [IO.File]::Move($parcial, $destino) }\n" +
+      "Remove-Item -LiteralPath $etapa -ErrorAction SilentlyContinue\n" +
+      "Write-Output $item.Length\n" + (conferir ? "Write-Output $hash\n" : ""),
     );
   } else {
+    const caminho = destino ? sq(destino.startsWith("/") ? destino : `./${destino}`) : `"$HOME"/Downloads/${sq(nome)}`;
+    const mover = so === "macos" ? "mv -fh" : "mv -fT";
     cmd = shCmd(
-      `mkdir -p "$(dirname ${caminhoUnix})" && curl -sS --fail --retry 3 -C - -o ${caminhoUnix} ${sq(url)}` +
-        ` && wc -c < ${caminhoUnix} | tr -dc 0-9` +
-        (conferir ? ` && echo && sha256sum ${caminhoUnix} | cut -d' ' -f1` : ""),
+      `destino=${caminho}\npai=$(dirname -- "$destino") || exit 6\n` +
+      'mkdir -p -- "$pai" || exit 6\n[ ! -d "$destino" ] || { echo "destino é uma pasta" >&2; exit 6; }\n' +
+      `etapa="$pai/${etapa}"\nmkdir -m 700 -- "$etapa" 2>/dev/null ||\n` +
+      '  [ -n "$(find "$etapa" -prune -type d -user "$(id -u)" -perm 700 -print)" ] ||\n' +
+      '  { echo "pasta parcial inválida" >&2; exit 6; }\n' +
+      'parcial="$etapa/dados.part"\n[ ! -L "$parcial" ] && { [ ! -e "$parcial" ] || [ -f "$parcial" ]; } ||\n' +
+      '  { echo "arquivo parcial inválido" >&2; exit 6; }\n' +
+      'medir() { bytes=$(wc -c < "$parcial") && bytes=$((bytes + 0)); }\n' +
+      `total=${ficha.bytes}\nbytes=-1\n[ ! -f "$parcial" ] || medir || exit 6\n` +
+      'if [ "$bytes" -gt "$total" ]; then rm -f -- "$parcial" || exit 6; bytes=-1; fi\n' +
+      'i=0\nwhile [ "$bytes" -lt "$total" ] && [ "$i" -lt 3 ]; do\n' +
+      `  curl -sS --fail -C - -o "$parcial" ${sq(url)}\n` +
+      '  [ ! -f "$parcial" ] || medir || exit 6\n  i=$((i + 1))\ndone\n' +
+      '[ "$bytes" -eq "$total" ] || { echo "tamanho no destino difere do anexo; repita para retomar o parcial" >&2; exit 7; }\n' +
+      (conferir
+        ? (so === "macos" ? 'hash=$(shasum -a 256 < "$parcial") || exit 8\n' : 'hash=$(sha256sum < "$parcial") || exit 8\n') +
+          'hash=${hash%% *}\n' +
+          `[ "$hash" = '${hashServidor}' ] || { rm -f -- "$parcial"; echo "sha256 no destino não confere" >&2; exit 8; }\n`
+        : "") +
+      `${mover} -- "$parcial" "$destino" || exit 6\nrmdir -- "$etapa" 2>/dev/null\n` +
+      'printf "%s\\n" "$bytes"\n' + (conferir ? 'printf "%s\\n" "$hash"\n' : ""),
     );
   }
 
-  const res = await rodar(ctx.u, ctx.alvo, hostDestino, cmd, 1800, `${ctx.origem}:enviar_para_maquina`, 4000, false);
-  if (res.exit !== 0) throw new HttpError(502, `envio falhou no destino (exit=${res.exit}): ${stderrLimpo(res, 200)}`);
-  const linhas = String(res.stdout ?? "").trim().split(/\r?\n/).map((l) => l.trim()).filter(Boolean);
-  const bytesDestino = Number(linhas[0] ?? 0);
-  const hashDestino = (linhas[1] ?? "").toLowerCase();
-  if (bytesDestino !== ficha.bytes)
-    throw new HttpError(502, `tamanho no destino (${bytesDestino}) difere do anexo (${ficha.bytes})`);
-  if (conferir && hashDestino && hashDestino !== hashServidor)
-    throw new HttpError(502, `sha256 no destino nao confere (${hashDestino.slice(0, 12)}… != ${hashServidor.slice(0, 12)}…)`);
+  const res = await rodar(ctx.u, ctx.alvo, host, cmd, timeout, `${ctx.origem}:${ctx.tool}`, 4000, false);
+  if (res.exit !== 0)
+    throw new HttpError(res.exit === -124 ? 504 : 502, `envio falhou no destino (exit=${res.exit}): ${stderrLimpo(res, 200) || "sem diagnóstico da máquina"}`);
+  const linhas = String(res.stdout ?? "").trim().split(/\r?\n/).map((l) => l.trim());
+  const bytes = /^\d+$/.test(linhas[0]) ? Number(linhas[0]) : NaN;
+  if (bytes !== ficha.bytes)
+    throw new HttpError(502, `tamanho no destino (${Number.isNaN(bytes) ? "ausente ou inválido" : bytes}) difere do anexo (${ficha.bytes})`);
+  const sha256 = linhas[1]?.toLowerCase();
+  if (conferir && sha256 !== hashServidor)
+    throw new HttpError(502, sha256 ? "sha256 no destino não confere" : "sha256 no destino ausente");
+  return { destino: alvo, bytes, sha256: conferir ? sha256 : undefined, conferido: conferir, nome: ficha.nome };
+}
+
+async function enviarParaMaquina(ctx: Ctx, args: Record<string, unknown>): Promise<unknown> {
+  const anexoId = S(args.anexo_id);
+  if (!anexoId) throw new HttpError(422, "anexo_id é obrigatório");
+  const conferir = args.conferir === undefined || Boolean(args.conferir);
+  const { nome, ...r } = await receberArquivoNoDestino(ctx, anexoId, ctx.host, S(args.destino), conferir, 1800);
   return {
-    ok: true, anexo_id: anexoId, host: hostDestino, destino: alvoDestino, bytes: ficha.bytes,
-    sha256: hashServidor || undefined, conferido: Boolean(conferir),
-    resumo: `ENVIADO: ${ficha.nome} (${Math.round(ficha.bytes / 1024)} KB) -> ${hostDestino}:${alvoDestino}`,
+    ok: true, anexo_id: anexoId, host: ctx.host, ...r,
+    resumo: `ENVIADO: ${nome} (${Math.round(r.bytes / 1024)} KB) -> ${ctx.host}:${r.destino}`,
   };
 }
 
@@ -1725,37 +1887,12 @@ async function copiarArquivo(ctx: Ctx, args: Record<string, unknown>): Promise<u
   const origem = S(args.origem);
   const hostDestino = S(args.host_destino);
   const destino = S(args.destino) || origem;
-  if (!origem || !hostDestino || !destino) throw new HttpError(422, "origem, host_destino e destino sao obrigatorios");
-  const bytes = await tamanhoRemoto(ctx, origem);
-  /* v3.45: o canal agora entrega em blocos, então o teto é o mesmo do anexo */
-  if (bytes > MAX_ANEXO) throw new HttpError(422, `arquivo de ${bytes} bytes passa do teto de ${Math.round(MAX_ANEXO / 1048576)} MB`);
+  if (!origem || !hostDestino) throw new HttpError(422, "origem e host_destino são obrigatórios");
   const meta = await enviarParaServidor(ctx, origem, origem.replace(/\\/g, "/").split("/").pop() || "arquivo");
-  /* v3.45: manda o ARQUIVO NO DISCO (o destino baixa por stream) — antes a cópia
-     exigia o conteúdo inteiro em memória, o que matava arquivo de GB */
-  const ficha = await abrirAnexo(meta.id, ctx.u);
-  const chave = criarUploadDeArquivo(ficha.caminho, ficha.nome, ficha.bytes, hostDestino);
-  const base = ctx.httpBase();
-  if (!base) throw new HttpError(500, "maquina conectou sem Host de retorno — sem canal de envio");
-  const url = `${base}/maquina/u?k=${chave}&host=${encodeURIComponent(hostDestino)}`;
-  const soDestino = await soDaMaquina(ctx.alvo, hostDestino);
-  let cmd: string;
-  if (soDestino === "windows") {
-    cmd = psEncoded(
-      "$ErrorActionPreference='Stop'\n" +
-        `$pai = Split-Path -Parent '${pq(destino)}'\n` +
-        "if ($pai -and -not (Test-Path -LiteralPath $pai)) { New-Item -ItemType Directory -Force -Path $pai | Out-Null }\n" +
-        `curl.exe -sS --fail --retry 2 -o '${pq(destino)}' '${pq(url)}'\n` +
-        "if ($LASTEXITCODE -ne 0) { exit 7 }\n" +
-        `Write-Output ((Get-Item -LiteralPath '${pq(destino)}').Length)\n`,
-    );
-  } else {
-    cmd = shCmd(`mkdir -p $(dirname ${sq(destino)}) && curl -sS --fail --retry 2 -o ${sq(destino)} ${sq(url)} && wc -c < ${sq(destino)} | tr -dc 0-9`);
-  }
-  const res = await rodar(ctx.u, ctx.alvo, hostDestino, cmd, 180, `${ctx.origem}:copiar_arquivo`, 2000, false);
-  if (res.exit !== 0) throw new HttpError(502, `copia falhou no destino (exit=${res.exit}): ${stderrLimpo(res, 180)}`);
+  const { nome: _nome, ...r } = await receberArquivoNoDestino(ctx, meta.id, hostDestino, destino, args.conferir !== false, 180);
   return {
-    ok: true, host: ctx.host, origem, destino_host: hostDestino, destino,
-    bytes, resumo: `COPIADO: ${origem} -> ${hostDestino}:${destino} (${Math.round(bytes / 1024)} KB)`,
+    ok: true, host: ctx.host, origem, destino_host: hostDestino, ...r,
+    resumo: `COPIADO: ${origem} -> ${hostDestino}:${r.destino} (${Math.round(r.bytes / 1024)} KB)`,
   };
 }
 
@@ -1782,21 +1919,21 @@ async function sha256DeArquivo(caminho: string): Promise<string> {
  * Preferir `gui_uia`; `gui` e para o que nao expoe UIA (jogo, tela 3D, app legado).
  */
 
-/** geometria do ultimo print BEM-SUCEDIDO por host: clicar em coordenada de print sem
+/** geometria do ultimo print BEM-SUCEDIDO por conta e host: clicar em coordenada de print sem
  *  adivinhar escala/DPI. Vence em 15 min (print velho engana). */
 const ultimoPrint = new Map<
   string,
   { ts: number; x: number; y: number; w: number; h: number; pw: number; ph: number }
 >();
 
-/** versao do script de UIA ja instalada em cada host (uma instalacao por processo/versao) */
+/** versao do script de UIA ja instalada em cada máquina (uma instalacao por processo/versao) */
 const guiUiaInstalado = new Map<string, string>();
 
 /** instala o script de UIA na maquina pelo canal /maquina/u e devolve a expressao PS do caminho */
 async function instalarGuiUia(ctx: Ctx): Promise<string> {
   const alvo = "(Join-Path $env:TEMP 'nexos_gui_uia.ps1')";
   const hash = createHash("sha256").update(GUI_UIA_PS).digest("hex").slice(0, 12);
-  if (guiUiaInstalado.get(ctx.host) === hash) return alvo;
+  if (guiUiaInstalado.get(ctx.maquina) === hash) return alvo;
   const base = ctx.httpBase();
   if (!base) throw new HttpError(500, "maquina conectou sem Host de retorno — sem canal para instalar o script de GUI");
   const arquivo = join(tmpdir(), `nexos_gui_uia_${hash}.ps1`);
@@ -1817,7 +1954,7 @@ async function instalarGuiUia(ctx: Ctx): Promise<string> {
   if (!/^[0-9a-f]{64}$/i.test((/SHA256=([0-9a-f]+)/i.exec(baixado)?.[1] ?? ""))) {
     throw new HttpError(502, `script de GUI nao chegou inteiro: ${baixado.slice(0, 120) || "sem resposta do Get-FileHash"}`);
   }
-  guiUiaInstalado.set(ctx.host, hash);
+  guiUiaInstalado.set(ctx.maquina, hash);
   return alvo;
 }
 
@@ -1884,7 +2021,7 @@ async function guiUia(ctx: Ctx, args: Record<string, unknown>): Promise<unknown>
 /** teclas aceitas por `gui` (mesma tabela do tunel) */
 const VK: Record<string, number> = {
   ctrl: 0x11, shift: 0x10, alt: 0x12, win: 0x5b, enter: 0x0d, tab: 0x09, esc: 0x1b,
-  espaco: 0x20, dir: 0x27, esq: 0x25, cima: 0x26, baixo: 0x28, home: 0x24, fim: 0x23,
+  espaco: 0x20, dir: 0x27, esq: 0x25, cima: 0x26, baixo: 0x28, home: 0x24, fim: 0x23, end: 0x23,
   del: 0x2e, backspace: 0x08,
 };
 for (let i = 1; i <= 12; i++) VK[`f${i}`] = 0x6f + i;
@@ -1911,7 +2048,7 @@ async function gui(ctx: Ctx, args: Record<string, unknown>): Promise<unknown> {
     }
     let marca = "";
     if (S(args.origem).toLowerCase() === "print") {
-      const cap = ultimoPrint.get(ctx.host);
+      const cap = ultimoPrint.get(ctx.maquina);
       if (!cap || Date.now() - cap.ts > 15 * 60_000) {
         throw new HttpError(422, "origem='print' exige um capturar_tela desta maquina nos ultimos 15 min (o print define a malha) — capture antes, ou passe coordenadas reais");
       }
@@ -1947,7 +2084,7 @@ async function gui(ctx: Ctx, args: Record<string, unknown>): Promise<unknown> {
     const vks = combo.map((p) => {
       if (VK[p] !== undefined) return VK[p];
       if (p.length === 1 && /[a-z0-9]/.test(p)) return p.toUpperCase().charCodeAt(0);
-      throw new HttpError(422, `tecla desconhecida: ${p} (ctrl/alt/shift/win/enter/tab/esc/espaco/dir/esq/cima/baixo/home/fim/del/backspace/f1-f12/letra/numero)`);
+      throw new HttpError(422, `tecla desconhecida: ${p} (ctrl/alt/shift/win/enter/tab/esc/espaco/dir/esq/cima/baixo/home/fim/end/del/backspace/f1-f12/letra/numero)`);
     });
     if (!vks.length) throw new HttpError(422, "teclas vazio (ex.: 'ctrl+s')");
     for (const vk of vks) corpo += `[Win32.GU]::keybd_event(${vk},0,0,[IntPtr]::Zero)\n`;
@@ -1968,6 +2105,149 @@ async function gui(ctx: Ctx, args: Record<string, unknown>): Promise<unknown> {
 const bgJobs = new Map<string, { host: string; pid: number; cmd: string; em: number }>();
 const BG_TETO_LOG = 400_000;
 
+/* A ficha nova guarda a identidade do processo que registrou o job.
+ * VIVO=2 significa que a ficha ou o sistema não permite confirmar a identidade. */
+const BG_JOB_PS = String.raw`
+function Ler-JobBg([string]$f, [switch]$fixar) {
+  $job = [pscustomobject]@{ Pid = 0; Vivo = 0; Proc = $null }
+  if (-not (Test-Path -LiteralPath $f -PathType Leaf)) { return $job }
+  $job.Vivo = 2
+  $partes = (([string](Get-Content -LiteralPath $f -Raw)).Trim() -split '\s+')
+  if ($partes[0] -notmatch '^[1-9][0-9]*$') { return $job }
+  $numero = 0
+  if (-not [int]::TryParse($partes[0], [ref]$numero)) { return $job }
+  $job.Pid = $numero
+  if ($partes.Count -ne 2 -or $partes[1] -notmatch '^[1-9][0-9]*$') { return $job }
+  $proc = $null
+  try {
+    $proc = [Diagnostics.Process]::GetProcessById($job.Pid)
+    if ($fixar) { [void]$proc.Handle }
+    if ($proc.StartTime.ToUniversalTime().Ticks.ToString() -ne $partes[1] -or $proc.HasExited) { $job.Vivo = 0 }
+    else {
+      $job.Vivo = 1
+      if ($fixar) { $job.Proc = $proc }
+    }
+  } catch [ArgumentException] { $job.Vivo = 0 } catch { }
+  finally { if ($proc -and -not $job.Proc) { $proc.Dispose() } }
+  return $job
+}
+`;
+
+const BG_IDENTIDADE_SH = String.raw`
+identidade_bg() {
+  boot=$(cat /proc/sys/kernel/random/boot_id 2>/dev/null) || return 1
+  st=$(cat "/proc/$1/stat" 2>/dev/null) || return 1
+  # O nome do processo pode conter espaços e parênteses. O sufixo começa no campo 3.
+  set -f
+  set -- ${"$"}{st##*) }
+  [ "$#" -ge 20 ] || return 1
+  printf '%s %s %s %s %s\n' "$boot" "${"$"}{20}" "$3" "$4" "$1"
+}
+`;
+
+const BG_JOB_SH = BG_IDENTIDADE_SH + String.raw`
+ler_job_bg() {
+  p=0; v=0
+  [ -f "$1" ] || return
+  v=2
+  IFS=' ' read -r p boot inicio grupo sessao extra < "$1"
+  case "$p" in ''|*[!0-9]*) p=0; return;; esac
+  [ -n "$boot" ] && [ -n "$inicio" ] && [ -n "$grupo" ] && [ -n "$sessao" ] && [ -z "$extra" ] || return
+  atual=$(identidade_bg "$p") || {
+    if [ -r /proc/sys/kernel/random/boot_id ] && [ ! -d "/proc/$p" ]; then v=0; fi
+    return
+  }
+  set -- $atual
+  if [ "$1" != "$boot" ] || [ "$2" != "$inicio" ] || [ "$5" = Z ] || [ "$5" = X ]; then v=0
+  elif [ "$3" = "$grupo" ] && [ "$4" = "$sessao" ]; then v=1
+  fi
+}
+`;
+
+const BG_INICIAR_SH = BG_IDENTIDADE_SH + String.raw`
+identidade=$(identidade_bg "$$")
+if [ -n "$identidade" ]; then
+  set -- "$@" ${"$"}{identidade% *}
+fi
+printf '%s\n' "$$ ${"$"}{3:-} ${"$"}{4:-} ${"$"}{5:-} ${"$"}{6:-}" > "$2.tmp" && mv -f "$2.tmp" "$2" || exit 8
+exec /bin/sh "$1"
+`;
+
+/* Mantém um pidfd por alvo até o último sinal. O grupo só é elegível se foi
+ * criado pelo job e o líder ainda corresponde à ficha ao coletar seus membros. */
+const BG_MATAR_LINUX = String.raw`
+import os
+import select
+import signal
+import sys
+import time
+
+pid, boot, inicio, grupo, sessao = sys.argv[1:]
+pid, inicio, grupo, sessao = map(int, (pid, inicio, grupo, sessao))
+
+def identidade(numero):
+    with open(f"/proc/{numero}/stat", "rb") as arquivo:
+        campos = arquivo.read().rsplit(b") ", 1)[1].split()
+    if campos[0] in (b"Z", b"X"):
+        raise ProcessLookupError()
+    return int(campos[19]), int(campos[2]), int(campos[3])
+
+def sinalizar(fd, sinal):
+    try:
+        signal.pidfd_send_signal(fd, sinal)
+    except ProcessLookupError:
+        pass
+
+def matar():
+    if pid <= 1 or not hasattr(os, "pidfd_open") or not hasattr(signal, "pidfd_send_signal"):
+        return "SEM_IDENTIDADE"
+    with open("/proc/sys/kernel/random/boot_id") as arquivo:
+        if arquivo.read().strip() != boot:
+            return f"MORTO {pid} 0"
+    try:
+        lider = os.pidfd_open(pid)
+        if identidade(pid) != (inicio, grupo, sessao):
+            return "SEM_IDENTIDADE"
+    except (FileNotFoundError, ProcessLookupError):
+        return f"MORTO {pid} 0"
+
+    alvos = [lider]
+    if pid == grupo == sessao:
+        for entrada in os.listdir("/proc"):
+            if not entrada.isdecimal() or int(entrada) <= 1 or int(entrada) == pid:
+                continue
+            numero = int(entrada)
+            try:
+                if identidade(numero)[1:] != (grupo, sessao):
+                    continue
+                fd = os.pidfd_open(numero)
+                try:
+                    if identidade(numero)[1:] == (grupo, sessao):
+                        alvos.append(fd)
+                        continue
+                finally:
+                    if alvos[-1] != fd:
+                        os.close(fd)
+            except (FileNotFoundError, ProcessLookupError, PermissionError):
+                continue
+        if identidade(pid) != (inicio, grupo, sessao):
+            return "SEM_IDENTIDADE"
+
+    for fd in alvos:
+        sinalizar(fd, signal.SIGTERM)
+    time.sleep(0.4)
+    for fd in alvos:
+        sinalizar(fd, signal.SIGKILL)
+    espera = select.poll()
+    espera.register(lider, select.POLLIN)
+    return f"MORTO {pid} {0 if espera.poll(300) else 1}"
+
+try:
+    print(matar())
+except (OSError, ValueError, IndexError):
+    print("SEM_IDENTIDADE")
+`;
+
 async function processoBg(ctx: Ctx, args: Record<string, unknown>): Promise<unknown> {
   const acao = S(args.acao) || "listar";
   if (!["iniciar", "listar", "saida", "matar"].includes(acao))
@@ -1978,6 +2258,7 @@ async function processoBg(ctx: Ctx, args: Record<string, unknown>): Promise<unkn
   const win = ctx.so === "windows";
 
   if (acao === "iniciar") {
+    const espera = esperaDe(args, 60);
     const cmdBruto = S(args.cmd);
     if (!cmdBruto) throw new HttpError(422, "cmd obrigatório");
     if (cmdBruto.length > 4000)
@@ -2008,30 +2289,34 @@ async function processoBg(ctx: Ctx, args: Record<string, unknown>): Promise<unkn
               "$run = Join-Path $d ($id + '.run.cmd')\n" +
               "Set-Content -LiteralPath $run -Value ('@\"' + $sc + '\" > \"' + $log + '\" 2> \"' + $err + '\"') -Encoding ASCII\n" +
               "$p = Start-Process -FilePath 'cmd.exe' -ArgumentList '/d','/c',$run -WindowStyle Hidden -PassThru\n" +
-              "Set-Content -LiteralPath (Join-Path $d ($id + '.pid')) -Value $p.Id -Encoding ASCII\n" +
+              "$inicio = try { [void]$p.Handle; $p.StartTime.ToUniversalTime().Ticks } catch { '' }\n" +
+              "Set-Content -LiteralPath (Join-Path $d ($id + '.pid')) -Value ($p.Id.ToString() + ' ' + $inicio) -Encoding ASCII\n" +
               "$out = 'INICIADO id=' + $id + ' pid=' + $p.Id + ' log=' + $log\n",
-          ), 60)
+          ), espera)
         : await exec(ctx, shCmd(
-            'd=/tmp/nexos_bg; mkdir -p "$d" || exit 9\n' +
+            'd=/tmp/nexos_bg; umask 077; mkdir -p "$d" || exit 9\n' +
               `curl -sSf --retry 2 -o "$d/${novo}.sh" '${url}' || exit 7\n` +
               "if command -v setsid >/dev/null 2>&1; then\n" +
-              `  setsid /bin/sh "$d/${novo}.sh" > "$d/${novo}.log" 2> "$d/${novo}.err" < /dev/null &\n` +
+              `  setsid /bin/sh -c ${sq(BG_INICIAR_SH)} nexos-bg "$d/${novo}.sh" "$d/${novo}.pid" > "$d/${novo}.log" 2> "$d/${novo}.err" < /dev/null &\n` +
               "else\n" +
-              `  nohup /bin/sh "$d/${novo}.sh" > "$d/${novo}.log" 2> "$d/${novo}.err" < /dev/null &\n` +
+              `  nohup /bin/sh -c ${sq(BG_INICIAR_SH)} nexos-bg "$d/${novo}.sh" "$d/${novo}.pid" > "$d/${novo}.log" 2> "$d/${novo}.err" < /dev/null &\n` +
               "fi\n" +
-              "p=$!\n" +
-              `echo "$p" > "$d/${novo}.pid"\n` +
+              "tentativas=0\n" +
+              `while [ ! -s "$d/${novo}.pid" ] && [ "$tentativas" -lt 100 ]; do sleep 0.02; tentativas=$((tentativas + 1)); done\n` +
+              `IFS=' ' read -r p resto < "$d/${novo}.pid" || exit 8\n` +
               `echo "INICIADO id=${novo} pid=$p log=$d/${novo}.log"\n`,
-          ), 60);
+          ), espera);
     } finally {
       uploads.delete(chave);
     }
+    if (res.exit === -124)
+      throw new HttpError(504, `processo_bg iniciar: prazo de máquina de ${espera}s esgotado. A inicialização pode ter ocorrido; confira com processo_bg acao=listar antes de repetir. ${stderrLimpo(res, 500)}`);
     const txt = saida(ctx.so, res);
     const m = /INICIADO id=(\S+) pid=(\d+)(?: log=(\S+))?/.exec(txt);
     if (res.exit !== 0 || !m)
       throw new HttpError(502, `não consegui iniciar em segundo plano: ${(stderrLimpo(res) || txt).slice(0, 240)}`);
     const pid = Number(m[2]);
-    bgJobs.set(`${ctx.host}:${novo}`, { host: ctx.host, pid, cmd: cmdBruto.slice(0, 200), em: Date.now() });
+    bgJobs.set(`${ctx.maquina}:${novo}`, { host: ctx.host, pid, cmd: cmdBruto.slice(0, 200), em: Date.now() });
     return {
       ok: true, host: ctx.host, id: novo, pid, log: m[3] ?? null, cmd: cmdBruto.slice(0, 200),
       resumo: `INICIADO em segundo plano id=${novo} pid=${pid} — leia com processo_bg acao=saida id=${novo}`,
@@ -2041,31 +2326,29 @@ async function processoBg(ctx: Ctx, args: Record<string, unknown>): Promise<unkn
   if (acao === "listar") {
     const cmd = win
       ? psEncoded(
-          "$ErrorActionPreference='Continue'\n" +
+          "$ErrorActionPreference='Continue'\n" + BG_JOB_PS +
             "$d = Join-Path $env:TEMP 'nexos_bg'\n" +
             "$lin = @()\n" +
             "if (Test-Path -LiteralPath $d) {\n" +
             "  foreach ($f in Get-ChildItem -LiteralPath $d -Filter '*.pid' -File -ErrorAction SilentlyContinue | Sort-Object LastWriteTime -Descending | Select-Object -First 40) {\n" +
             "    $id2 = $f.BaseName\n" +
-            "    $pid2 = 0; [void][int]::TryParse((Get-Content -LiteralPath $f.FullName -Raw).Trim(), [ref]$pid2)\n" +
-            "    $vivo = if ($pid2 -gt 0 -and (Get-Process -Id $pid2 -ErrorAction SilentlyContinue)) { 1 } else { 0 }\n" +
+            "    $job = Ler-JobBg $f.FullName\n" +
             "    $log = Join-Path $d ($id2 + '.log'); $err = Join-Path $d ($id2 + '.err'); $sc = Join-Path $d ($id2 + '.cmd')\n" +
             "    $lb = if (Test-Path -LiteralPath $log) { (Get-Item -LiteralPath $log).Length } else { 0 }\n" +
             "    $eb = if (Test-Path -LiteralPath $err) { (Get-Item -LiteralPath $err).Length } else { 0 }\n" +
             "    $cm = if (Test-Path -LiteralPath $sc) { ((Get-Content -LiteralPath $sc -TotalCount 1 -ErrorAction SilentlyContinue) -join ' ') } else { '' }\n" +
-            "    $lin += 'ID=' + $id2 + ' PID=' + $pid2 + ' VIVO=' + $vivo + ' LOG=' + $lb + ' ERR=' + $eb + ' EM=' + $f.LastWriteTime.ToString('dd/MM/yyyy HH:mm:ss') + ' CMD=' + $cm\n" +
+            "    $lin += 'ID=' + $id2 + ' PID=' + $job.Pid + ' VIVO=' + $job.Vivo + ' LOG=' + $lb + ' ERR=' + $eb + ' EM=' + $f.LastWriteTime.ToString('dd/MM/yyyy HH:mm:ss') + ' CMD=' + $cm\n" +
             "  }\n" +
             "}\n" +
             "if ($lin.Count) { Write-Output ($lin -join \"`n\") } else { Write-Output 'NENHUM' }\n",
         )
       : shCmd(
-          'd=/tmp/nexos_bg\n' +
+          BG_JOB_SH + 'd=/tmp/nexos_bg\n' +
             'if [ ! -d "$d" ]; then echo NENHUM; exit 0; fi\n' +
             "n=0\n" +
             'for f in "$d"/*.pid; do\n' +
             '  [ -f "$f" ] || continue\n' +
-            '  id=$(basename "$f" .pid); p=$(cat "$f" 2>/dev/null | tr -dc 0-9); v=0\n' +
-            '  [ -n "$p" ] && kill -0 "$p" 2>/dev/null && v=1\n' +
+            '  id=$(basename "$f" .pid); ler_job_bg "$f"\n' +
             '  lb=$(wc -c < "$d/$id.log" 2>/dev/null | tr -dc 0-9); eb=$(wc -c < "$d/$id.err" 2>/dev/null | tr -dc 0-9)\n' +
             '  em=$(date -r "$f" "+%d/%m/%Y %H:%M:%S" 2>/dev/null)\n' +
             '  cm=$(head -n 1 "$d/$id.sh" 2>/dev/null | head -c 160)\n' +
@@ -2076,6 +2359,7 @@ async function processoBg(ctx: Ctx, args: Record<string, unknown>): Promise<unkn
             "exit 0\n",
         );
     const res = await exec(ctx, cmd, esperaDe(args, 30), 200_000);
+    if (res.exit === -124) throw new HttpError(504, `processo_bg listar: ${stderrLimpo(res, 500)}`);
     const txt = saida(ctx.so, res).trim();
     if (!txt || txt === "NENHUM") return { ok: true, host: ctx.host, total: 0, jobs: [] };
     const jobs = txt.split("\n").map((l) => {
@@ -2083,8 +2367,9 @@ async function processoBg(ctx: Ctx, args: Record<string, unknown>): Promise<unkn
       if (!m) return null;
       return {
         id: m[1], pid: Number(m[2]) || 0, vivo: m[3] === "1",
+        ...(m[3] === "2" ? { estado: "desconhecido" } : {}),
         log_bytes: Number(m[4]), erro_bytes: Number(m[5]), iniciado: m[6],
-        cmd: m[7] || bgJobs.get(`${ctx.host}:${m[1]}`)?.cmd || "",
+        cmd: m[7] || bgJobs.get(`${ctx.maquina}:${m[1]}`)?.cmd || "",
       };
     }).filter((j) => j !== null);
     return { ok: true, host: ctx.host, total: jobs.length, jobs };
@@ -2096,7 +2381,7 @@ async function processoBg(ctx: Ctx, args: Record<string, unknown>): Promise<unkn
     /* três seções na mesma ida: LOG (a partir do offset), ERR (últimos 4 KB) e PID/vivo */
     const cmd = win
       ? psEncoded(
-          "$ErrorActionPreference='Continue'\n" +
+          "$ErrorActionPreference='Continue'\n" + BG_JOB_PS +
             "function Ler-Pedaco([string]$p, [int]$o, [int]$m) {\n" +
             "  if (-not (Test-Path -LiteralPath $p -PathType Leaf)) { return @(0,0,'') }\n" +
             /* 3.91.8: FileShare.ReadWrite — o cmd.exe do job segura o log aberto sem
@@ -2120,12 +2405,11 @@ async function processoBg(ctx: Ctx, args: Record<string, unknown>): Promise<unkn
             "$oe = [Math]::Max(0, $te - 4000)\n" +
             "$b = Ler-Pedaco $ep $oe 4000\n" +
             "Write-Output ('ERR ' + $b[0] + ' ' + $b[1]); Write-Output $b[2]\n" +
-            "$pf = Join-Path $d ($id2 + '.pid'); $pid2 = 0\n" +
-            "if (Test-Path -LiteralPath $pf) { [void][int]::TryParse((Get-Content -LiteralPath $pf -Raw).Trim(), [ref]$pid2) }\n" +
-            "$vivo = if ($pid2 -gt 0 -and (Get-Process -Id $pid2 -ErrorAction SilentlyContinue)) { 1 } else { 0 }\n" +
-            "Write-Output ('PID ' + $pid2 + ' ' + $vivo)\n",
+            "$job = Ler-JobBg (Join-Path $d ($id2 + '.pid'))\n" +
+            "Write-Output ('PID ' + $job.Pid + ' ' + $job.Vivo)\n",
         )
       : shCmd(
+          BG_JOB_SH +
           'pedaco() { tag=$1; f=$2; o=$3; m=$4\n' +
             '  if [ ! -f "$f" ]; then echo "$tag 0 0"; echo ""; return; fi\n' +
             '  t=$(wc -c < "$f" | tr -dc 0-9); tmp=$(mktemp)\n' +
@@ -2138,11 +2422,11 @@ async function processoBg(ctx: Ctx, args: Record<string, unknown>): Promise<unkn
             `te=$(wc -c < "$d/${id}.err" 2>/dev/null | tr -dc 0-9); te=\${te:-0}\n` +
             'oe=0; [ "$te" -gt 4000 ] && oe=$((te-4000))\n' +
             `pedaco ERR "$d/${id}.err" "$oe" 4000\n` +
-            `p=$(cat "$d/${id}.pid" 2>/dev/null | tr -dc 0-9); v=0\n` +
-            '[ -n "$p" ] && kill -0 "$p" 2>/dev/null && v=1\n' +
+            `ler_job_bg "$d/${id}.pid"\n` +
             'echo "PID ${p:-0} $v"\n',
         );
     const res = await exec(ctx, cmd, esperaDe(args, 30), 2_000_000);
+    if (res.exit === -124) throw new HttpError(504, `processo_bg saida: ${stderrLimpo(res, 500)}`);
     if (res.exit !== 0)
       throw new HttpError(502, `leitura do log falhou: ${(stderrLimpo(res) || saida(ctx.so, res)).slice(0, 200)}`);
     const secoes: Record<string, { tamanho: number; lidos: number; b64: string }> = {};
@@ -2162,10 +2446,11 @@ async function processoBg(ctx: Ctx, args: Record<string, unknown>): Promise<unkn
        JPPC: 143 bytes lidos com fim=true, e 4 s depois o log já tinha 398). Morto e sem
        bytes novos, aí sim é o fim. */
     const vivo = pidInfo.lidos === 1;
-    const fim = !vivo && off + log.lidos >= log.tamanho;
+    const fim = pidInfo.lidos === 0 && off + log.lidos >= log.tamanho;
     return {
       ok: true, host: ctx.host, id,
       pid: pidInfo.tamanho, vivo,
+      ...(pidInfo.lidos === 2 ? { estado: "desconhecido" } : {}),
       log: { tamanho: log.tamanho, offset: off, lidos: log.lidos, fim, proximo_offset: fim ? null : off + log.lidos, texto: dec(log) },
       erro: { tamanho: err.tamanho, texto: dec(err) },
     };
@@ -2174,35 +2459,39 @@ async function processoBg(ctx: Ctx, args: Record<string, unknown>): Promise<unkn
   /* matar */
   const cmd = win
     ? psEncoded(
-        "$ErrorActionPreference='Continue'\n" +
+        "$ErrorActionPreference='Continue'\n" + BG_JOB_PS +
           "$d = Join-Path $env:TEMP 'nexos_bg'\n" +
           `$f = Join-Path $d ('${id}.pid')\n` +
           "if (-not (Test-Path -LiteralPath $f -PathType Leaf)) { Write-Output 'SEM_ID'; exit 0 }\n" +
-          "$pid2 = 0; [void][int]::TryParse((Get-Content -LiteralPath $f -Raw).Trim(), [ref]$pid2)\n" +
-          "if ($pid2 -le 0) { Write-Output 'SEM_PID'; exit 0 }\n" +
-          "taskkill /T /F /PID $pid2 2>&1 | Out-Null\n" +
-          "Start-Sleep -Milliseconds 400\n" +
-          "$vivo = if (Get-Process -Id $pid2 -ErrorAction SilentlyContinue) { 1 } else { 0 }\n" +
-          "Write-Output ('MORTO ' + $pid2 + ' ' + $vivo)\n",
+          "$job = Ler-JobBg $f -fixar\n" +
+          "if ($job.Vivo -eq 2) { Write-Output 'SEM_IDENTIDADE'; exit 0 }\n" +
+          "if ($job.Vivo -eq 0) { Write-Output ('MORTO ' + $job.Pid + ' 0'); exit 0 }\n" +
+          "try {\n" +
+          "  taskkill /T /F /PID $job.Pid 2>&1 | Out-Null\n" +
+          "  $vivo = if ($job.Proc.WaitForExit(700)) { 0 } else { 1 }\n" +
+          "  Write-Output ('MORTO ' + $job.Pid + ' ' + $vivo)\n" +
+          "} finally { $job.Proc.Dispose() }\n",
       )
     : shCmd(
-        `d=/tmp/nexos_bg; f="$d/${id}.pid"\n` +
+        BG_JOB_SH + `d=/tmp/nexos_bg; f="$d/${id}.pid"\n` +
           '[ -f "$f" ] || { echo SEM_ID; exit 0; }\n' +
-          'p=$(cat "$f" 2>/dev/null | tr -dc 0-9)\n' +
-          '[ -n "$p" ] || { echo SEM_PID; exit 0; }\n' +
-          'kill -TERM -"$p" 2>/dev/null || kill -TERM "$p" 2>/dev/null\n' +
-          "sleep 0.4\n" +
-          'if kill -0 "$p" 2>/dev/null; then kill -KILL -"$p" 2>/dev/null || kill -KILL "$p" 2>/dev/null; sleep 0.3; fi\n' +
-          "v=0; kill -0 \"$p\" 2>/dev/null && v=1\n" +
-          'echo "MORTO $p $v"\n',
+          'ler_job_bg "$f"\n' +
+          'if [ "$v" = 2 ]; then echo SEM_IDENTIDADE; exit 0; fi\n' +
+          'if [ "$v" = 0 ]; then echo "MORTO $p 0"; exit 0; fi\n' +
+          'command -v python3 >/dev/null 2>&1 || { echo SEM_IDENTIDADE; exit 0; }\n' +
+          "python3 - \"$p\" \"$boot\" \"$inicio\" \"$grupo\" \"$sessao\" <<'NEXOS_BG_PY'\n" +
+          BG_MATAR_LINUX +
+          'NEXOS_BG_PY\n',
       );
   const res = await exec(ctx, cmd, 30);
   const txt = saida(ctx.so, res).trim();
-  if (txt.startsWith("SEM_ID") || txt.startsWith("SEM_PID"))
+  if (txt === "SEM_IDENTIDADE")
+    throw new HttpError(409, `processo_bg: estado desconhecido para '${id}'; identidade do processo ou do grupo não confirmada para encerramento`);
+  if (txt === "SEM_ID")
     throw new HttpError(422, `processo_bg: id '${id}' não existe nesta máquina (acao=listar mostra os que existem)`);
   const m = /^MORTO (\d+) (\d)$/.exec(txt);
   if (!m) throw new HttpError(502, `matar falhou: ${(txt || stderrLimpo(res)).slice(0, 200)}`);
-  bgJobs.delete(`${ctx.host}:${id}`);
+  bgJobs.delete(`${ctx.maquina}:${id}`);
   return {
     ok: true, host: ctx.host, id, pid: Number(m[1]), vivo: m[2] === "1",
     resumo: m[2] === "1" ? `pid ${m[1]} ainda vivo — pode ter filho destacado da árvore` : `ENCERRADO pid=${m[1]}`,
@@ -2212,8 +2501,8 @@ async function processoBg(ctx: Ctx, args: Record<string, unknown>): Promise<unkn
 /* --------------------------------------------------- 3.95: navegador NA MAQUINA (CDP) */
 
 /** Versão da ponte enviada à máquina. Mude quando src/navegador_ponte.js mudar: o servidor
- *  reescreve o arquivo na primeira chamada de cada máquina após o deploy (cache por host). */
-const PONTE_VERSAO = "2";
+ *  reescreve o arquivo na primeira chamada de cada máquina após o deploy. */
+const PONTE_VERSAO = "3";
 const ponteDir = new Map<string, string>();
 const ponteAtual = new Map<string, string>();
 
@@ -2224,7 +2513,7 @@ const ACOES_NAVEGADOR = [
 
 /** Caminho da ponte na máquina. O TEMP do Windows só se descobre perguntando a ela (uma vez). */
 async function caminhoDaPonte(ctx: Ctx): Promise<string> {
-  let dir = ponteDir.get(ctx.host);
+  let dir = ponteDir.get(ctx.maquina);
   if (!dir) {
     if (ctx.so === "windows") {
       const r = await exec(ctx, psEncoded("Write-Output $env:TEMP"), 30, 2000);
@@ -2232,7 +2521,7 @@ async function caminhoDaPonte(ctx: Ctx): Promise<string> {
       if (!t) throw new HttpError(422, "navegador: nao consegui descobrir a pasta temporaria da maquina");
       dir = `${t}\\nexos-nav`;
     } else dir = "/tmp/nexos-nav";
-    ponteDir.set(ctx.host, dir);
+    ponteDir.set(ctx.maquina, dir);
   }
   return ctx.so === "windows" ? `${dir}\\ponte.js` : `${dir}/ponte.js`;
 }
@@ -2240,10 +2529,10 @@ async function caminhoDaPonte(ctx: Ctx): Promise<string> {
 /** Garante a ponte na máquina (escreve de novo quando a versão muda ou quando alguém apagou). */
 async function garantirPonte(ctx: Ctx, forcar = false): Promise<string> {
   const caminho = await caminhoDaPonte(ctx);
-  if (!forcar && ponteAtual.get(ctx.host) === PONTE_VERSAO) return caminho;
+  if (!forcar && ponteAtual.get(ctx.maquina) === PONTE_VERSAO) return caminho;
   const script = readFileSync(join(__dirname, "navegador_ponte.js"), "utf8");
   await escreverArquivo(ctx, { host: ctx.host, caminho, conteudo: script });
-  ponteAtual.set(ctx.host, PONTE_VERSAO);
+  ponteAtual.set(ctx.maquina, PONTE_VERSAO);
   return caminho;
 }
 
@@ -2262,45 +2551,67 @@ async function navegador(ctx: Ctx, args: Record<string, unknown>): Promise<unkno
     const v = args[k];
     if (v !== undefined && v !== null && v !== "") params[k] = v;
   }
-  const carga = b64(Buffer.from(JSON.stringify(params), "utf8"));
   const teto = esperaDe(args, acao === "abrir" || acao === "ir" ? 90 : 60);
-  const rodar = async (caminho: string) =>
-    ctx.so === "windows"
-      ? exec(ctx, psEncoded(`& node '${pq(caminho)}' '${acao}' '${carga}'`), teto, 20000)
-      : exec(ctx, shCmd(`node ${sq(caminho)} ${sq(acao)} ${sq(carga)}`), teto, 20000);
-
+  params.prazo_ponte_ms = Math.floor(teto * 1000) - 250;
   let caminho = await garantirPonte(ctx);
-  let res = await rodar(caminho);
-  /* script apagado na máquina (faxina, antivírus) ou node sumiu do PATH: reescreve e repete 1x */
-  if (res.exit !== 0 && /MODULE_NOT_FOUND|Cannot find module|ENOENT/i.test(`${res.stderr}${res.stdout}`)) {
-    caminho = await garantirPonte(ctx, true);
-    res = await rodar(caminho);
-  }
-  const txt = saida(ctx.so, res).trim();
-  const linha = txt.split("\n").filter((l) => l.startsWith("{")).pop() ?? "";
-  let j: Record<string, unknown> | null = null;
+  const temporario = acao === "capturar" && !params.caminho
+    ? caminho.replace(/ponte\.js$/, `pagina-${randomBytes(12).toString("hex")}.png`) : "";
+  if (temporario) params.caminho = temporario;
+  const carga = b64(Buffer.from(JSON.stringify(params), "utf8"));
+  const prazo = (detalhe: string) => new HttpError(
+    504,
+    `navegador (${acao}): prazo esgotado (máquina: ${teto}s). ${detalhe} O efeito da ação pode ter ocorrido; confira o estado da página antes de repetir. ${PRAZO_HERMES}`,
+  );
+  const rodar = async (caminho: string) => {
+    const res = await (ctx.so === "windows"
+      ? exec(ctx, psEncoded(`& node '${pq(caminho)}' '${acao}' '${carga}'`), teto, 20000)
+      : exec(ctx, shCmd(`node ${sq(caminho)} ${sq(acao)} ${sq(carga)}`), teto, 20000));
+    if (res.exit === -124) throw prazo(stderrLimpo(res, 500));
+    return res;
+  };
+
   try {
-    j = linha ? (JSON.parse(linha) as Record<string, unknown>) : null;
-  } catch {
-    j = null;
+    let res = await rodar(caminho);
+    /* script apagado na máquina (faxina, antivírus) ou node sumiu do PATH: reescreve e repete 1x */
+    if (res.exit !== 0 && /MODULE_NOT_FOUND|Cannot find module|ENOENT/i.test(`${res.stderr}${res.stdout}`)) {
+      caminho = await garantirPonte(ctx, true);
+      res = await rodar(caminho);
+    }
+    const txt = saida(ctx.so, res).trim();
+    const linha = txt.split("\n").filter((l) => l.startsWith("{")).pop() ?? "";
+    let j: Record<string, unknown> | null = null;
+    try {
+      j = linha ? (JSON.parse(linha) as Record<string, unknown>) : null;
+    } catch {
+      j = null;
+    }
+    if (!j)
+      throw new HttpError(
+        502,
+        `navegador (${acao}) nao respondeu em JSON: ${(txt || res.stderr || "sem saida").slice(0, 300)}`,
+      );
+    if (j.codigo === "prazo_cdp") throw prazo(String(j.erro ?? ""));
+    j.host = ctx.host;
+    j.acao = acao;
+    if (j.ok === false) j.resumo = `navegador (${acao}): ${String(j.erro ?? j.motivo ?? "falhou")}`;
+    if (acao === "capturar" && j.ok && typeof j.arquivo === "string") {
+      const nome = `pagina-${new Date().toISOString().replace(/[:.]/g, "-")}.png`;
+      const meta = await enviarParaServidor(ctx, temporario || j.arquivo, nome, "image/png");
+      if (temporario) delete j.arquivo;
+      j.anexo = meta;
+      j.resumo =
+        `PAGINA CAPTURADA (${String(j.bytes ?? "?")} bytes). Para OLHAR a imagem, ` +
+        `chame analisar_imagem com anexo_id=${meta.id} e olhar=true.`;
+    }
+    return j;
+  } finally {
+    if (temporario) {
+      const limpar = ctx.so === "windows"
+        ? psEncoded(`Remove-Item -LiteralPath '${pq(temporario)}' -Force -ErrorAction SilentlyContinue`)
+        : shCmd(`rm -f -- ${sq(temporario)}`);
+      await removerTemporario(ctx, limpar);
+    }
   }
-  if (!j)
-    throw new HttpError(
-      502,
-      `navegador (${acao}) nao respondeu em JSON: ${(txt || res.stderr || "sem saida").slice(0, 300)}`,
-    );
-  j.host = ctx.host;
-  j.acao = acao;
-  if (j.ok === false) j.resumo = `navegador (${acao}): ${String(j.erro ?? j.motivo ?? "falhou")}`;
-  if (acao === "capturar" && j.ok && typeof j.arquivo === "string") {
-    const nome = `pagina-${new Date().toISOString().replace(/[:.]/g, "-")}.png`;
-    const meta = await enviarParaServidor(ctx, j.arquivo, nome, "image/png");
-    j.anexo = meta;
-    j.resumo =
-      `PAGINA CAPTURADA (${String(j.bytes ?? "?")} bytes). Para OLHAR a imagem, ` +
-      `chame analisar_imagem com anexo_id=${meta.id} e olhar=true.`;
-  }
-  return j;
 }
 
 export const NOMES_MAQUINA_TOOLS = [
@@ -2316,10 +2627,10 @@ type Fn = (ctx: Ctx, args: Record<string, unknown>) => Promise<unknown>;
 const TABELA: Record<string, Fn> = {
   listar_arquivos: listarArquivos, ler_arquivo: lerArquivo, escrever_arquivo: escreverArquivo,
   buscar_arquivos: buscarArquivos, grep_remoto: grepRemoto, editar_no_local: editarNoLocal,
-  estado_maquina: (ctx) => estadoMaquina(ctx), processos: processos, janelas: janelas,
+  estado_maquina: estadoMaquina, processos: processos, janelas: janelas,
   area_transferencia: areaTransferencia, falar, abrir, servicos, eventos, rede,
   esperar_arquivo: esperarArquivo, power, rodar_lote: rodarLote, sessao, git_remoto: gitRemoto,
-  metricas: (ctx) => metricas(ctx),
+  metricas,
   capturar_tela: capturarTela, baixar_arquivo: baixarArquivo, copiar_arquivo: copiarArquivo,
   enviar_para_maquina: enviarParaMaquina, gui, gui_uia: guiUia, processo_bg: processoBg,
   navegador,
@@ -2353,17 +2664,30 @@ export async function toolMaquina(
   nome: string,
   args: Record<string, unknown>,
   origem: string,
+  tenantAnexo?: string,
 ): Promise<unknown> {
-  const fn = TABELA[nome];
+  const fn = Object.hasOwn(TABELA, nome) ? TABELA[nome] : undefined;
   if (!fn) throw new HttpError(404, `tool de maquina desconhecida: ${nome}`);
   const host = S(args.host);
-  if (!host) throw new HttpError(422, "host obrigatório (veja maquinas_online)");
   const alvo = alvoMaquina(u); // v3.79: sempre a própria conta
-  const ctx: Ctx = {
-    u, alvo, host, so: await soDaMaquina(alvo, host), origem, tool: nome,
-    httpBase: () => httpBaseDaMaquina(alvo, host),
-  };
-  return fn(ctx, args);
+  const t0 = Date.now();
+  const registrar = (ok: boolean, resumo: string) =>
+    registrarTool(alvo, host, nome, Date.now() - t0, ok, resumo, `${origem}:tool:${nome}`);
+  try {
+    if (!host) throw new HttpError(422, "host obrigatório (veja maquinas_online)");
+    if (!controleDeMaquinaAtivo()) throw new HttpError(409, CONTROLE_MAQUINAS_DESLIGADO);
+    const ctx: Ctx = {
+      u, alvo, host, maquina: chaveDaMaquina(alvo, host), tenantAnexo, so: await soDaMaquina(alvo, host), origem, tool: nome,
+      httpBase: () => httpBaseDaMaquina(alvo, host),
+    };
+    const r = await fn(ctx, args);
+    const falhou = resultadoToolFalhou(r);
+    await registrar(!falhou, falhou ? "ok=false" : "");
+    return r;
+  } catch (e) {
+    await registrar(false, e instanceof HttpError ? `http=${e.status}` : "erro");
+    throw e;
+  }
 }
 
 /** rodar_comando com sessao/env (portado do túnel): cd + variáveis só nesta chamada */
@@ -2376,12 +2700,12 @@ export async function wrapComando(
   const host = S(args.host);
   const sessNome = S(args.sessao).trim();
   /* 3.91.7: a sessão traz pasta + env; o env da chamada vence o da sessão. */
-  const s = sessNome ? sessaoDe(host, sessNome) : undefined;
+  const alvo = alvoMaquina(u);
+  const s = sessNome ? sessaoDe(chaveDaMaquina(alvo, host), sessNome) : undefined;
   if (sessNome && !s) throw new HttpError(422, `sessao '${sessNome}' não existe — abra com a tool sessao`);
   const env = { ...(s?.env ?? {}), ...validaEnv(args.env) };
   let cmd = psAutoencode(cmdBruto);
   if (!s && Object.keys(env).length === 0) return cmd;
-  const alvo = alvoMaquina(u); // v3.79: sempre a própria conta
   const so = await soDaMaquina(alvo, host);
   if (s) {
     cmd = so === "windows" ? `cd /d ${s.pasta} && (${cmd})` : `cd ${sq(s.pasta)} && ${cmd}`;

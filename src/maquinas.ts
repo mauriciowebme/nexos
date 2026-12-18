@@ -7,8 +7,9 @@
  *
  * Wire herdado do agent-tunel, tags intocadas (cliente velho não pode quebrar):
  *   1ª frame do cliente: {"token","host","os","user"}  →  {"ack":"ok"|"negado", token?}
- *   servidor → cliente:  {"cmd","rotulo","espera"}
- *   cliente → servidor:  {"exit","stdout","stderr"}
+ *   servidor → cliente:  {"cmd","rotulo","espera","exec_id"}
+ *   cliente → servidor:  {"exit","stdout","stderr","exec_id"}
+ * Clientes que anunciam exec_id: true no oi devolvem o ID recebido.
  *
  * Pareamento (a adaptação multi-tenant que o túnel nunca teve):
  *   POST /maquinas cria um token de UMA vez (expira em ~15min); o primeiro `oi`
@@ -31,6 +32,12 @@ const TIMEOUT_PADRAO = 30;
 /* v3.39: era 120 e cortava comando legítimo (carga de modelo, build, varredura).
    O teto agora é 900s (15 min); acima disso o certo é background=true. */
 const TIMEOUT_MAX = 900;
+export const PRAZO_HERMES = "O Hermes pode encerrar a chamada inteira por volta de 300s, contando a fila e outras etapas.";
+const DICA_PRAZO_COMANDO = " Para comandos longos, use background=true e leia com processo_bg acao=saida.";
+export const CONTROLE_MAQUINAS_DESLIGADO =
+  "controle das maquinas DESLIGADO (Configuracoes > Ferramentas (MCP)) — nenhuma execucao aceita: chat, MCP ou REST";
+export const SAIDA_COMANDO_MAX = 20_000;
+export const ERRO_COMANDO_MAX = 8_000;
 const TIMEOUT_BG = 30; // bg responde o PID na hora; a espera é só o envio
 
 type Ligacao = {
@@ -42,15 +49,30 @@ type Ligacao = {
   user: string;
   httpBase: string; // host do upgrade que abriu o cano (canal de upload p/ ferramentas)
   desde: string; // ISO
-  pendente: ((r: RespostaMaquina) => void) | null;
+  correlaciona: boolean;
+  pendente: { id: string; terminar: (r: ResultadoFila) => void } | null;
   cauda: Promise<unknown>;
 };
 
 /** o que o cliente devolve por comando; `truncado` avisa que a coleta bateu o teto */
 export type RespostaMaquina = { exit: number; stdout: string; stderr: string; truncado?: boolean };
+type ResultadoFila = RespostaMaquina & { transporte?: "antes_do_envio" | "queda" | "prazo" | "prazo_na_fila" };
 
-const ligacoes = new Map<string, Ligacao>(); // chave `tenant|host`
-const chaveDe = (tenant: string, host: string) => `${tenant}|${host}`;
+const ligacoes = new Map<string, Ligacao>();
+export const chaveDaMaquina = (tenant: string, host: string) => JSON.stringify([tenant, host]);
+
+function retirarLigacao(l: Ligacao, resultado: ResultadoFila): void {
+  const chave = chaveDaMaquina(l.tenant, l.host);
+  if (ligacoes.get(chave) === l) ligacoes.delete(chave);
+  l.pendente?.terminar(resultado);
+}
+
+function invalidarLigacao(l: Ligacao, resultado: ResultadoFila): void {
+  retirarLigacao(l, resultado);
+  l.ws.terminate();
+}
+
+const queda = (stderr: string): ResultadoFila => ({ exit: -1, stdout: "", stderr, transporte: "queda" });
 
 export async function initMaquinas(): Promise<void> {
   await q(
@@ -203,8 +225,8 @@ export async function listarMaquinas(alvo: string) {
   return {
     maquinas: r.rows.map((m: any) => ({
       ...m,
-      online: ligacoes.has(chaveDe(m.tenant, m.host)),
-      desde: ligacoes.get(chaveDe(m.tenant, m.host))?.desde ?? null,
+      online: ligacoes.has(chaveDaMaquina(m.tenant, m.host)),
+      desde: ligacoes.get(chaveDaMaquina(m.tenant, m.host))?.desde ?? null,
     })),
     chaves: await listarChaves(alvo),
   };
@@ -218,10 +240,9 @@ export async function mudarMaquina(u: Usuario, alvo: string, host: string, corpo
   );
   if (!r.rowCount) throw new HttpError(404, "máquina não encontrada");
   if (!corpo.ativo) {
-    const l = ligacoes.get(chaveDe(alvo, host));
+    const l = ligacoes.get(chaveDaMaquina(alvo, host));
     if (l) {
-      try { l.ws.terminate(); } catch { /* ignore */ }
-      ligacoes.delete(chaveDe(alvo, host));
+      invalidarLigacao(l, queda("resultado desconhecido: máquina desativada após o despacho"));
       log(`maquinas: ${alvo}|${host} DESATIVADA → conexão derrubada`);
     }
   }
@@ -231,11 +252,8 @@ export async function mudarMaquina(u: Usuario, alvo: string, host: string, corpo
 
 export async function apagarMaquina(alvo: string, host: string) {
   const r = await q(`DELETE FROM maquinas WHERE tenant = $1 AND host = $2 RETURNING tenant, host`, [alvo, host]);
-  const l = ligacoes.get(chaveDe(alvo, host));
-  if (l) {
-    try { l.ws.terminate(); } catch { /* ignore */ }
-    ligacoes.delete(chaveDe(alvo, host));
-  }
+  const l = ligacoes.get(chaveDaMaquina(alvo, host));
+  if (l) invalidarLigacao(l, queda("resultado desconhecido: máquina removida após o despacho"));
   if (!r.rowCount) throw new HttpError(404, "máquina não encontrada");
   await q(
     `INSERT INTO maquinas_revogadas (tenant, host, revogado_em) VALUES ($1, $2, now())
@@ -257,7 +275,6 @@ const TOOLS_DE_BUSCA = /(^|:)(buscar_arquivos|grep_remoto)$/;
 function vereditoDoComando(exit: number, stdout: string, stderr: string, origem = ""): string {
   if (exit === 0) return "ok";
   if (exit === -124) return "timeout";
-  if (exit === -1) return "queda";
   const temTexto = !!(stdout ?? "").trim();
   if (TOOLS_DE_BUSCA.test(origem) && temTexto && !(stderr ?? "").trim()) return "ok";
   if (!temTexto && !(stderr ?? "").trim()) return "sem-resultado";
@@ -283,21 +300,14 @@ function limparStderr(bruto: string): string {
   return texto || s;
 }
 
-/* T071 (3.89.0): o prazo estourado tem dois donos e a mensagem antiga não dizia qual.
-   -124 pode vir do SERVIDOR (espera+8 sem resposta) ou do CLIENTE (ele mata a árvore em
-   espera+2 e marca `[cliente: mata-árvore]`). O texto agora nomeia quem matou e o que fazer. */
-function stderrDePrazo(stderr: string, espera: number, bg: boolean): string {
+/* Prazo sinalizado pelo cliente. A falta de resposta tem tratamento próprio na fila. */
+function stderrDePrazo(stderr: string, espera: number, dica: string): string {
   const s = String(stderr ?? "");
   const cliente = s.includes("mata-árvore");
   const quem = cliente
     ? `o cliente da máquina matou o comando no limite de ${espera}s`
-    : `o servidor parou de esperar em ${espera + 8}s`;
-  const dica = bg
-    ? "processo longo aqui não volta: use background=true e leia a saída por arquivo"
-    : espera >= TIMEOUT_MAX
-      ? `teto do servidor (${TIMEOUT_MAX}s): para processo mais longo use background=true`
-      : `aumente timeout= (máx ${TIMEOUT_MAX}s) ou use background=true`;
-  return `PRAZO ESGOTADO: ${quem}. ${dica}.` + (s.trim() ? ` [saída parcial] ${s.trim()}` : "");
+    : `o cliente informou que o comando atingiu o prazo de ${espera}s`;
+  return `PRAZO ESGOTADO: ${quem}. ${PRAZO_HERMES}${dica}` + (s.trim() ? ` [saída parcial] ${s.trim()}` : "");
 }
 
 /* T071 (3.89.0): descobre o sistema quando o cliente não declara (cliente antigo) e guarda
@@ -318,7 +328,7 @@ async function descobrirSo(l: Ligacao, alvo: string, host: string): Promise<void
 
 /** T071 (3.89.0): corrige o SO cadastrado quando a saída prova o contrário (marca de Windows). */
 export async function corrigirSo(alvo: string, host: string, so: string): Promise<void> {
-  const l = ligacoes.get(chaveDe(alvo, host));
+  const l = ligacoes.get(chaveDaMaquina(alvo, host));
   if (l) l.so = so;
   await q(`UPDATE maquinas SET so = $3 WHERE tenant = $1 AND host = $2`, [alvo, host, so]).catch(() => undefined);
   log(`maquinas: SO CORRIGIDO ${alvo}|${host} -> ${so}`);
@@ -341,6 +351,10 @@ export async function registrarTool(
      VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9)`,
     [alvo, host, `[tool] ${tool}`, ok ? 0 : 1, resumo.slice(0, 4000), ok ? "" : resumo.slice(0, 4000), ms, origem ?? `tool:${tool}`, ok ? "ok" : "falha"],
   ).catch((e) => log(`maquinas: registro da tool falhou: ${(e as Error).message}`));
+}
+
+export function resultadoToolFalhou(r: unknown): boolean {
+  return !!r && typeof r === "object" && "ok" in r && r.ok === false;
 }
 
 /* T071 (3.92.0): o PAINEL também deixa linha por chamada. Antes só o MCP registrava:
@@ -393,8 +407,9 @@ export async function rodar(
   cmd: string,
   timeoutSeg: number | undefined,
   origem: string,
-  stdoutMax = 20000,
+  stdoutMax = SAIDA_COMANDO_MAX,
   background = false,
+  prazo?: number,
 ): Promise<{ exit: number; stdout: string; stderr: string; truncado: boolean; ms: number; host: string }> {
   if (typeof cmd !== "string" || !cmd.trim()) {
     await registrarRecusa(alvo, host, String(cmd ?? ""), origem, "cmd é obrigatório");
@@ -414,14 +429,13 @@ export async function rodar(
     throw new HttpError(422, motivo);
   }
   if (!controleCache) {
-    const motivo = "controle das maquinas DESLIGADO (Configuracoes > Ferramentas (MCP)) — nenhuma execucao aceita: chat, MCP ou REST";
-    await registrarRecusa(alvo, host, cmd, origem, motivo);
-    throw new HttpError(409, motivo);
+    await registrarRecusa(alvo, host, cmd, origem, CONTROLE_MAQUINAS_DESLIGADO);
+    throw new HttpError(409, CONTROLE_MAQUINAS_DESLIGADO);
   }
   const espera = background
     ? TIMEOUT_BG
     : Math.min(TIMEOUT_MAX, Math.max(1, Number(timeoutSeg ?? TIMEOUT_PADRAO) || TIMEOUT_PADRAO));
-  const chave = chaveDe(alvo, host);
+  const chave = chaveDaMaquina(alvo, host);
   const l = ligacoes.get(chave);
   if (!l) {
     const motivo = "máquina fora do ar (nenhum cliente conectado com esse nome)";
@@ -430,67 +444,99 @@ export async function rodar(
   }
 
   const t0 = Date.now();
-  const resultado = await fila(l, espera, cmd, background);
+  const resultado = await fila(l, espera, cmd, background, prazo);
+  if (resultado.transporte === "prazo_na_fila") {
+    await registrarRecusa(alvo, host, cmd, origem, resultado.stderr);
+    throw new HttpError(504, resultado.stderr);
+  }
+  if (resultado.transporte === "antes_do_envio") {
+    await registrarRecusa(alvo, host, cmd, origem, resultado.stderr);
+    throw new HttpError(503, resultado.stderr);
+  }
   const ms = Date.now() - t0;
-  const stdout = (resultado.stdout ?? "").slice(0, stdoutMax);
+  const stdoutBruto = resultado.stdout ?? "";
+  const stdout = stdoutBruto.slice(0, stdoutMax);
   /* T071 (3.89.0): CLIXML decodificado e prazo com dono nomeado — antes os dois chegavam
      crus na tool e no ledger (42 linhas de XML e 37 "mata-árvore" em 30 dias). */
-  const stderrLimpo =
-    resultado.exit === -124
-      ? stderrDePrazo(limparStderr(resultado.stderr ?? ""), espera, background)
-      : limparStderr(resultado.stderr ?? "");
-  const stderr = stderrLimpo.slice(0, 8000);
+  const stderrOriginal = limparStderr(resultado.stderr ?? "");
+  let stderrLimpo = stderrOriginal;
+  if (resultado.exit === -124) {
+    const dica = origem === "rest" || origem.endsWith(":rodar_comando") ? DICA_PRAZO_COMANDO : "";
+    stderrLimpo = resultado.transporte ? stderrOriginal + dica : stderrDePrazo(stderrOriginal, espera, dica);
+  }
+  const stderr = stderrLimpo.slice(0, ERRO_COMANDO_MAX);
+  const truncado = resultado.truncado === true || stdout.length < stdoutBruto.length || stderr.length < stderrLimpo.length;
   await q(
     `INSERT INTO comandos_log (tenant, host, cmd, exit, stdout, stderr, ms, origem, veredito)
      VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9)`,
-    [alvo, host, cmd, resultado.exit, stdout.slice(0, 20000), stderr, ms, origem, vereditoDoComando(resultado.exit, stdout, stderr, origem)],
+    [alvo, host, cmd, resultado.exit, stdout.slice(0, 20000), stderr, ms, origem, resultado.transporte === "queda" ? "queda" : vereditoDoComando(resultado.exit, stdout, stderr, origem)],
   ).catch((e) => log(`maquinas: auditoria falhou: ${(e as Error).message}`));
-  /* v3.75: atividade não é conexão. Todo comando despachado carimba a máquina — inclusive
-     o que estoura o prazo (-124) e o que o cliente derruba (-1), pois o INSERT acima já
-     rodou antes do throw. É a coluna que o painel mostra ao lado do aperto de mão. */
+  /* Todo comando despachado registra atividade, inclusive quando a resposta se perde. */
   await q(`UPDATE maquinas SET ultimo_comando_em = now() WHERE tenant = $1 AND host = $2`, [
     alvo,
     host,
   ]).catch((e) => log(`maquinas: ultimo_comando_em falhou: ${(e as Error).message}`));
-  /* T043: exit -1 = o cliente caiu entre o envio e a resposta; antes virava 502
-     "máquina caiu no meio do comando", que parece defeito da máquina. É reconexão: 503. */
-  if (resultado.exit === -1)
-    throw new HttpError(503, `maquina reconectando (${stderr || "cliente caiu no meio do comando"}) — a chamada nao foi executada; tente de novo`);
+  if (resultado.transporte === "queda") throw new HttpError(503, stderr);
   void u;
-  return { exit: resultado.exit, stdout, stderr, truncado: resultado.truncado === true, ms, host };
+  return { exit: resultado.exit, stdout, stderr, truncado, ms, host };
 }
 
 /** Serial por máquina (regra herdada do túnel: fila no mesmo host) + teto de tempo. */
-function fila(l: Ligacao, espera: number, cmd: string, bg = false) {
+function fila(l: Ligacao, espera: number, cmd: string, bg = false, prazo?: number) {
+  const expirado: ResultadoFila = {
+    exit: -124, stdout: "", stderr: "prazo do lote esgotado na fila; comando não enviado", transporte: "prazo_na_fila",
+  };
+  let relFila: ReturnType<typeof setTimeout> | undefined;
   const proximo = l.cauda.then(
     () =>
-      new Promise<RespostaMaquina>((resolve) => {
-        let feito = false;
-        const terminar = (r: RespostaMaquina) => {
-          if (feito) return;
-          feito = true;
+      new Promise<ResultadoFila>((resolve) => {
+        clearTimeout(relFila);
+        const restante = prazo === undefined ? undefined : prazo - performance.now();
+        if (restante !== undefined && restante <= 0) {
+          resolve(expirado);
+          return;
+        }
+        const esperaDespacho = restante === undefined ? espera : Math.min(espera, Math.ceil(restante / 1000));
+        if (ligacoes.get(chaveDaMaquina(l.tenant, l.host)) !== l || l.ws.readyState !== WebSocket.OPEN) {
+          resolve({ exit: -1, stdout: "", stderr: "conexão indisponível antes do despacho; comando não enviado", transporte: "antes_do_envio" });
+          return;
+        }
+        const id = randomBytes(16).toString("hex");
+        const terminar = (r: ResultadoFila) => {
+          if (l.pendente?.id !== id) return;
           l.pendente = null;
           clearTimeout(religio);
           resolve(r);
         };
-        l.pendente = terminar;
+        l.pendente = { id, terminar };
         const religio = setTimeout(() => {
-          const dica = bg
-            ? ""
-            : espera >= TIMEOUT_MAX
-              ? ` — teto do servidor (${TIMEOUT_MAX}s); para processo longo use background=true`
-              : ` — aumente timeout (max ${TIMEOUT_MAX}s)`;
-          terminar({ exit: -124, stdout: "", stderr: `sem resposta em ${espera + 8}s (espera=${espera}s)${dica}` });
-        }, (espera + 8) * 1000);
+          const resultado: ResultadoFila = {
+            exit: -124, stdout: "", transporte: "prazo",
+            stderr: `PRAZO ESGOTADO no servidor: resultado desconhecido; sem resposta em ${esperaDespacho + 8}s após o despacho. ${PRAZO_HERMES}`,
+          };
+          if (l.correlaciona) terminar(resultado);
+          else invalidarLigacao(l, resultado);
+        }, (esperaDespacho + 8) * 1000);
+        const falhaEnvio = () => {
+          if (l.pendente?.id === id)
+            invalidarLigacao(l, queda("resultado desconhecido: falha no transporte durante o despacho"));
+        };
         try {
-          l.ws.send(JSON.stringify({ cmd, rotulo: cmd.slice(0, 60), espera, bg }));
+          const quadro = { cmd, rotulo: cmd.slice(0, 60), espera: esperaDespacho, bg, ...(l.correlaciona ? { exec_id: id } : {}) };
+          l.ws.send(JSON.stringify(quadro), (erro) => {
+            if (erro) falhaEnvio();
+          });
         } catch {
-          terminar({ exit: -1, stdout: "", stderr: "cano quebrado no envio" });
+          falhaEnvio();
         }
       }),
   );
   l.cauda = proximo.catch(() => undefined);
-  return proximo;
+  if (prazo === undefined) return proximo;
+  const aguardando = new Promise<ResultadoFila>((resolve) => {
+    relFila = setTimeout(() => resolve(expirado), Math.max(0, Math.ceil(prazo - performance.now())));
+  });
+  return Promise.race([proximo, aguardando]);
 }
 
 /* ------------------------------------------- chave assada no cliente (v3.7) --
@@ -583,7 +629,7 @@ export async function revogarChaveCliente(u: Usuario, id: string) {
 
 /* ------------------------------------------------------------------ HUB ----- */
 
-type OiFrame = { token?: string; host?: string; os?: string; user?: string; v?: string };
+type OiFrame = { token?: string; host?: string; os?: string; user?: string; v?: string; exec_id?: boolean };
 
 async function receberOi(ws: WebSocket, oi: OiFrame, httpBase = ""): Promise<void> {
   const host = String(oi.host ?? "").trim().slice(0, 128);
@@ -702,12 +748,13 @@ async function receberOi(ws: WebSocket, oi: OiFrame, httpBase = ""): Promise<voi
     ws.close();
     return;
   }
-  const chave = chaveDe(reg.tenant, reg.host);
+  if (ws.readyState !== WebSocket.OPEN) return;
+  const chave = chaveDaMaquina(reg.tenant, reg.host);
+  const rotulo = `${reg.tenant}|${reg.host}`;
   const antiga = ligacoes.get(chave);
   if (antiga && antiga.ws !== ws) {
-    try { antiga.ws.terminate(); } catch { /* ignore */ }
-    ligacoes.delete(chave);
-    log(`maquinas: SUBSTITUIDO ${chave}`);
+    invalidarLigacao(antiga, queda("resultado desconhecido: conexão substituída após o despacho"));
+    log(`maquinas: SUBSTITUIDO ${rotulo}`);
   }
   const lig: Ligacao = {
     httpBase,
@@ -718,12 +765,13 @@ async function receberOi(ws: WebSocket, oi: OiFrame, httpBase = ""): Promise<voi
     so: String(oi.os ?? ""),
     user: String(oi.user ?? ""),
     desde: new Date().toISOString(),
+    correlaciona: oi.exec_id === true,
     pendente: null,
     cauda: Promise.resolve(),
   };
   ligacoes.set(chave, lig);
   ws.send(JSON.stringify(tokenNovo ? { ack: "ok", token: tokenNovo } : { ack: "ok" }));
-  log(`maquinas: ONLINE ${chave} (so=${lig.so || "?"} user=${lig.user || "?"} vers=${String(oi.v ?? "?")})`);
+  log(`maquinas: ONLINE ${rotulo} (so=${lig.so || "?"} user=${lig.user || "?"} vers=${String(oi.v ?? "?")})`);
   /* T071 (3.89.0): cliente antigo não manda `os` no aperto de mão, e o servidor caía no
      palpite — mandou comando Linux (`/bin/sh`, `ls`, `ps`) para máquina Windows: 69 comandos,
      todos vermelhos, até 28/10. Sem `os`, agora o servidor PERGUNTA e guarda a resposta. */
@@ -736,19 +784,21 @@ async function receberOi(ws: WebSocket, oi: OiFrame, httpBase = ""): Promise<voi
     } catch {
       return;
     }
-    if (r && typeof r.exit === "number" && lig.pendente) {
-      lig.pendente({ exit: r.exit, stdout: String(r.stdout ?? ""), stderr: String(r.stderr ?? ""), truncado: r.truncado === true });
+    const pendente = lig.pendente;
+    if (r && Number.isInteger(r.exit) && pendente &&
+        (lig.correlaciona ? r.exec_id === pendente.id : r.exec_id === undefined)) {
+      pendente.terminar({ exit: r.exit, stdout: String(r.stdout ?? ""), stderr: String(r.stderr ?? ""), truncado: r.truncado === true });
     }
   });
   ws.on("close", (codigo, motivoDaRede) => {
-    if (ligacoes.get(chave) === lig) {
-      ligacoes.delete(chave);
-      if (lig.pendente) lig.pendente({ exit: -1, stdout: "", stderr: "máquina caiu no meio do comando" });
+    const eraAtual = ligacoes.get(chave) === lig;
+    retirarLigacao(lig, queda("resultado desconhecido: conexão caiu após o despacho"));
+    if (eraAtual) {
       /* v3.13.1: o código do fechamento é o que faltava para distinguir "o cliente
        * saiu por fora" (1006/sem código = processo morto) de recusa de protocolo
        * (1002/1008) ou cano parado no meio (1001). Sem isto o log ficava mudo. */
       const porque = String(motivoDaRede || "").slice(0, 80);
-      log(`maquinas: OFFLINE ${chave} (código ${codigo || "?"}${porque ? ` — ${porque}` : ""}, vivo ${Math.round((Date.now() - new Date(lig.desde).getTime()) / 1000)}s)`);
+      log(`maquinas: OFFLINE ${rotulo} (código ${codigo || "?"}${porque ? ` — ${porque}` : ""}, vivo ${Math.round((Date.now() - new Date(lig.desde).getTime()) / 1000)}s)`);
     }
   });
   ws.on("error", () => { /* close cuida da limpeza */ });
@@ -801,12 +851,12 @@ export function anexarHubMaquinas(server: HttpServer): void {
 /** Alvo de escopo: comum = sempre o próprio; operador = ?tenant ou o próprio. */
 /** plataforma da máquina ENQUANTO conectada (as ferramentas precisam para escolher o builder PS/sh) */
 export function soConectado(alvo: string, host: string): string | null {
-  return ligacoes.get(chaveDe(alvo, host))?.so ?? null;
+  return ligacoes.get(chaveDaMaquina(alvo, host))?.so ?? null;
 }
 
 /** URL de retorno que a máquina viu no handshake (canal one-time p/ escrever_arquivo) */
 export function httpBaseDaMaquina(alvo: string, host: string): string | null {
-  return ligacoes.get(chaveDe(alvo, host))?.httpBase || null;
+  return ligacoes.get(chaveDaMaquina(alvo, host))?.httpBase || null;
 }
 
 /** v3.79 (dono, 26/11): máquina é PRIVADA de quem a pareou — admin incluído.

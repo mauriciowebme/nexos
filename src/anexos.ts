@@ -20,9 +20,9 @@ import { createHash, createHmac, randomBytes, timingSafeEqual } from "node:crypt
 import fs from "node:fs";
 import fsp from "node:fs/promises";
 import path from "node:path";
-import type { Readable } from "node:stream";
+import { Readable } from "node:stream";
 import { pipeline } from "node:stream/promises";
-import { CONFIG } from "./config";
+import { CONFIG, tenantFor } from "./config";
 import type { Usuario } from "./config";
 import { q } from "./db";
 import { HttpError } from "./errors";
@@ -295,72 +295,112 @@ function caminhoDoArquivo(tenant: string, id: string, nome: string): string {
   return path.join(RAIZ, pastaDe(tenant), id, nome);
 }
 
-/** abre (ou cria) a ficha do envio — chamar antes do primeiro bloco */
-export async function abrirEnvio(opts: {
+type Envio = {
   id: string;
   tenant: string;
   host: string;
   nome: string;
   mime?: string;
-  bytesEsperados?: number;
-}): Promise<{ id: string; bytes: number; completo: boolean }> {
-  const nome = nomeLimpo(opts.nome);
-  const mime = String(opts.mime ?? mimePorNome(nome)).slice(0, 120);
-  const total = Math.max(0, Number(opts.bytesEsperados ?? 0));
-  if (total > MAX_ANEXO) throw new HttpError(422, `arquivo maior que o teto de ${Math.round(MAX_ANEXO / 1048576)} MB`);
-  /* um id de envio pertence a UM tenant: sem esta checagem, quem adivinhasse o id
-     de outra pessoa sobrescreveria o arquivo dela (o upsert abaixo aceitaria) */
-  const dono = await q<{ tenant: string }>(`SELECT tenant FROM ${TABELA} WHERE id = $1`, [opts.id]);
-  if (dono.rows[0] && String(dono.rows[0].tenant) !== String(opts.tenant))
-    throw new HttpError(403, "este envio pertence a outro usuario");
-  await q(
+  bytesEsperados: number;
+};
+
+/** Registra o dono no mesmo comando que aceita a criação ou a retomada do ID. */
+async function abrirEnvio(envio: Envio) {
+  const { id, tenant, host, bytesEsperados } = envio;
+  const nome = nomeLimpo(envio.nome);
+  const mime = String(envio.mime ?? mimePorNome(nome)).slice(0, 120);
+  const r = await q<{ nome: string; bytes: string; bytes_esperados: string; completo: boolean }>(
     `INSERT INTO ${TABELA} (id, tenant, host, nome, mime, bytes_esperados)
      VALUES ($1,$2,$3,$4,$5,$6)
      ON CONFLICT (id) DO UPDATE SET atualizado_em = now(),
-       bytes_esperados = CASE WHEN $6 > 0 THEN $6 ELSE ${TABELA}.bytes_esperados END`,
-    [opts.id, String(opts.tenant), String(opts.host ?? ""), nome, mime, total],
+       bytes_esperados = CASE
+         WHEN NOT ${TABELA}.completo AND ${TABELA}.bytes_esperados = 0 AND ${TABELA}.bytes <= $6 THEN $6
+         ELSE ${TABELA}.bytes_esperados
+       END
+     WHERE ${TABELA}.tenant = EXCLUDED.tenant AND ${TABELA}.host = EXCLUDED.host
+     RETURNING nome, bytes, bytes_esperados, completo`,
+    [id, tenant, host, nome, mime, bytesEsperados],
   );
-  const r = await q<{ bytes: string; completo: boolean }>(`SELECT bytes, completo FROM ${TABELA} WHERE id = $1`, [opts.id]);
-  return { id: opts.id, bytes: Number(r.rows[0]?.bytes ?? 0), completo: Boolean(r.rows[0]?.completo) };
+  const a = r.rows[0];
+  if (!a) throw new HttpError(403, "este envio pertence a outro dono");
+  if (Number(a.bytes_esperados) !== bytesEsperados)
+    throw new HttpError(409, "o tamanho declarado mudou desde o início do envio");
+  return a;
 }
 
-/** grava UM bloco no offset indicado (append validado) e devolve o total no disco */
+/* Um processo atende o volume local de anexos. Recusar blocos concorrentes evita
+   manter um corpo pendurado e deixa livres as conexões do Postgres durante o stream. */
+const enviosEmUso = new Set<string>();
+
+/** Valida o offset e grava o bloco enquanto detém a exclusividade do ID. */
 export async function gravarBloco(
-  id: string,
+  envio: Envio,
   offset: number,
   corpo: Readable,
-  tamanhoEsperado: number,
 ): Promise<{ bytes: number; completo: boolean }> {
-  const ficha = await q<{ tenant: string; nome: string; bytes_esperados: string }>(
-    `SELECT tenant, nome, bytes_esperados FROM ${TABELA} WHERE id = $1`,
-    [id],
-  );
-  const a = ficha.rows[0];
-  if (!a) throw new HttpError(404, "envio nao encontrado — comece de novo");
-  const destino = caminhoDoArquivo(a.tenant, id, a.nome);
-  await fsp.mkdir(path.dirname(destino), { recursive: true });
-
-  const atual = await fsp.stat(destino).then((s) => s.size).catch(() => 0);
-  if (offset !== atual) {
-    throw new HttpError(409, `offset fora de ordem: o servidor tem ${atual} bytes, veio ${offset}`);
-  }
-
-  const fluxo = fs.createWriteStream(destino, offset === 0 ? { flags: "w" } : { flags: "r+", start: offset });
+  const { id, tenant, host, bytesEsperados: esperado } = envio;
+  if (!Number.isSafeInteger(offset) || offset < 0 || !Number.isSafeInteger(esperado) || esperado < 0)
+    throw new HttpError(422, "offset e total devem ser inteiros não negativos");
+  if (esperado > MAX_ANEXO)
+    throw new HttpError(422, `arquivo maior que o teto de ${Math.round(MAX_ANEXO / 1048576)} MB`);
+  if (enviosEmUso.has(id)) throw new HttpError(409, "já existe uma operação em andamento para este envio");
+  enviosEmUso.add(id);
   try {
-    await pipeline(corpo, fluxo);
-  } catch (e) {
-    /* conexão caiu no meio do bloco: o que chegou já está no disco e o próximo
-       POST continua daqui — não perdemos o bloco inteiro */
-    const parcial = await fsp.stat(destino).then((s) => s.size).catch(() => atual);
-    await q(`UPDATE ${TABELA} SET bytes = $2, atualizado_em = now() WHERE id = $1`, [id, parcial]);
-    throw new HttpError(502, `bloco interrompido em ${parcial} bytes (continue daqui): ${String((e as Error)?.message ?? e)}`);
-  }
+    const a = await abrirEnvio(envio);
+    if (a.completo) throw new HttpError(409, "este envio já está completo");
+    const atual = Number(a.bytes);
+    if (offset !== atual || offset > esperado)
+      throw new HttpError(409, `offset fora de ordem: o servidor tem ${atual} bytes, veio ${offset}`);
 
-  const total = await fsp.stat(destino).then((s) => s.size).catch(() => atual);
-  const esperado = Number(a.bytes_esperados || tamanhoEsperado || 0);
-  const completo = esperado > 0 ? total >= esperado : false;
-  await q(`UPDATE ${TABELA} SET bytes = $2, completo = $3, atualizado_em = now() WHERE id = $1`, [id, total, completo]);
-  return { bytes: total, completo };
+    const destino = caminhoDoArquivo(tenant, id, a.nome);
+    await fsp.mkdir(path.dirname(destino), { recursive: true });
+    if (offset > 0) {
+      // Descarta bytes que ficaram no disco se o processo caiu antes de confirmar o bloco.
+      const tamanho = (await fsp.stat(destino)).size;
+      if (tamanho < offset) throw new HttpError(409, "o arquivo parcial no disco perdeu bytes");
+      if (tamanho > offset) await fsp.truncate(destino, offset);
+    }
+    const atualizar = async (bytes: number, completo: boolean) => {
+      const r = await q(
+        `UPDATE ${TABELA} SET bytes = $4, completo = $5, atualizado_em = now()
+          WHERE id = $1 AND tenant = $2 AND host = $3`,
+        [id, tenant, host, bytes, completo],
+      );
+      if (!r.rowCount) throw new HttpError(409, "a ficha do envio mudou durante a gravação");
+    };
+    async function* limitarCorpo() {
+      let recebidos = 0;
+      for await (const bloco of corpo.iterator({ destroyOnReturn: false })) {
+        recebidos += bloco.length;
+        if (offset + recebidos > esperado) throw new HttpError(413, "bloco excede o tamanho declarado do arquivo");
+        yield bloco;
+      }
+    }
+    const fluxo = fs.createWriteStream(destino, offset === 0 ? { flags: "w" } : { flags: "r+", start: offset });
+    try {
+      await pipeline(limitarCorpo, fluxo);
+    } catch (e) {
+      corpo.resume();
+      const parcial = offset + fluxo.bytesWritten;
+      if (e instanceof HttpError && e.status === 413) {
+        if (parcial > offset) await fsp.truncate(destino, offset);
+        throw e;
+      }
+      /* Se o último bloco foi interrompido, reserva ao menos o último byte para uma
+         nova tentativa: apenas um corpo concluído pode confirmar o arquivo inteiro. */
+      const retomar = Math.max(offset, Math.min(parcial, esperado - 1));
+      if (retomar < parcial) await fsp.truncate(destino, retomar);
+      await atualizar(retomar, false);
+      throw new HttpError(502, `bloco interrompido em ${retomar} bytes (continue daqui): ${String((e as Error)?.message ?? e)}`);
+    }
+
+    const bytes = offset + fluxo.bytesWritten;
+    const completo = bytes === esperado;
+    await atualizar(bytes, completo);
+    return { bytes, completo };
+  } finally {
+    enviosEmUso.delete(id);
+  }
 }
 
 /** grava de uma vez (usado pela migração e pelos anexos pequenos de antes) */
@@ -368,39 +408,23 @@ export async function gravarBlocoCompleto(
   dados: Buffer,
   opts: { id?: string; tenant: string; host?: string; nome: string; mime?: string },
 ): Promise<AnexoMeta> {
+  const id = opts.id ?? randomBytes(12).toString("hex");
   const nome = nomeLimpo(opts.nome);
   const mime = String(opts.mime ?? mimePorNome(nome)).slice(0, 120);
-  if (dados.length > MAX_ANEXO) throw new HttpError(422, `arquivo maior que ${Math.round(MAX_ANEXO / 1048576)} MB`);
-  const id = opts.id ?? randomBytes(12).toString("hex");
-  const destino = caminhoDoArquivo(opts.tenant, id, nome);
-  await fsp.mkdir(path.dirname(destino), { recursive: true });
-  await fsp.writeFile(destino, dados);
-  await q(
-    `INSERT INTO ${TABELA} (id, tenant, host, nome, mime, bytes, bytes_esperados, completo)
-     VALUES ($1,$2,$3,$4,$5,$6,$6,TRUE)
-     ON CONFLICT (id) DO UPDATE SET bytes = $6, bytes_esperados = $6, completo = TRUE, atualizado_em = now()`,
-    [id, String(opts.tenant), String(opts.host ?? ""), nome, mime, dados.length],
-  );
-  return { id, nome, mime, bytes: dados.length, host: opts.host || undefined, completo: true };
+  const r = await gravarBloco({
+    id, tenant: opts.tenant, host: opts.host ?? "", nome, mime, bytesEsperados: dados.length,
+  }, 0, Readable.from([dados]));
+  return { id, nome, mime, bytes: r.bytes, host: opts.host || undefined, completo: r.completo };
 }
 
-/** ficha + estado atual no disco (a máquina pergunta antes de retomar) */
-export async function estadoDoEnvio(id: string): Promise<{ bytes: number; completo: boolean; nome: string; tenant: string }> {
-  const r = await q<{ tenant: string; nome: string; bytes: string; completo: boolean }>(
-    `SELECT tenant, nome, bytes, completo FROM ${TABELA} WHERE id = $1`,
-    [id],
+/** A retomada usa os bytes já confirmados, inclusive durante a recepção de outro bloco. */
+export async function estadoDoEnvio(id: string, tenant: string, host: string): Promise<{ bytes: number; completo: boolean; nome: string }> {
+  const r = await q<{ nome: string; bytes: string; completo: boolean }>(
+    `SELECT nome, bytes, completo FROM ${TABELA} WHERE id = $1 AND tenant = $2 AND host = $3`,
+    [id, tenant, host],
   );
   const a = r.rows[0];
-  if (!a) return { bytes: 0, completo: false, nome: "", tenant: "" };
-  const noDisco = await fsp
-    .stat(caminhoDoArquivo(a.tenant, id, a.nome))
-    .then((s) => s.size)
-    .catch(() => 0);
-  const bytes = Math.max(Number(a.bytes || 0), noDisco);
-  if (bytes !== Number(a.bytes || 0)) {
-    await q(`UPDATE ${TABELA} SET bytes = $2, atualizado_em = now() WHERE id = $1`, [id, bytes]);
-  }
-  return { bytes, completo: Boolean(a.completo), nome: a.nome, tenant: a.tenant };
+  return { bytes: Number(a?.bytes ?? 0), completo: Boolean(a?.completo), nome: a?.nome ?? "" };
 }
 
 /** com sessão: o tenant vem do usuário */
@@ -410,7 +434,7 @@ export async function criarAnexo(
   opts: { nome: string; mime?: string; host?: string; tenant?: string } = { nome: "arquivo" },
 ): Promise<AnexoMeta> {
   return gravarBlocoCompleto(dados, {
-    tenant: String(opts.tenant ?? u.tenant),
+    tenant: tenantFor(u, opts.tenant),
     nome: opts.nome,
     mime: opts.mime,
     host: opts.host,
@@ -421,16 +445,18 @@ export async function criarAnexo(
 export async function abrirAnexo(
   id: string,
   u: Usuario,
+  tenantSelecionado?: string,
 ): Promise<{ nome: string; mime: string; bytes: number; caminho: string }> {
-  const r = await q<{ nome: string; mime: string; tenant: string }>(
-    `SELECT nome, mime, tenant FROM ${TABELA} WHERE id = $1 AND ($2::text IS NULL OR tenant = $2)`,
-    [String(id ?? "").slice(0, 64), u.operador ? null : u.tenant],
+  const r = await q<{ nome: string; mime: string; tenant: string; bytes: string }>(
+    `SELECT nome, mime, tenant, bytes FROM ${TABELA} WHERE id = $1 AND completo AND ($2::text IS NULL OR tenant = $2)`,
+    [String(id ?? "").slice(0, 64), u.operador ? tenantSelecionado ?? null : u.tenant],
   );
   const a = r.rows[0];
   if (!a) throw new HttpError(404, "anexo não encontrado (ou expirou — a faxina guarda os dias configurados)");
   const caminho = caminhoDoArquivo(a.tenant, String(id), a.nome);
-  const bytes = await fsp.stat(caminho).then((s) => s.size).catch(() => 0);
-  if (!bytes) throw new HttpError(404, "o arquivo do anexo não está mais no disco");
+  const disco = await fsp.stat(caminho).catch(() => null);
+  const bytes = Number(a.bytes);
+  if (!disco?.isFile() || disco.size !== bytes) throw new HttpError(404, "o arquivo completo do anexo não está mais no disco");
   return { nome: a.nome, mime: a.mime, bytes, caminho };
 }
 
@@ -450,9 +476,11 @@ export async function lerAnexo(id: string, u: Usuario): Promise<{ nome: string; 
  * o anexo morto sem ninguém saber. */
 export async function trocarNomeArquivo(id: string, tenant: string, novoNome: string): Promise<string> {
   const limpo = nomeLimpo(novoNome).slice(0, 255);
-  const r = await q<{ nome: string }>(`SELECT nome FROM ${TABELA} WHERE id = $1 AND tenant = $2`, [id, tenant]);
-  const antigo = r.rows[0]?.nome;
-  if (!antigo) throw new HttpError(404, "anexo não encontrado");
+  const r = await q<{ nome: string; completo: boolean }>(`SELECT nome, completo FROM ${TABELA} WHERE id = $1 AND tenant = $2`, [id, tenant]);
+  const a = r.rows[0];
+  if (!a) throw new HttpError(404, "anexo não encontrado");
+  if (!a.completo) throw new HttpError(409, "o arquivo ainda está incompleto no servidor — espere o envio terminar");
+  const antigo = a.nome;
   if (antigo === limpo) return limpo;
   const pasta = path.dirname(caminhoDoArquivo(tenant, id, antigo));
   const de = path.join(pasta, antigo);
@@ -521,12 +549,20 @@ export async function copiarAnexo(
 }
 
 /** apaga do disco e do banco (faxina de usuário / teste) */
-export async function apagarAnexo(id: string): Promise<void> {
-  const r = await q<{ tenant: string; nome: string }>(`SELECT tenant, nome FROM ${TABELA} WHERE id = $1`, [id]);
-  const a = r.rows[0];
-  if (!a) return;
-  await fsp.rm(path.dirname(caminhoDoArquivo(a.tenant, id, a.nome)), { recursive: true, force: true });
-  await q(`DELETE FROM ${TABELA} WHERE id = $1`, [id]);
+export async function apagarAnexo(id: string, tenant?: string): Promise<void> {
+  if (enviosEmUso.has(id)) throw new HttpError(409, "já existe uma operação em andamento para este envio");
+  enviosEmUso.add(id);
+  try {
+    const r = await q<{ tenant: string; nome: string }>(
+      `SELECT tenant, nome FROM ${TABELA} WHERE id = $1 AND ($2::text IS NULL OR tenant = $2)`, [id, tenant ?? null],
+    );
+    const a = r.rows[0];
+    if (!a) return;
+    await fsp.rm(path.dirname(caminhoDoArquivo(a.tenant, id, a.nome)), { recursive: true, force: true });
+    await q(`DELETE FROM ${TABELA} WHERE id = $1 AND tenant = $2`, [id, a.tenant]);
+  } finally {
+    enviosEmUso.delete(id);
+  }
 }
 
 /** v3.48 (T050) — linha da aba "Meus arquivos" (a pasta física do usuário). */
@@ -569,5 +605,5 @@ export async function apagarAnexoDe(id: string, u: Usuario): Promise<void> {
   const a = r.rows[0];
   if (!a) throw new HttpError(404, "anexo não encontrado");
   if (!u.operador && a.tenant !== u.tenant) throw new HttpError(403, "este anexo é de outro usuário");
-  await apagarAnexo(limpo);
+  await apagarAnexo(limpo, a.tenant);
 }

@@ -1,6 +1,7 @@
 /** Fastify: rotas REST, MCP, painel estático e /health. */
 import fs from "node:fs";
 import path from "node:path";
+import { Transform } from "node:stream";
 import Fastify, { FastifyInstance, FastifyReply, FastifyRequest } from "fastify";
 import { CONFIG, log, tenantFor, type Usuario } from "./config";
 import {
@@ -16,12 +17,11 @@ import {
   listarMaquinas,
   mudarMaquina,
   registrarPainel,
-  rodar,
 } from "./maquinas";
 import { consumirUpload, consumirUploadDeArquivo, toolMaquina } from "./maquinas_tools";
 import { metadadosBinarioClientes } from "./cliente_binario";
 import { entrarNaFila, estadoFila } from "./fila_binario";
-import { abrirAnexo, abrirEnvio, apagarAnexoDe, conferirChave, estadoDoEnvio, gravarBloco, listarAnexos } from "./anexos";
+import { abrirAnexo, apagarAnexoDe, conferirChave, estadoDoEnvio, gravarBloco, listarAnexos } from "./anexos";
 import {
   arquivosParaZip,
   copiarParaPasta,
@@ -54,7 +54,7 @@ import {
   definirHealth,
   listarServidores,
 } from "./ferramentas";
-import { mcpHandler, TOOLS } from "./mcp";
+import { executarMaquinaRest, LIMITE_CORPO_MCP, mcpHandler, TOOLS } from "./mcp";
 import {
   ajustavelPeloUsuario,
   gravarMcpLiberadoParaTodos,
@@ -187,9 +187,10 @@ function corpo(req: FastifyRequest): Record<string, any> {
 /* ------------------------------------------------------------------- app */
 
 export function criarApp(): FastifyInstance {
+  const limiteCorpo = Math.max(4 * 1024 * 1024, CONFIG.maxContentChars * 3);
   const app = Fastify({
     logger: false,
-    bodyLimit: Math.max(4 * 1024 * 1024, CONFIG.maxContentChars * 3),
+    bodyLimit: limiteCorpo,
     trustProxy: true,
   });
 
@@ -204,6 +205,9 @@ export function criarApp(): FastifyInstance {
     }
     const status = (err as any).statusCode;
     if (status === 413) {
+      if (req.routeOptions?.url === "/mcp") {
+        return reply.code(413).send({ detail: `corpo JSON do MCP maior que ${LIMITE_CORPO_MCP} bytes; para arquivos grandes, use o envio binário por anexo` });
+      }
       return reply.code(413).send({ detail: "corpo maior que o limite do servidor" });
     }
     if (status && status < 500) {
@@ -702,17 +706,18 @@ export function criarApp(): FastifyInstance {
 
   app.post("/maquinas/:host/run", async (req) => {
     const u = usuario(req);
-    const p = req.params as Record<string, string>;
-    const b = corpo(req);
-    const alvo = alvoMaquina(u);
-    return rodar(
-      u,
-      alvo,
-      decodeURIComponent(p.host),
-      String(b.cmd ?? ""),
-      b.timeout === undefined || b.timeout === null ? undefined : Number(b.timeout),
-      "rest",
-    );
+    const { host } = req.params as { host: string };
+    return executarMaquinaRest(u, "rodar_comando", { ...corpo(req), host });
+  });
+
+  app.post("/maquinas/:host/tools/:nome", {
+    bodyLimit: LIMITE_CORPO_MCP,
+    onRequest: async (req) => { usuario(req); },
+  }, async (req) => {
+    const u = usuario(req);
+    const { host, nome } = req.params as { host: string; nome: string };
+    const args = req.body === undefined ? {} : corpo(req);
+    return executarMaquinaRest(u, nome, { ...args, host });
   });
 
   app.get("/maquinas/log", async (req) => {
@@ -867,8 +872,8 @@ export function criarApp(): FastifyInstance {
     const id = String(s.id ?? "").slice(0, 64);
     const host = String(s.host ?? "");
     const tenant = String(s.tenant ?? host);
-    const offset = Math.max(0, Number(s.offset ?? 0) || 0);
-    const total = Math.max(0, Number(s.total ?? 0) || 0);
+    const offset = Number(s.offset ?? 0);
+    const total = Number(s.total ?? NaN);
     if (!id) throw new HttpError(422, "id do envio obrigatorio");
     if (!host) throw new HttpError(422, "host obrigatorio");
     await conferirChave(tenant, host, id, String(s.k ?? ""));
@@ -877,11 +882,10 @@ export function criarApp(): FastifyInstance {
     if (!corpo || typeof (corpo as { pipe?: unknown }).pipe !== "function")
       throw new HttpError(422, "corpo binario ausente (content-type application/octet-stream)");
 
-    await abrirEnvio({
+    const r = await gravarBloco({
       id, tenant, host,
       nome: String(s.nome ?? "arquivo"), mime: s.mime, bytesEsperados: total,
-    });
-    const r = await gravarBloco(id, offset, corpo as never, total);
+    }, offset, corpo as never);
     return reply.status(201).send({ id, host, tenant, bytes: r.bytes, completo: r.completo, total });
   });
 
@@ -893,7 +897,7 @@ export function criarApp(): FastifyInstance {
     const tenant = String(s.tenant ?? host);
     if (!id || !host) throw new HttpError(422, "id e host obrigatorios");
     await conferirChave(tenant, host, id, String(s.k ?? ""));
-    const e = await estadoDoEnvio(id);
+    const e = await estadoDoEnvio(id, tenant, host);
     return reply.send({ id, host, tenant, bytes: e.bytes, completo: e.completo, nome: e.nome });
   });
 
@@ -905,17 +909,16 @@ export function criarApp(): FastifyInstance {
     const u = usuario(req);
     const s = req.query as Record<string, string>;
     const id = String(s.id ?? "").trim().slice(0, 64);
-    const offset = Math.max(0, Number(s.offset ?? 0) || 0);
-    const total = Math.max(0, Number(s.total ?? 0) || 0);
+    const offset = Number(s.offset ?? 0);
+    const total = Number(s.total ?? NaN);
     if (!/^[A-Za-z0-9_-]{16,64}$/.test(id)) throw new HttpError(422, "id do envio invalido");
     const corpo = req.body as unknown as NodeJS.ReadableStream | undefined;
     if (!corpo || typeof (corpo as { pipe?: unknown }).pipe !== "function")
       throw new HttpError(422, "corpo binario ausente (content-type application/octet-stream)");
-    await abrirEnvio({
+    const r = await gravarBloco({
       id, tenant: u.tenant, host: "web",
       nome: String(s.nome ?? "arquivo"), mime: s.mime, bytesEsperados: total,
-    });
-    const r = await gravarBloco(id, offset, corpo as never, total);
+    }, offset, corpo as never);
     return reply.status(201).send({ id, bytes: r.bytes, completo: r.completo, total });
   });
 
@@ -925,9 +928,7 @@ export function criarApp(): FastifyInstance {
     const s = req.query as Record<string, string>;
     const id = String(s.id ?? "").trim().slice(0, 64);
     if (!id) throw new HttpError(422, "id obrigatorio");
-    const e = await estadoDoEnvio(id);
-    if (!e.tenant || (e.tenant !== u.tenant && !u.operador))
-      return reply.send({ id, bytes: 0, completo: false, nome: "" });
+    const e = await estadoDoEnvio(id, u.tenant, "web");
     return reply.send({ id, bytes: e.bytes, completo: e.completo, nome: e.nome });
   });
 
@@ -1116,12 +1117,13 @@ function escopo(u: Usuario, req: { query?: unknown; body?: unknown }): Usuario {
   /** "Enviar para máquina…" do menu de contexto — reaproveita a tool já provada do chat.
    *  Máquina não é pasta (decisão do dono na maquete): é para ONDE o arquivo vai, não ONDE mora. */
   app.post("/arquivos/para-maquina", async (req) => {
-    const u = escopo(usuario(req), req);
+    const u = usuario(req);
+    const tenantAnexo = escopo(u, req).tenant;
     const b = corpo(req) as Record<string, unknown>;
     const anexo = String(b.anexo_id ?? b.id ?? "").trim().slice(0, 64);
     const host = String(b.host ?? "").trim().slice(0, 128);
     if (!anexo || !host) throw erro422("anexo_id e host são obrigatórios");
-    return toolMaquina(u, "enviar_para_maquina", { anexo_id: anexo, host, destino: b.destino }, "painel");
+    return toolMaquina(u, "enviar_para_maquina", { anexo_id: anexo, host, destino: b.destino }, "painel", tenantAnexo);
   });
 
   /* ------------------------------------------------------------- painel */
@@ -1782,7 +1784,31 @@ function escopo(u: Usuario, req: { query?: unknown; body?: unknown }): Usuario {
 
   /* ----------------------------------------------------------------- MCP */
 
-  app.post("/mcp", async (req, reply) => {
+  app.post("/mcp", {
+    bodyLimit: LIMITE_CORPO_MCP,
+    preParsing(req, _reply, payload, done) {
+      // initialize e ping são públicos. Só o espaço adicional requer autenticação.
+      const autorizarCorpoGrande = () => authenticate(req.headers.authorization, ip(req));
+      const tamanho = Number(req.headers["content-length"]);
+      if (tamanho > limiteCorpo && tamanho <= LIMITE_CORPO_MCP) autorizarCorpoGrande();
+      if (!Number.isNaN(tamanho) || !req.headers["transfer-encoding"] || limiteCorpo === LIMITE_CORPO_MCP)
+        return done(null, payload);
+      let bytes = 0;
+      const limitado = new Transform({
+        transform(pedaco: Buffer, _encoding, callback) {
+          try {
+            if (bytes <= limiteCorpo && bytes + pedaco.length > limiteCorpo) autorizarCorpoGrande();
+            bytes += pedaco.length;
+            callback(null, pedaco);
+          } catch (e) {
+            callback(e as Error);
+          }
+        },
+      });
+      payload.once("error", (e) => limitado.destroy(e));
+      done(null, payload.pipe(limitado));
+    },
+  }, async (req, reply) => {
     const r = await mcpHandler(req.body, {
       health,
       autenticar: () =>

@@ -24,8 +24,8 @@ import { healthAtual } from "./ferramentas";
 import { ocrDisponivel, ocrImagem } from "./ocr";
 import { criarUsuario, listarUsuarios, exigirOperador, removerUsuario } from "./usuarios";
 import { escreverEsquecimento, lerEsquecimento } from "./esquecimento";
-import { alvoMaquina, criarPareamento, controleDeMaquinaAtivo, listarMaquinas, rodar, registrarTool } from "./maquinas";
-import { NOMES_MAQUINA_TOOLS, toolMaquina, wrapComando } from "./maquinas_tools";
+import { alvoMaquina, criarPareamento, controleDeMaquinaAtivo, listarMaquinas, rodar, registrarTool, resultadoToolFalhou, PRAZO_HERMES, SAIDA_COMANDO_MAX, ERRO_COMANDO_MAX } from "./maquinas";
+import { toolMaquina, wrapComando } from "./maquinas_tools";
 import { eDeMaquina, ferramentaPermitida, motivoDeBloqueio } from "./mcp_acesso";
 import { responderChat, salvarProvider, testarProvider, verProvider } from "./provider";
 import { montarTela } from "./telas";
@@ -37,6 +37,10 @@ import {
   conectarServidor,
   listarServidores,
 } from "./ferramentas";
+
+/** Base64 de 16 MiB ocupa quase 21,34 MiB, mais os metadados JSON-RPC. */
+export const LIMITE_CORPO_MCP = Math.max(24 * 1024 * 1024, CONFIG.maxContentChars * 3);
+const CORPO_MCP = `Via POST /mcp, o corpo JSON inteiro aceita até ${LIMITE_CORPO_MCP} bytes.`;
 
 /** As ferramentas que o Chat pode chamar: todas do MCP, menos o próprio chat (recursivo).
     v3.36: com o usuário em mãos, o pacote obedece às mesmas regras do tools/list — o chat do
@@ -63,14 +67,26 @@ export async function chamarToolInterna(name: string, args: Record<string, unkno
 /* T071 (3.89.0): registro por chamada das ferramentas que NÃO passam por shell. Antes `search`,
    `ingest`, `chat`, `painel` e `rodar_python` não deixavam linha nenhuma no ledger (0 em 30
    dias) e qualquer revisão de uso era cega para metade das tools. As de máquina já registram no
-   próprio `rodar()` — essas ficam de fora para não contar duas vezes. */
-function resumoDoResultado(r: unknown): string {
-  try {
-    const t = typeof r === "string" ? r : JSON.stringify(r);
-    return (t ?? "").slice(0, 600);
-  } catch {
-    return String(r).slice(0, 600);
-  }
+   despacho de máquina — essas ficam de fora deste registro. */
+const CAMPOS_DE_AUDITORIA = new Map<string, readonly string[]>([
+  ["criar_usuario", ["nome", "papel"]],
+  ["gerar_pareamento", ["tenant", "nome", "expira_em", "segundos"]],
+  ["ingest", ["doc_id", "job_id", "status"]],
+  ["ingest_status", ["job_id", "status", "chunks_total", "chunks_feitos"]],
+  ["upload_file", ["tenant", "doc_id", "job_id", "anexo_id", "tamanho", "substituiu"]],
+]);
+
+function resumoDoResultado(nome: string, r: unknown): string {
+  const campos = CAMPOS_DE_AUDITORIA.get(nome);
+  if (!campos || !r || typeof r !== "object") return "";
+  const resultado = r as Record<string, unknown>;
+  const metadados = campos.flatMap((campo) => {
+    const v = resultado[campo];
+    if (typeof v === "string") return [[campo, v.slice(0, 200)]];
+    if (typeof v === "number" || typeof v === "boolean") return [[campo, v]];
+    return [];
+  });
+  return JSON.stringify(Object.fromEntries(metadados));
 }
 
 /* T071 (3.92.0): o ledger das tools sem shell guardava só o resultado — nos erros de
@@ -79,14 +95,18 @@ function resumoDoResultado(r: unknown): string {
    nunca o valor de texto: o ledger não pode virar depósito de segredo (chave de
    provedor, token de pareamento, pergunta do chat). Número e booleano vão inteiros —
    são ajuste (k, timeout, background), não conteúdo. */
-function resumoDosArgs(args: Record<string, unknown>): string {
+function resumoDosArgs(nome: string, args: Record<string, unknown>): string {
   try {
-    const partes = Object.entries(args ?? {}).map(([k, v]) => {
+    const propriedades = TOOLS.find((tool) => tool.name === nome)?.inputSchema.properties as Record<string, { type?: string }> | undefined;
+    const partes = Object.keys(propriedades ?? {}).filter((k) => Object.hasOwn(args, k)).map((k) => {
+      const v = args[k];
+      const tipo = propriedades?.[k].type;
       const tam =
         typeof v === "string" ? `${v.length}ch`
         : Array.isArray(v) ? `${v.length}it`
         : v === null || v === undefined ? "vazio"
-        : typeof v === "number" || typeof v === "boolean" ? String(v)
+        : (typeof v === "number" && (tipo === "number" || tipo === "integer")) ||
+            (typeof v === "boolean" && tipo === "boolean") ? String(v)
         : typeof v === "object" ? `${Object.keys(v as object).length}chaves`
         : typeof v;
       return `${k}=${tam}`;
@@ -105,15 +125,18 @@ async function executarComRegistro(
 ): Promise<unknown> {
   const t0 = Date.now();
   const alvo = user?.tenant ?? "";
-  const host = String((args as Record<string, unknown>)?.host ?? "servidor");
   const semShell = !eDeMaquina(name);
-  const dosArgs = resumoDosArgs(args);
+  const dosArgs = semShell ? resumoDosArgs(name, args) : "";
   try {
     const r = await executarTool(name, args, user, deps);
-    if (semShell) void registrarTool(alvo, host, name, Date.now() - t0, true, dosArgs + resumoDoResultado(r));
+    if (semShell) {
+      const falhou = resultadoToolFalhou(r);
+      void registrarTool(alvo, "servidor", name, Date.now() - t0, !falhou,
+        dosArgs + (falhou ? "ok=false" : resumoDoResultado(name, r)));
+    }
     return r;
   } catch (e) {
-    if (semShell) void registrarTool(alvo, host, name, Date.now() - t0, false, dosArgs + ((e as Error)?.message ?? String(e)));
+    if (semShell) void registrarTool(alvo, "servidor", name, Date.now() - t0, false, dosArgs + (e instanceof HttpError ? `http=${e.status}` : "erro"));
     throw e;
   }
 }
@@ -291,12 +314,13 @@ export const TOOLS: Tool[] = [
   {
     name: "upload_file",
     description:
-      "Envia um ARQUIVO (pdf, docx, xlsx, csv, html, txt, md ou imagem png/jpg/webp/tiff) em base64: guarda o original, extrai o texto e enfileira. Imagem e PDF escaneado sao lidos por OCR (aviso: OCR erra numero). Mesmo nome na mesma gaveta substitui o anterior.",
+      "Envia um ARQUIVO (pdf, docx, xlsx, csv, html, txt, md ou imagem png/jpg/webp/tiff) em base64: guarda o original, extrai o texto e enfileira. Imagem e PDF escaneado sao lidos por OCR (aviso: OCR erra numero). Mesmo nome na mesma gaveta substitui o anterior. " +
+      CORPO_MCP + " Para enviar o binário para indexação sem base64, use POST /arquivos com multipart no campo arquivo (até 15 MiB). Para apenas guardar ou transferir um binário, use um anexo.",
     inputSchema: {
       type: "object",
       properties: {
         nome: { type: "string", description: "nome do arquivo com extensao (ex: contrato.pdf)" },
-        conteudo_base64: { type: "string", description: "bytes do arquivo em base64 (max 15 MB)" },
+        conteudo_base64: { type: "string", description: "arquivo em base64 (até 15 MiB de bytes decodificados)" },
         mime: { type: "string", description: "content-type, opcional (o servidor deduz pela extensao)" },
         memoria: { type: "string", description: "gaveta dentro do login (default '')" },
         doc_id: { type: "string", description: "id do doc; vazio = derivado do nome do arquivo" },
@@ -585,14 +609,15 @@ export const TOOLS: Tool[] = [
   {
     name: "rodar_comando",
     description:
-      "Executa um comando de shell numa maquina DO USUARIO (fora do ar ou de outro dono = erro). Responde {exit, stdout, stderr, ms}. Tudo fica auditado. background=true sobe em segundo plano ACOMPANHÁVEL: devolve {id, pid, log} e a saída fica gravada na máquina — leia com processo_bg acao=saida, liste com acao=listar e encerre com acao=matar.",
+      `Executa um comando de shell numa maquina DO USUARIO (fora do ar ou de outro dono = erro). Responde {exit, stdout, stderr, ms, truncado}. O servidor limita stdout a ${SAIDA_COMANDO_MAX} e stderr a ${ERRO_COMANDO_MAX} unidades UTF-16. truncado=true indica corte na máquina ou no servidor. Tudo fica auditado. ` +
+      "Para comandos longos, use background=true. O início devolve {id, pid, log} e a saída fica gravada na máquina. Leia com processo_bg acao=saida, liste com acao=listar e encerre com acao=matar. " + PRAZO_HERMES,
     inputSchema: {
       type: "object",
       properties: {
         host: { type: "string" },
         cmd: { type: "string", description: "comando de shell (ate 4000 chars)" },
-        timeout: { type: "integer", description: "segundos aguardando; default 30, max 900 (15 min)" },
-        background: { type: "boolean", description: "true = inicia em segundo plano e devolve id+pid na hora; o processo sobrevive ao fim da chamada (servidor, build, teste longo). A saída vai para um log na máquina: processo_bg acao=saida id=<id> lê por offset, acao=matar encerra." },
+        timeout: { type: "integer", description: "prazo da máquina em segundos (padrão 30, máximo 900). Com background=true, vale apenas para iniciar o processo e o padrão é 60. " + PRAZO_HERMES },
+        background: { type: "boolean", description: "true = inicia em segundo plano e devolve id+pid após confirmar o início. O processo sobrevive ao fim da chamada. Leia o log por offset com processo_bg acao=saida id=<id>." },
         sessao: { type: "string", description: "nome de sessao aberta (tool sessao) — roda dentro daquela pasta e com o env guardado nela" },
         env: { type: "object", description: "variaveis SO nesta execucao ({NOME: valor}); nao persistem (para persistir, passe env na tool sessao)" },
       },
@@ -602,7 +627,7 @@ export const TOOLS: Tool[] = [
   {
     name: "processo_bg",
     description:
-      "Processo em segundo plano na maquina DO USUARIO: iniciar (sobe e devolve id+pid+log), listar (o que existe, vivo ou nao, tamanho do log), saida (le o log por offset/limite + os ultimos 4KB do stderr + se o pid continua vivo) e matar (encerra a arvore do processo). O estado vive na MAQUINA (pasta nexos_bg no TEMP), entao continua valido depois de reiniciar o servidor. Equivale a rodar_comando background=true: o mesmo comando, com acompanhamento.",
+      "Processo em segundo plano na maquina DO USUARIO: iniciar (sobe e devolve id+pid+log), listar (o que existe, vivo ou nao, tamanho do log), saida (le o log por offset/limite + os ultimos 4KB do stderr + se o pid continua vivo) e matar (encerra a arvore do processo). O estado vive na MAQUINA (pasta nexos_bg no TEMP), entao continua valido depois de reiniciar o servidor. iniciar equivale a rodar_comando background=true. " + PRAZO_HERMES,
     inputSchema: {
       type: "object",
       properties: {
@@ -614,7 +639,7 @@ export const TOOLS: Tool[] = [
         limite: { type: "integer", description: "saida: max bytes do log (padrao 20000, max 400000)" },
         sessao: { type: "string", description: "iniciar: sessao aberta (pasta + env)" },
         env: { type: "object", description: "iniciar: variaveis desta execucao" },
-        timeout: { type: "integer", description: "segundos de espera (padrao 30, max 900)" },
+        timeout: { type: "integer", description: "prazo da máquina em segundos (máximo 900 para iniciar, listar e saida). iniciar: só até confirmar o início, padrão 60. listar e saida: padrão 30. matar: prazo fixo de 30. " + PRAZO_HERMES },
       },
       required: ["host"],
     },
@@ -622,7 +647,7 @@ export const TOOLS: Tool[] = [
   /* --------------------------------------------------- v3.8: vocabulario do tunel (20 tools) */
   {
     name: "listar_arquivos",
-    description: "Lista um diretorio da maquina remota (nome, tamanho, modificacao, tipo).",
+    description: "Lista um diretorio da maquina remota (nome, tamanho, modificacao, tipo). parcial=true indica que a listagem ficou incompleta.",
     inputSchema: { type: "object", properties: {
       timeout: { type: "integer", description: "segundos de espera (padrao 30, max 900)" },
       host: { type: "string" },
@@ -634,7 +659,7 @@ export const TOOLS: Tool[] = [
     name: "ler_arquivo",
     description: "Le um arquivo da maquina remota. PADRAO (bytes): conteudo utf-8 com offset/limite em bytes; binario=true devolve base64 ate 800KB. por_linha=true: offset = linha inicial (1-based) e limite = numero de linhas (padrao 200, max 5000) — para ler codigo fonte. Os dois modos devolvem fim e proximo_offset (null quando acabou): continue a leitura por ele, sem somar na mao.",
     inputSchema: { type: "object", properties: {
-      timeout: { type: "integer", description: "segundos de espera (padrao 45, max 900) — arquivo grande ou disco lento pede mais" },
+      timeout: { type: "integer", description: "prazo da máquina em segundos (padrão 45, máximo 900). " + PRAZO_HERMES },
       host: { type: "string" },
       caminho: { type: "string" },
       offset: { type: "integer", description: "byte inicial (padrao 0); com por_linha=true e a linha inicial (padrao 1)" },
@@ -645,7 +670,8 @@ export const TOOLS: Tool[] = [
   },
   {
     name: "escrever_arquivo",
-    description: "Escreve um arquivo na maquina remota. TEXTO: conteudo (utf-8 cru, o servidor codifica — NUNCA cole base64 na mao). BINARIO: conteudo_base64. append=true acrescenta. Cria pastas-mae. Devolve bytes_no_arquivo e sintaxe {checada, ok, erro} para .json/.js/.mjs/.cjs/.py/.ts/.tsx/.mts/.cts — a checagem e AVISO (a escrita ja aconteceu); checar_sintaxe=false desliga. Limite 16MB.",
+    description: "Escreve um arquivo na maquina remota. TEXTO: conteudo (UTF-8 cru). BINARIO: conteudo_base64. append=true acrescenta. Cria pastas-mae. Devolve bytes_no_arquivo e sintaxe {checada, ok, erro} para .json/.js/.mjs/.cjs/.py/.ts/.tsx/.mts/.cts. A escrita já aconteceu quando a checagem avisa. checar_sintaxe=false desliga. Limite de 16 MiB após decodificação. " +
+      CORPO_MCP + " Se o texto precisar de muitos escapes JSON, envie como base64. Para transferir um binário maior, envie como anexo e use enviar_para_maquina com anexo_id.",
     inputSchema: { type: "object", properties: {
       timeout: { type: "integer", description: "segundos de espera (padrao 90, max 900) — arquivo grande pela rede pede mais" },
       host: { type: "string" },
@@ -694,7 +720,7 @@ export const TOOLS: Tool[] = [
       origem: { type: "string", enum: ["tela", "print"], description: "tela (padrao) = coordenada real; print = coordenada da ultima captura" },
       botao: { type: "string", enum: ["esquerda", "direito"], description: "botao do clique (padrao esquerda)" },
       texto: { type: "string", description: "para acao=digitar" },
-      teclas: { type: "string", description: "para acao=teclas, ex.: 'ctrl+s', 'alt+tab', 'enter'" },
+      teclas: { type: "string", description: "para acao=teclas, ex.: 'ctrl+s', 'alt+tab', 'enter', 'fim' ou 'end' (mesma tecla)" },
       }, required: ["host", "acao"] },
   },
   {
@@ -709,12 +735,13 @@ export const TOOLS: Tool[] = [
   },
   {
     name: "copiar_arquivo",
-    description: "Copia um arquivo de UMA maquina para OUTRA (ate 10GB — v3.45: origem envia em blocos e destino baixa por stream): a origem envia ao servidor e o destino baixa. Reenvio do mesmo arquivo retoma de onde parou.",
+    description: "Copia um arquivo de uma maquina para outra (ate 10GB): a origem envia em blocos e o destino baixa por stream. Repetir a cópia do mesmo arquivo retoma o parcial nos dois trechos. O destino publica o arquivo após conferir o tamanho e, por padrão, o sha256. " + PRAZO_HERMES,
     inputSchema: { type: "object", properties: {
       host: { type: "string", description: "maquina de ORIGEM" },
       origem: { type: "string", description: "caminho na origem" },
       host_destino: { type: "string", description: "maquina de DESTINO" },
       destino: { type: "string", description: "caminho no destino (padrao = mesmo da origem)" },
+      conferir: { type: "boolean", description: "confere sha256 no destino (padrao true)" },
       }, required: ["host", "origem", "host_destino"] },
   },
   {
@@ -729,21 +756,21 @@ export const TOOLS: Tool[] = [
   },
   {
     name: "buscar_arquivos",
-    description: "Busca arquivos no disco da maquina: por nome (glob, recursivo) e/ou conteudo (texto fixo).",
+    description: "Busca arquivos por nome (glob, recursivo) e/ou conteúdo (texto fixo). Use a menor subárvore conhecida e filtre por nome para reduzir a varredura. parcial=true indica resultados incompletos.",
     inputSchema: { type: "object", properties: {
-      timeout: { type: "integer", description: "segundos (padrao 120, max 900) — a busca varre o disco: pasta enorme ou raiz na raiz do drive pede mais" },
+      timeout: { type: "integer", description: "segundos (padrao 120, max 900). Restrinja raiz e nome antes de aumentar o prazo." },
       host: { type: "string" },
-      raiz: { type: "string", description: "onde procurar (ex.: C:\\\\ ou /opt)" },
+      raiz: { type: "string", description: "menor subárvore conhecida onde procurar" },
       nome: { type: "string", description: "glob de nome (ex.: *.log)" },
       conteudo: { type: "string", description: "texto fixo dentro dos arquivos" },
-      max_resultados: { type: "integer", description: "padrao 200, max 1000" },
+      max_resultados: { type: "integer", description: "limite de resultados devolvidos (padrao 200, max 1000). A busca ainda pode percorrer toda a subárvore." },
       }, required: ["host", "raiz"] },
   },
   {
     name: "grep_remoto",
-    description: "Busca CONTEUDO em arquivos com linhas e contexto: 'caminho:linha: texto'. RAIZ ESTREITA obrigatoria. Glob filtra; regex opcional; padrao e texto fixo.",
+    description: "Busca conteúdo em arquivos com linhas e contexto: 'caminho:linha: texto'. Use a menor subárvore conhecida e filtre nomes com glob. Passe regex=true para usar expressão regular. parcial=true indica resultados incompletos.",
     inputSchema: { type: "object", properties: {
-      timeout: { type: "integer", description: "segundos (padrao 120, max 900) — varredura grande pede mais" },
+      timeout: { type: "integer", description: "segundos (padrao 120, max 900). Restrinja raiz e glob antes de aumentar o prazo." },
       host: { type: "string" },
       raiz: { type: "string", description: "pasta estreita (ex.: C:\\\\logs\\\\hoje)" },
       padrao: { type: "string" },
@@ -751,7 +778,7 @@ export const TOOLS: Tool[] = [
       contexto: { type: "integer", description: "linhas antes/depois (0-10)" },
       regex: { type: "boolean" },
       ignore_case: { type: "boolean", description: "padrao true" },
-      max_resultados: { type: "integer", description: "padrao 100, max 1000" },
+      max_resultados: { type: "integer", description: "limite de resultados devolvidos (padrao 100, max 1000). A busca ainda pode percorrer toda a subárvore." },
       }, required: ["host", "raiz", "padrao"] },
   },
   {
@@ -888,11 +915,12 @@ export const TOOLS: Tool[] = [
   },
   {
     name: "rodar_lote",
-    description: "VARIOS comandos numa so ida ao host (economiza roundtrips): sequencia, cada um com exit proprio — falha de um nao impede o proximo. Blocos '### N exit=X'. Max 20 comandos, teto 900s, 4000 chars de texto no lote (o envelope codificado nao conta). Lote grande vai em fatias (o Windows recusa linha de comando longa); o timeout vale para o lote inteiro e a resposta traz quantas fatias foram.",
+    description: "VARIOS comandos em sequência no host, cada um com seu exit. Max 20 comandos e 4000 chars de texto. O servidor pode fatiar o lote. Se houver interrupção, confira os índices concluidos e incertos antes de repetir. " +
+      PRAZO_HERMES + " Para comandos longos, use rodar_comando com background=true e acompanhe com processo_bg acao=saida.",
     inputSchema: { type: "object", properties: {
       host: { type: "string" },
       comandos: { type: "array", items: { type: "string" }, description: "1 a 20 linhas" },
-      timeout: { type: "integer", description: "segundos para o lote inteiro; padrao 120, max 900" },
+      timeout: { type: "integer", description: "orçamento de execução na máquina em segundos para o lote (padrão 120, máximo 900). " + PRAZO_HERMES },
       sessao: { type: "string", description: "roda tudo na pasta da sessao" },
       env: { type: "object", description: "variaveis para todos do lote" },
       }, required: ["host", "comandos"] },
@@ -917,7 +945,7 @@ export const TOOLS: Tool[] = [
       host: { type: "string" },
       repo: { type: "string", description: "caminho do repositorio na maquina" },
       acao: { type: "string", enum: ["init", "status", "diff", "log", "branches", "add", "commit", "push", "checkout"] },
-      path: { type: "string" },
+      path: { anyOf: [{ type: "string" }, { type: "array", items: { type: "string" } }], description: "caminho ou lista de caminhos; use a lista para nomes com espaços" },
       mensagem: { type: "string" },
       ref: { type: "string", description: "checkout: branch; log: quantos" },
       confirmar: { type: "boolean", description: "obrigatorio true em commit/push/checkout" },
@@ -941,7 +969,7 @@ export const TOOLS: Tool[] = [
       seletor: { type: "string", description: "CSS: texto/html/capturar recortam nele; clicar/preencher/esperar usam nele" },
       texto: { type: "string", description: "clicar: texto visivel do botao/link (quando nao ha seletor)" },
       valor: { type: "string", description: "preencher: o que digitar no campo" },
-      expressao: { type: "string", description: "avaliar: JS a rodar na pagina (returnByValue; promessa aguardada)" },
+      expressao: { type: "string", description: "avaliar: JS a rodar na página, incluindo promessas. Retorno grande vem com truncado=true e uma prévia em json." },
       enter: { type: "boolean", description: "preencher: apertar Enter depois" },
       largura: { type: "integer", description: "viewport: largura (padrao da janela)" },
       altura: { type: "integer", description: "viewport: altura" },
@@ -951,8 +979,8 @@ export const TOOLS: Tool[] = [
       porta: { type: "integer", description: "porta de depuracao (padrao 9378)" },
       navegador: { type: "string", description: "caminho do Edge/Chrome, se a maquina tiver fora do padrao" },
       espera_ms: { type: "integer", description: "clicar: espera depois do clique (padrao 350)" },
-      timeout_ms: { type: "integer", description: "esperar/carregar: teto em ms (padrao 20000)" },
-      timeout: { type: "integer", description: "segundos esperando a maquina responder (padrao 60; abrir/ir 90)" },
+      timeout_ms: { type: "integer", description: "prazo em ms para a página carregar (padrão 20000) ou para o seletor aparecer (padrão 10000)" },
+      timeout: { type: "integer", description: "prazo da máquina em segundos para executar a ponte (padrão 60; abrir/ir 90; máximo 900). " + PRAZO_HERMES },
       }, required: ["host", "acao"] },
   },
 ];
@@ -969,8 +997,12 @@ const falha = (id: unknown, code: number, message: string) => ({
    texto. O base64 vai SÓ no bloco image (no JSON texto inundaria o contexto do modelo).
    Cliente que não usa imagem ignora o bloco; falha ao ler o anexo não derruba a tool. */
 const MAX_IMAGEM_MCP = 10 * 1024 * 1024;
-async function toolOk(resultado: any, user: Usuario) {
-  const content: any[] = [{ type: "text", text: JSON.stringify(resultado) }];
+async function toolOk(resultado: any, user: Usuario, nome: string) {
+  const visao = resultado?.visao;
+  const imagem = typeof visao?.base64 === "string" && typeof visao?.mime === "string";
+  const texto = imagem ? { ...resultado, visao: { mime: visao.mime } } : resultado;
+  const content: any[] = [{ type: "text", text: JSON.stringify(texto) }];
+  if (imagem) content.push({ type: "image", data: visao.base64, mimeType: visao.mime });
   const a = resultado?.anexo;
   if (
     a?.id &&
@@ -986,7 +1018,7 @@ async function toolOk(resultado: any, user: Usuario) {
       /* segue só com o texto */
     }
   }
-  return { content, isError: false };
+  return { content, isError: nome === "rodar_lote" && resultadoToolFalhou(resultado) };
 }
 const toolErro = (text: string) => ({ content: [{ type: "text", text }], isError: true });
 
@@ -1211,7 +1243,7 @@ async function executarTool(
       const anexo = await criarAnexo(user, buf, {
         nome: String(args.nome),
         mime: args.mime ? String(args.mime) : undefined,
-        tenant: args.tenant ? String(args.tenant) : undefined,
+        tenant: enviado.tenant,
       });
       return { ...enviado, anexo_id: anexo.id, anexo };
     }
@@ -1321,33 +1353,39 @@ async function executarTool(
       return criarPareamento(user, alvoMaquina(user), String(args.nome ?? "")); // v3.79: máquina nasce na própria conta
     case "maquinas_online":
       return listarMaquinas(alvoMaquina(user)); // v3.79: só as máquinas da própria conta
-    case "rodar_comando": {
-      /* 3.91.7: background=true agora é ACOMPANHÁVEL — o servidor deixa id/log/pid na
-         máquina e a tool processo_bg lê a saída, lista e mata. Antes o processo subia
-         solto e a saída se perdia (só voltava o PID). */
-      if (args.background === true)
-        return toolMaquina(user, "processo_bg", { ...args, acao: "iniciar" }, "mcp");
-      const cmdEnrolado = await wrapComando(user, args, String(args.cmd ?? ""));
-      return rodar(
-        user,
-        alvoMaquina(user), // v3.79: sempre a própria conta
-        String(args.host ?? ""),
-        cmdEnrolado,
-        args.timeout === undefined || args.timeout === null ? undefined : Number(args.timeout),
-        /* T071 (3.92.0): origem nomeada. Com "mcp" seco o rodar() não reconhecia
-           envelope e media o base64 (sessão/env) pelo teto de 4000 do TEXTO do
-           usuário — 1665 chars de texto viravam 4910 de envelope e a tool recusava
-           com 422 (medido ao vivo na JPPC em 03/12). Com o nome, o teto é o de
-           envelope (60000) e o ledger diz qual tool foi. */
-        "mcp:rodar_comando",
-        20000,
-        false,
-      );
-    }
     default:
-      if ((NOMES_MAQUINA_TOOLS as readonly string[]).includes(name)) return toolMaquina(user, name, args, "mcp");
+      if (eDeMaquina(name)) return executarToolMaquina(user, name, args, "mcp");
       throw new Error(`tool desconhecida: ${name}`);
   }
+}
+
+async function executarToolMaquina(user: Usuario, nome: string, args: Row, origem: "mcp" | "rest") {
+  if (nome !== "rodar_comando") return toolMaquina(user, nome, args, origem);
+  if (args.background === true)
+    return toolMaquina(user, "processo_bg", { ...args, acao: "iniciar" }, origem);
+
+  const cmd = String(args.cmd ?? "");
+  const envolvido = await wrapComando(user, args, cmd);
+  return rodar(
+    user, alvoMaquina(user), String(args.host ?? ""), envolvido,
+    args.timeout === undefined || args.timeout === null ? undefined : Number(args.timeout),
+    origem === "rest" && cmd === envolvido ? "rest" : `${origem}:rodar_comando`,
+  );
+}
+
+// As duas portas externas respeitam a mesma configuração de ferramentas da conta.
+function bloqueioExterno(user: Usuario, nome: string): HttpError | undefined {
+  const motivo = motivoDeBloqueio(user.tenant, user.operador, nome);
+  if (motivo === "desligada") return erro403("esta ferramenta está desligada na sua tela MCP");
+  if (motivo === "servidor_desligado")
+    return erro403("o uso do MCP está desligado para contas comuns; fale com o administrador");
+}
+
+export async function executarMaquinaRest(user: Usuario, nome: string, args: Row) {
+  if (!eDeMaquina(nome)) throw new HttpError(404, `tool de maquina desconhecida: ${nome}`);
+  const bloqueio = bloqueioExterno(user, nome);
+  if (bloqueio) throw bloqueio;
+  return executarToolMaquina(user, nome, args, "rest");
 }
 
 export type McpDeps = {
@@ -1394,20 +1432,11 @@ export async function despachar(msg: any, deps: McpDeps): Promise<unknown | null
       const err = e as HttpError;
       return comStatus(err.status ?? 401, falha(id, -32001, err.detail ?? String(e)));
     }
-    /* v3.36: a recusa daqui é só das duas camadas NOVAS (interruptor do admin e a lista do
-       próprio usuário). Papel e controle de máquinas continuam recusando dentro da ferramenta,
-       com a frase de sempre (o gate único não se duplica). */
-    const motivo = motivoDeBloqueio(user.tenant, user.operador, String(params.name ?? ""));
-    if (motivo === "desligada" || motivo === "servidor_desligado") {
-      const frase =
-        motivo === "servidor_desligado"
-          ? "o uso do MCP está desligado para contas comuns; fale com o administrador"
-          : "esta ferramenta está desligada na sua tela MCP";
-      return comStatus(403, falha(id, -32001, frase));
-    }
+    const bloqueio = bloqueioExterno(user, String(params.name ?? ""));
+    if (bloqueio) return comStatus(bloqueio.status, falha(id, -32001, bloqueio.detail));
     try {
       const resultado = await executarComRegistro(params.name, params.arguments ?? {}, user, deps);
-      return ok(id, await toolOk(resultado, user));
+      return ok(id, await toolOk(resultado, user, params.name));
     } catch (e) {
       if (e instanceof HttpError) return ok(id, toolErro(`erro ${e.status}: ${e.detail}`));
       return ok(id, toolErro(String((e as Error).message ?? e)));

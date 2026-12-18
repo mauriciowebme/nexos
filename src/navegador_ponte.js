@@ -18,18 +18,37 @@ const os = require("node:os");
 const path = require("node:path");
 
 const TETO_TEXTO = 12000;
+const TETO_JSON_BYTES = 19000; // cabe inteiro no stdout de 20000 da ferramenta
 const NAV_DIR = path.join(os.tmpdir(), "nexos-nav");
 const PERFIL = path.join(NAV_DIR, "perfil");
 
 const dormir = (ms) => new Promise((r) => setTimeout(r, ms));
 
 function sair(o) {
-  process.stdout.write(JSON.stringify(o) + "\n");
-  process.exit(0);
+  let linha = JSON.stringify(o);
+  if (Buffer.byteLength(linha) >= TETO_JSON_BYTES) {
+    linha = JSON.stringify({ ok: false, erro: "resposta do navegador excede o limite de saída", truncado: true });
+  }
+  process.stdout.write(linha + "\n", () => process.exit(0));
 }
+
+function sairComPrevia(o, campo, texto, quandoTruncado = {}) {
+  if (texto.length <= TETO_TEXTO && Buffer.byteLength(JSON.stringify(o)) < TETO_JSON_BYTES) return sair(o);
+  const parcial = { ...o, ...quandoTruncado, truncado: true };
+  let ini = 0;
+  let fim = Math.min(texto.length, TETO_TEXTO);
+  while (ini < fim) {
+    const meio = Math.ceil((ini + fim) / 2);
+    parcial[campo] = texto.slice(0, meio);
+    if (Buffer.byteLength(JSON.stringify(parcial)) < TETO_JSON_BYTES) ini = meio;
+    else fim = meio - 1;
+  }
+  parcial[campo] = texto.slice(0, ini);
+  return sair(parcial);
+}
+
 function falhar(msg, extra) {
-  process.stdout.write(JSON.stringify({ ok: false, erro: String(msg).slice(0, 600), ...(extra || {}) }) + "\n");
-  process.exit(0);
+  throw Object.assign(new Error(String(msg)), { extra });
 }
 
 function argsDe(linha) {
@@ -175,32 +194,83 @@ async function pagina(porta, criar) {
   return null;
 }
 
-async function conectar(pag) {
+function erroCdp(codigo, mensagem) {
+  return Object.assign(new Error(mensagem), { codigo });
+}
+
+async function conectar(pag, prazo) {
   if (typeof WebSocket !== "function") falhar("node antigo: rode com node >= 21 (WebSocket global)");
+  if (Date.now() >= prazo) throw erroCdp("prazo_cdp", "prazo da ponte esgotado antes de conectar ao CDP");
   const ws = new WebSocket(pag.webSocketDebuggerUrl);
   const pend = new Map();
   let seq = 0;
+  const fechou = () => erroCdp("conexao_cdp", "conexão CDP encerrada; o resultado de uma ação pendente é desconhecido");
+  const rejeitarPendentes = () => {
+    for (const { t, rej } of pend.values()) {
+      clearTimeout(t);
+      rej(fechou());
+    }
+    pend.clear();
+  };
+  ws.addEventListener("close", rejeitarPendentes);
+  ws.addEventListener("error", rejeitarPendentes);
   ws.addEventListener("message", (ev) => {
     let m;
     try { m = JSON.parse(String(ev.data)); } catch { return; }
     if (m.id && pend.has(m.id)) {
-      const { res, rej } = pend.get(m.id);
+      const { res, rej, t } = pend.get(m.id);
       pend.delete(m.id);
+      clearTimeout(t);
       m.error ? rej(new Error(m.error.message)) : res(m.result);
     }
   });
-  await new Promise((res, rej) => {
-    const t = setTimeout(() => rej(new Error("cdp nao abriu em 8s")), 8000);
-    ws.addEventListener("open", () => { clearTimeout(t); res(); });
-    ws.addEventListener("error", () => { clearTimeout(t); rej(new Error("cdp recusou a conexao")); });
-  });
+  const fim = () => {
+    rejeitarPendentes();
+    try { ws.close(); } catch { /* ja fechou */ }
+  };
+  try {
+    await new Promise((res, rej) => {
+      const ms = Math.min(8000, Math.max(0, prazo - Date.now()));
+      const abrir = () => { limpar(); res(); };
+      const fechar = () => { limpar(); rej(fechou()); };
+      const t = setTimeout(() => {
+        limpar();
+        rej(erroCdp("prazo_cdp", `CDP não abriu a conexão em ${ms}ms`));
+      }, ms);
+      const limpar = () => {
+        clearTimeout(t);
+        ws.removeEventListener("open", abrir);
+        ws.removeEventListener("close", fechar);
+        ws.removeEventListener("error", fechar);
+      };
+      ws.addEventListener("open", abrir);
+      ws.addEventListener("close", fechar);
+      ws.addEventListener("error", fechar);
+    });
+  } catch (e) {
+    fim();
+    throw e;
+  }
   const cmd = (method, params) =>
     new Promise((res, rej) => {
+      if (ws.readyState !== WebSocket.OPEN) return rej(fechou());
+      const ms = prazo - Date.now();
+      const semResposta = () => erroCdp("prazo_cdp", `CDP ${method}: prazo esgotado; resultado desconhecido`);
+      if (ms <= 0) return rej(semResposta());
       const id = ++seq;
-      pend.set(id, { res, rej });
-      ws.send(JSON.stringify({ id, method, params: params || {} }));
+      const t = setTimeout(() => {
+        pend.delete(id);
+        rej(semResposta());
+      }, ms);
+      pend.set(id, { res, rej, t });
+      try {
+        ws.send(JSON.stringify({ id, method, params: params || {} }));
+      } catch (e) {
+        clearTimeout(t);
+        pend.delete(id);
+        rej(e);
+      }
     });
-  const fim = () => { try { ws.close(); } catch { /* ja fechou */ } };
   return { cmd, fim };
 }
 
@@ -223,7 +293,9 @@ async function esperarPronto(c, teto) {
   while (Date.now() < limite) {
     try {
       if ((await avaliar(c, "document.readyState")) === "complete") return true;
-    } catch { /* ainda navegando */ }
+    } catch (e) {
+      if (e.codigo) throw e; // conexão encerrada ou prazo do CDP
+    }
     await dormir(120);
   }
   return false;
@@ -247,6 +319,7 @@ function jsDeClique(a) {
 async function principal() {
   const acao = String(process.argv[2] || "").trim().toLowerCase();
   const a = argsDe(process.argv[3]);
+  const prazo = Date.now() + (Number(a.prazo_ponte_ms) || 55000);
 
   if (!acao) falhar('passe a acao: abrir, ir, texto, html, avaliar, clicar, preencher, esperar, capturar, abas, fechar, estado');
   if (acao === "estado") {
@@ -258,12 +331,17 @@ async function principal() {
     const porta = Number(a.porta) || 9378;
     const v = await versao(porta);
     if (!v) return sair({ ok: true, ja_fechado: true });
+    const c = await conectar({ webSocketDebuggerUrl: v.webSocketDebuggerUrl }, prazo);
+    let erro;
     try {
-      const c = await conectar({ webSocketDebuggerUrl: v.webSocketDebuggerUrl });
       await c.cmd("Browser.close", {});
+    } catch (e) {
+      erro = e;
+    } finally {
       c.fim();
-    } catch { /* segue */ }
+    }
     await dormir(800);
+    if (erro && await versao(porta)) throw erro;
     return sair({ ok: true, fechado: true });
   }
 
@@ -271,7 +349,7 @@ async function principal() {
   const porta = nav.porta;
   const alvo = await pagina(porta, acao === "abrir" || acao === "ir");
   if (!alvo) falhar("nao consegui abrir/achar uma aba de pagina no navegador");
-  const c = await conectar(alvo);
+  const c = await conectar(alvo, prazo);
 
   try {
     if (a.largura || a.altura) {
@@ -307,19 +385,19 @@ async function principal() {
       const url = await avaliar(c, "location.href").catch(() => "");
       if (valor === null) return sair({ ok: false, erro: `seletor nao achou nada: ${sel}`, url, titulo });
       const txt = String(valor).replace(/\n{3,}/g, "\n\n").trim();
-      return sair({
+      return sairComPrevia({
         ok: true, acao, url, titulo, seletor: sel || null,
-        chars: txt.length, truncado: txt.length > TETO_TEXTO,
+        chars: txt.length, truncado: false,
         [acao]: txt.slice(0, TETO_TEXTO),
-      });
+      }, acao, txt);
     }
 
     if (acao === "avaliar") {
       const expr = String(a.expressao || a.expressao_b64 ? a.expressao || Buffer.from(String(a.expressao_b64), "base64").toString("utf8") : "").trim();
       if (!expr) falhar("informe expressao (ou expressao_b64)");
-      const valor = await avaliar(c, expr, true);
-      const txt = JSON.stringify(valor === undefined ? null : valor);
-      return sair({ ok: true, acao, valor: valor === undefined ? null : valor, json: txt.slice(0, TETO_TEXTO), truncado: txt.length > TETO_TEXTO });
+      const valor = (await avaliar(c, expr, true)) ?? null;
+      const txt = JSON.stringify(valor);
+      return sairComPrevia({ ok: true, acao, valor, json: txt, truncado: false }, "json", txt, { valor: null });
     }
 
     if (acao === "clicar") {
@@ -366,7 +444,10 @@ async function principal() {
         return sair({ ok: pronto, acao, motivo: pronto ? "pagina carregada" : "nao carregou no tempo", ms: Date.now() - inicio });
       }
       while (Date.now() - inicio < teto) {
-        const achou = await avaliar(c, `Boolean(document.querySelector(${JSON.stringify(sel)}))`).catch(() => false);
+        const achou = await avaliar(c, `Boolean(document.querySelector(${JSON.stringify(sel)}))`).catch((e) => {
+          if (e.codigo) throw e;
+          return false;
+        });
         if (achou) return sair({ ok: true, acao, seletor: sel, ms: Date.now() - inicio });
         await dormir(150);
       }
@@ -399,4 +480,7 @@ async function principal() {
   }
 }
 
-principal().catch((e) => falhar(e && e.message ? e.message : e));
+principal().catch((e) => sair({
+  ok: false, erro: String(e?.message ?? e).slice(0, 600),
+  ...(e?.codigo ? { codigo: e.codigo } : {}), ...e?.extra,
+}));
