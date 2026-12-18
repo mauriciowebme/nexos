@@ -117,7 +117,7 @@ que o segredo some da tela, não que a escrita é idempotente.
 
 ## 9. Estado da suíte hoje
 
-**Rodada mais recente (18/12/2026, v3.101.0 com a fila do binário): 65 blocos, 66 testes, 1055 checagens, `fail 0`** — em **duas metades** por `SO_BLOCOS` (40 + 25 blocos; 390 s + 132 s = 522 s de runner; logs `suite-m1.log` / `suite-m2.log` no cache de scratch), cada metade em volume novo depois de `scripts/up-test.sh`. Antes dela, na mesma data (v3.100.1, 445 s + 133 s = 578 s): 64 blocos / 1048 checagens. O bloco novo é `v3.101: fila do download do cliente — no máximo 2 por vez` (7 checagens, ~1 s). Da rodada anterior (11/12) vem
+**Rodada mais recente (18/12/2026, v3.102.0 com a revisão das ferramentas de máquina): 68 blocos, 69 testes, 1149 checagens, `fail 0`** — em **uma chamada só** (514 s de runner, log `suite_completa.log` no cache de scratch), volume novo depois de `scripts/up-test.sh`; `npm run test:unit` 22/22 e `npm run test:conversa` 5/5 na mesma árvore. Três blocos novos: `v3.102: correções da revisão de 18/12 (graves)` (39 checagens, 20 s), `v3.102: revisao 18/12 — leitura, execucao e limites` (30 checagens, 6 s) e `v3.102: revisao 18/12 — uso e ajustes` (25 checagens, 5 s). Antes dela, na mesma data (v3.101.0, 390 s + 132 s = 522 s): 65 blocos / 66 testes / 1055 checagens; o bloco novo era `v3.101: fila do download do cliente — no máximo 2 por vez` (7 checagens, ~1 s). Da rodada anterior (11/12) vem
 `v3.100: auto-update pela versão do cliente e pelo hash do binário` (7 checagens, ~18 s) e o `v3.99:
 cliente copiado` caiu de 124 s para ~11 s (a recolagem da chave deixou de baixar 119 MB). Rodada
 anterior (08/12/2026, v3.99.0): 63 blocos, 65 testes, 1040 checagens, `fail 0`, em

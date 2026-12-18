@@ -1,6 +1,6 @@
 # Próximos passos — Nexos
 
-> **Última atualização:** 2026-12-18 · **No ar:** **3.101.0** (push `4eb9b9f..f567d77`, container novo às 20:55:46Z de 18/12, `/sistema` = `versao 3.101.0` com embedder e OCR ok; fila do download do cliente — no máximo 2 por vez, cliente 1.0.3 com "aguardando a vez na fila"; bateria 65 blocos / 66 testes / 1055 checagens / `fail 0`) · **Árvore:** limpa na 3.101.0 · **Dono:** Mauricio
+> **Última atualização:** 2026-12-18 · **No ar:** **3.101.0** (push `4eb9b9f..f567d77`, container novo às 20:55:46Z de 18/12, `/sistema` = `versao 3.101.0` com embedder e OCR ok; fila do download do cliente — no máximo 2 por vez, cliente 1.0.3 com "aguardando a vez na fila"; bateria 65 blocos / 66 testes / 1055 checagens / `fail 0`) · **Publicando:** **3.102.0** (correções da revisão das ferramentas de máquina — túnel com número de comando, anexo/conta no upload, painel, sessões por conta, log sem chave, PID, upload em blocos, mensagens/limites das tools e corpo do MCP em 24 MiB; cliente 1.0.4; bateria 68 blocos / 69 testes / 1149 checagens / `fail 0`; carimbo da produção no próximo push) · **Árvore:** 3.102.0 em publicação · **Dono:** Mauricio
 
 Este arquivo tem **só o que está em aberto** e as **10 versões mais novas** que estão no ar.
 Tarefa concluída **sai daqui** e release mais antiga que as dez listadas também: o histórico é o
