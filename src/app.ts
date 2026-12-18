@@ -2,7 +2,7 @@
 import fs from "node:fs";
 import path from "node:path";
 import Fastify, { FastifyInstance, FastifyReply, FastifyRequest } from "fastify";
-import { CONFIG, tenantFor, type Usuario } from "./config";
+import { CONFIG, log, tenantFor, type Usuario } from "./config";
 import {
   alvoMaquina,
   apagarMaquina,
@@ -20,6 +20,7 @@ import {
 } from "./maquinas";
 import { consumirUpload, consumirUploadDeArquivo, toolMaquina } from "./maquinas_tools";
 import { metadadosBinarioClientes } from "./cliente_binario";
+import { entrarNaFila, estadoFila } from "./fila_binario";
 import { abrirAnexo, abrirEnvio, apagarAnexoDe, conferirChave, estadoDoEnvio, gravarBloco, listarAnexos } from "./anexos";
 import {
   arquivosParaZip,
@@ -655,7 +656,8 @@ export function criarApp(): FastifyInstance {
       .send(buf);
   });
 
-  /* bilhete para o navegador baixar sem blob (v3.10.1) */
+  /* bilhete para o navegador baixar sem blob (v3.10.1).
+     v3.101: o download avulso do painel segue direto. A fila é do auto-update da frota. */
   app.post("/maquinas/cliente/:plataforma/bilhete", async (req) => {
     const u = usuario(req);
     const s = req.params as Record<string, string>;
@@ -739,7 +741,7 @@ export function criarApp(): FastifyInstance {
     },
   }));
 
-  app.get("/maquina/cliente/:plataforma", async (req, reply) => {
+  async function servirBinarioCliente(req: FastifyRequest, reply: FastifyReply) {
     const p = req.params as Record<string, string>;
     const nome =
       p.plataforma === "win" ? "nexos-cliente-win.exe" : p.plataforma === "linux" ? "nexos-cliente-linux" : null;
@@ -747,14 +749,70 @@ export function criarApp(): FastifyInstance {
     // v3.47.2: o nome oficial é nexos-*; o antigo continua aceito enquanto houver
     // cliente/roteiro velho apontando para ele.
     const arq = [path.join(BIN_CLI, nome), path.join(BIN_CLI, nome.replace("nexos-cliente", "minirag-cliente"))]
-      .find((f) => fs.existsSync(f)) ?? path.join(BIN_CLI, nome);
-    if (!fs.existsSync(arq)) throw new HttpError(404, "binário ainda não publicado neste servidor");
-    const st = fs.statSync(arq);
-    return reply
-      .header("content-type", "application/octet-stream")
-      .header("content-length", String(st.size)) // stream cru viria chunked; o HEAD do teste e o navegador pedem tamanho
-      .header("content-disposition", `attachment; filename="${nome}"`)
-      .send(fs.createReadStream(arq));
+      .find((f) => fs.existsSync(f));
+    if (!arq) throw new HttpError(404, "binário ainda não publicado neste servidor");
+    const cabecalhos = () => {
+      const st = fs.statSync(arq, { throwIfNoEntry: false });
+      if (!st) throw new HttpError(404, "binário ainda não publicado neste servidor");
+      return reply
+        .header("content-type", "application/octet-stream")
+        .header("content-length", String(st.size)) // stream cru viria chunked; o HEAD e o navegador pedem tamanho
+        .header("content-disposition", `attachment; filename="${nome}"`);
+    };
+    if (req.method === "HEAD") return cabecalhos().send();
+
+    const espera = new AbortController();
+    let liberar: (() => void) | undefined;
+    let stream: fs.ReadStream | undefined;
+    function encerrar() {
+      reply.raw.off("finish", encerrar).off("close", encerrar).off("error", encerrar);
+      req.raw.off("aborted", encerrar).off("error", encerrar);
+      espera.abort();
+      stream?.destroy();
+      liberar?.();
+    }
+    // v3.101: o close da resposta pega inclusive a queda enquanto o GET espera em silêncio.
+    reply.raw.once("finish", encerrar).once("close", encerrar).once("error", encerrar);
+    req.raw.once("aborted", encerrar).once("error", encerrar);
+    if (reply.raw.destroyed || req.raw.aborted) encerrar();
+
+    try {
+      const entrada = entrarNaFila(espera.signal);
+      const { ativos, max, aguardando } = estadoFila();
+      if (!espera.signal.aborted && aguardando) {
+        log(`fila do binário: esperando vaga (ativos ${ativos}/${max}, aguardando ${aguardando})`);
+      }
+      const vaga = await entrada;
+      liberar = vaga.liberar;
+      if (espera.signal.aborted) {
+        liberar();
+        return;
+      }
+      if (vaga.posicao > 0) {
+        log(`fila do binário: começou após ${(vaga.esperou_ms / 1000).toFixed(1)} s (aguardando ${estadoFila().aguardando})`);
+      }
+      cabecalhos();
+      const arquivo = fs.createReadStream(arq);
+      stream = arquivo;
+      // v3.101: no fluxo normal, a vaga fica até o finish da resposta.
+      arquivo.once("error", liberar);
+      arquivo.once("close", () => {
+        if (!arquivo.readableEnded) vaga.liberar();
+      });
+      return reply.send(arquivo);
+    } catch (erro) {
+      const desistiu = espera.signal.aborted;
+      encerrar();
+      if (!desistiu) throw erro;
+    }
+  }
+  /* v3.101: o HEAD automático do Fastify consome o stream do GET. O HEAD explícito
+     devolve os mesmos cabeçalhos sem abrir o arquivo nem disputar vaga. */
+  app.route({
+    method: ["GET", "HEAD"],
+    url: "/maquina/cliente/:plataforma",
+    exposeHeadRoute: false,
+    handler: servirBinarioCliente,
   });
 
   /* Canal one-time de upload (ferramenta escrever_arquivo): os bytes ficam AQUI;
