@@ -342,14 +342,20 @@ function rodar(cmd, esperaSeg, bg) {
        muda. Era esse o "teto de ~39 KB do túnel" — nada a ver com o WebSocket.
        Agora coleta até 8 MB (base64 de ~6 MB), marca truncado=true e responde. */
     filho.stdout && filho.stdout.on("data", (b) => {
-      if (bytesOut >= TETO_STDOUT) { truncado = true; return; }
-      partesOut.push(b);
-      bytesOut += b.length;
+      const espaco = TETO_STDOUT - bytesOut;
+      if (b.length > espaco) truncado = true;
+      if (espaco === 0) return;
+      const pedaco = b.subarray(0, espaco);
+      partesOut.push(pedaco);
+      bytesOut += pedaco.length;
     });
     filho.stderr && filho.stderr.on("data", (b) => {
-      if (bytesErr >= TETO_STDERR) return;
-      partesErr.push(b);
-      bytesErr += b.length;
+      const espaco = TETO_STDERR - bytesErr;
+      if (b.length > espaco) truncado = true;
+      if (espaco === 0) return;
+      const pedaco = b.subarray(0, espaco);
+      partesErr.push(pedaco);
+      bytesErr += pedaco.length;
     });
     filho.on("error", (e) => {
       clearTimeout(rel);
@@ -765,7 +771,7 @@ function conectar() {
     clearTimeout(relogioConexao);
     if (meuWs !== ws) return; // outro soquete já assumiu esta conexão
     nivelBackoff = 0;
-    meuWs.send(JSON.stringify({ token, host, os: process.platform + " " + os.release(), user: os.userInfo().username, v: VERSAO_CLIENTE }));
+    meuWs.send(JSON.stringify({ token, host, os: process.platform + " " + os.release(), user: os.userInfo().username, v: VERSAO_CLIENTE, exec_id: true }));
     // herança do Go v1.11: a novidade é reconsultada em TODA conexão (primeira e reconexões)
     verificarAtualizacao().catch(() => {});
   });
@@ -826,6 +832,7 @@ function conectar() {
       log("cmd (" + (m.rotulo || "?") + "): " + m.cmd.slice(0, 120));
       estado.ultimo_rotulo = m.rotulo || "?";
       const r = await rodar(m.cmd, m.espera, m.bg === true);
+      if (typeof m.exec_id === "string") r.exec_id = m.exec_id;
       registrarComando(m.rotulo || "?", r.exit, r.stdout.length + r.stderr.length);
       log("resposta: exit " + r.exit + " (" + r.stdout.length + "+" + r.stderr.length + " bytes)");
       try {
