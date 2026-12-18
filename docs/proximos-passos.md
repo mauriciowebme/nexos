@@ -1,6 +1,6 @@
 # Próximos passos — Nexos
 
-> **Última atualização:** 2026-12-18 · **No ar:** **3.100.1** (push `b9c13d5..6ba932d`, container novo às 19:39:04Z de 18/12, `/sistema` = `versao 3.100.1` com embedder e OCR ok; T074 — tela do cliente: Atualização dentro do cartão Conexão e visual mais limpo, `versao_cliente 1.0.2`; bateria 64 blocos / 65 testes / 1048 checagens / `fail 0`) · **Árvore:** limpa na 3.100.1 · **Dono:** Mauricio
+> **Última atualização:** 2026-12-18 · **No ar:** **3.100.1** (push `b9c13d5..6ba932d`, container novo às 19:39:04Z de 18/12, `/sistema` = `versao 3.100.1` com embedder e OCR ok; T074 — tela do cliente: Atualização dentro do cartão Conexão e visual mais limpo, `versao_cliente 1.0.2`; bateria 64 blocos / 65 testes / 1048 checagens / `fail 0`) · **Publicando:** **3.101.0** (fila do download do cliente — no máximo 2 por vez; cliente 1.0.3 mostra "aguardando a vez na fila") — push de 18/12, bateria 65 blocos / 66 testes / 1055 checagens / `fail 0`; carimbo da produção no próximo push · **Árvore:** 3.101.0 em publicação · **Dono:** Mauricio
 
 Este arquivo tem **só o que está em aberto** e as **10 versões mais novas** que estão no ar.
 Tarefa concluída **sai daqui** e release mais antiga que as dez listadas também: o histórico é o

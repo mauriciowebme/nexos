@@ -370,8 +370,8 @@ versões** e os bytes do arquivo publicado:
 
 ```json
 {
-  "versao": "3.100.1",
-  "versao_cliente": "1.0.2",
+  "versao": "3.101.0",
+  "versao_cliente": "1.0.3",
   "binario": {
     "win":   { "bytes": 103365120, "sha256": "381b4c…" },
     "linux": { "bytes": 124849344, "sha256": "a53026…" }
@@ -389,6 +389,11 @@ versões** e os bytes do arquivo publicado:
 - **`binario`** traz tamanho e `sha256` do arquivo que as rotas `/maquinas/cliente/{linux,win}` servem,
   calculados em segundo plano no boot e cacheados. O cliente compara com o `sha256` do **próprio exe**
   (descontando o rodapé da chave): iguais = não baixa nada; diferentes = baixa, troca e recoloca a chave.
+
+O `GET /maquina/cliente/{linux,win}` entrega até 2 downloads simultâneos (`NEXOS_CLIENTE_MAX_DOWNLOADS`,
+padrão 2). Os demais aguardam em ordem de chegada, com a conexão aberta e sem resposta até liberar
+uma vaga. A fila fica em memória por processo e some num reinício. O cliente volta a conferir na
+próxima reconexão. Desde a versão 1.0.3, a tela do cliente mostra “Aguardando a vez na fila”.
 
 ---
 
