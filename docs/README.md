@@ -1,6 +1,6 @@
 # Mapa da documentação — Nexos
 
-> **Última atualização:** 2026-12-04 · **Versão:** 3.97.0 · **Dono:** Mauricio
+> **Última atualização:** 2026-12-18 · **Versão:** 3.100.0 · **Dono:** Mauricio
 
 O que vai onde (lugares canônicos da casa — padrão `organizacao-documentacao`; a tabela da skill é a dona, este mapa só registra o estado do repo):
 
@@ -12,16 +12,16 @@ O que vai onde (lugares canônicos da casa — padrão `organizacao-documentacao
 | Specs por módulo | `docs/specs/NN-modulo.md` | _nasce na primeira regra escrita_ (pasta sem primeiro doc não se cria) |
 | Casos reais / análises / auditorias datadas | `docs/casos/`, `docs/analises/`, `docs/auditoria/` | ✅ `analises/` nasceu com a referência do DeepSeek Harness (04/11); casos e auditorias ainda não surgiram |
 | Runbook de operação | `docs/runbook.md` | _quando houver operação manual repetida_ |
-| Histórico do entregue | `git log` | ✅ desde 30/10 — o histórico de versões saiu do `README.md` (eram 86 seções); o repo é a fonte |
+| Histórico do entregue | `git log` | ✅ desde 30/10 — o histórico de versões saiu do `README.md` (eram 86 seções); desde 10/12 **cartões de tarefa concluída e releases fora das 10 mais novas também saem dos docs**: o repo é a fonte, arquivo-cópia do git é lixo |
 | Guia de uso / API | `README.md` da raiz + seção de exemplos | ✅ existe (raiz) |
 
-## Índice do estado atual (medido 2026-12-03)
+## Índice do estado atual (medido 2026-12-18)
 
 | Arquivo | Assunto | Linhas |
 |---|---|---|
-| `proximos-passos.md` | **só o aberto**: fila T### (T071 é a revisão das ferramentas, publicada e em continuação) + tabela **Correções já no ar** (3.94.1 no topo) + ideias não numeradas | 253 |
-| `testes.md` | contrato da suíte do nexos (ponteiro para `suite-de-testes`) — **57 blocos / 911 checagens**, corrida em **quatro partes** por `SO_BLOCOS`, cada uma precedida de `up-test.sh` e com o env carregado DEPOIS da subida (a corrida inteira e a divisão em duas metades não cabem no teto da chamada) | 207 |
-| `mcp.md` | os três papéis do nexos (agente, central de memória, servidor MCP) e o protocolo de `POST /mcp` | 205 |
+| `proximos-passos.md` | **só o aberto**: fila T### zerada (restam a medição do Landlock e a ideia da suíte no caminho Windows) + **as 10 releases no ar** (3.99.0 → 3.92.0) + a 3.100.0 em publicação + nota de fila + ideias não numeradas. Tarefa concluída e release mais antiga saem daqui e vivem no `git log` (limpeza de 10/12) | 85 |
+| `testes.md` | contrato da suíte do nexos (ponteiro para `suite-de-testes`) — **64 blocos / 1048 checagens**, corrida em **duas metades** por `SO_BLOCOS`, cada uma precedida de `up-test.sh` e com o env carregado DEPOIS da subida (a corrida inteira já coube em 517 s em 11/12, mas senta no osso do teto de 600 s: dividir é o seguro) | 360 |
+| `mcp.md` | os três papéis do nexos (agente, central de memória, servidor MCP) e o protocolo de `POST /mcp` (o contrato do auto-update do cliente fica no `README.md` da raiz, §`GET /maquina/atualizacao`) | 205 |
 | `analises/2026-11-04-referencia-deepseek-harness.md` | referência da casa para medidor de contexto, velocidade de escrita e compactação, lida no código do DeepSeek Harness | 112 |
 
 Nada neste mapa autoriza execução: tarefas viram código com OK explícito do dono (25/10, regra gravada no roadmap).

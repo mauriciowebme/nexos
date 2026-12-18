@@ -1,0 +1,110 @@
+<!doctype html>
+<html lang=pt-br>
+<head>
+<meta charset=utf-8>
+<meta name=viewport content='width=device-width,initial-scale=1'>
+<title>nexos · cliente — maquete compacta</title>
+<style>
+:root{color-scheme:dark}
+*{box-sizing:border-box}
+body{margin:0;font:13px/1.4 system-ui,Segoe UI,Roboto,sans-serif;background:radial-gradient(1200px 600px at 70% -10%,#123 0,#0b1020 55%,#090d18 100%);color:#dbe4f3;min-height:100vh}
+header{display:flex;align-items:center;gap:10px;padding:10px 18px;border-bottom:1px solid #1c2740}
+header .logo{width:18px;height:18px;flex:none}
+h1{font-size:14px;margin:0;font-weight:600}
+header .dir{margin-left:auto;font-size:11.5px;color:#8fa1c0;text-align:right}
+main{display:grid;grid-template-columns:repeat(auto-fit,minmax(300px,1fr));gap:10px;padding:12px 18px;max-width:1100px;margin:0 auto}
+section{background:#10182bcc;border:1px solid #1e2a47;border-radius:12px;padding:10px 14px}
+h2{font-size:10.5px;text-transform:uppercase;letter-spacing:.08em;color:#8fa1c0;margin:0 0 6px}
+.dot{display:inline-block;width:9px;height:9px;border-radius:50%;margin-right:7px;background:#666}
+.dot.on{background:#3ddc84;box-shadow:0 0 10px #3ddc8480}.dot.off{background:#ff5d5d;box-shadow:0 0 10px #ff5d5d80}
+.linha{display:flex;align-items:center;gap:7px;font-size:14px}
+.sub{color:#8fa1c0;font-size:11.5px;margin-top:3px}
+.grade{display:grid;grid-template-columns:1fr 1fr;gap:2px 12px;font-size:12px}
+.k{color:#8fa1c0}.v{font-weight:600;word-break:break-all}
+.atv{grid-column:1/-1}
+.atv-h{display:flex;align-items:center;justify-content:space-between;gap:10px;margin-bottom:6px}
+.atv-h h2{margin:0}
+.tabs{display:flex;gap:2px;background:#0a0f1e;border:1px solid #1e2a47;border-radius:8px;padding:2px}
+.tab{font:inherit;font-size:11.5px;color:#8fa1c0;background:transparent;border:0;border-radius:6px;padding:3px 10px;cursor:pointer}
+.tab[aria-selected=true]{background:#1c2740;color:#dbe4f3;font-weight:600}
+.atv-box{height:168px;overflow:auto;overscroll-behavior:contain}
+.atv-box[hidden]{display:none}
+table{width:100%;border-collapse:collapse;font-size:12px}
+td,th{padding:3px 6px;text-align:left;border-bottom:1px solid #1c2740}
+th{color:#8fa1c0;font-weight:500;font-size:11px;position:sticky;top:0;background:#10182b}
+.ok{color:#3ddc84}.ruim{color:#ff5d5d}
+pre{margin:0;background:#0a0f1e;border-radius:8px;padding:8px 10px;font-size:11px;color:#aebcd8;white-space:pre-wrap;word-break:break-word}
+footer{padding:4px 18px 12px;font-size:10.5px;color:#5f6f90;text-align:center}
+</style>
+</head>
+<body>
+<header>
+  <svg class=logo viewBox="0 0 20 20" aria-hidden="true"><circle cx="10" cy="10" r="3" fill="#4f8cff"/><circle cx="10" cy="10" r="7.5" fill="none" stroke="#3ddc84" stroke-width="1.2" opacity=".7"/></svg>
+  <h1>nexos — cliente da máquina</h1>
+  <div class=dir>v3.99.0 · porta 47821</div>
+</header>
+<main>
+  <section>
+    <h2>Conexão</h2>
+    <div class=linha><i class="dot on"></i><b>ONLINE no nexos</b></div>
+    <div class=sub>conectado desde 18/12/2026, 09:12:00</div>
+  </section>
+  <section>
+    <h2>Máquina</h2>
+    <div class=grade>
+      <span class=k>nome da máquina</span><span class=v>JPPCINFODEV01</span>
+      <span class=k>usuário</span><span class=v>Mauricio</span>
+      <span class=k>sistema</span><span class=v>win32 10.0.26100</span>
+      <span class=k>servidor</span><span class=v>nexos.techupsistemas.com</span>
+    </div>
+  </section>
+  <section>
+    <h2>Atualização</h2>
+    <div class=sub style=margin-top:0>versão em uso: 3.99.0 — conferido há 12 s, nada a baixar</div>
+  </section>
+  <section class=atv>
+    <div class=atv-h>
+      <h2>Atividade</h2>
+      <div class=tabs role=tablist aria-label="Atividade">
+        <button class=tab role=tab aria-selected=true aria-controls=pane-comandos id=tb-comandos>Comandos</button>
+        <button class=tab role=tab aria-selected=false aria-controls=pane-log id=tb-log>Log</button>
+      </div>
+    </div>
+    <div class=atv-box id=pane-comandos role=tabpanel aria-labelledby=tb-comandos>
+      <table>
+        <thead><tr><th>hora</th><th>rótulo</th><th>exit</th><th>bytes</th></tr></thead>
+        <tbody id=cms></tbody>
+      </table>
+    </div>
+    <div class=atv-box id=pane-log role=tabpanel aria-labelledby=tb-log hidden>
+      <pre id=lg></pre>
+    </div>
+  </section>
+</main>
+<footer>Página local deste cliente (só este computador a enxerga). A janela de terminal continua funcionando por baixo.</footer>
+<script>
+/* dados de exemplo, iguais aos da captura do "antes" */
+(function(){
+  var t=document.getElementById('cms'), base=new Date(2026,11,18,9,10,0);
+  for(var i=0;i<15;i++){
+    var tr=document.createElement('tr');
+    var h=new Date(base.getTime()+i*60000).toLocaleTimeString('pt-BR');
+    tr.innerHTML='<td>'+h+'</td><td>lista arquivos / captura tela / rodar comando</td><td class="'+(i%4?'ok':'ruim')+'">'+(i%4?0:1)+'</td><td>'+(200+i*37)+'</td>';
+    t.appendChild(tr);
+  }
+  var lines=[];
+  for(var j=0;j<80;j++){
+    var ts=new Date(Date.now()-j*60000).toISOString();
+    lines.push('['+ts+'] '+(j%3?'conectando em wss://nexos.techupsistemas.com/maquina':'desconectado (close) — reconecto em 800ms'));
+  }
+  document.getElementById('lg').textContent=lines.join(String.fromCharCode(10));
+  var tabs=document.querySelectorAll('.tab');
+  tabs.forEach(function(b){b.addEventListener('click',function(){
+    tabs.forEach(function(o){o.setAttribute('aria-selected', o===b);});
+    document.getElementById('pane-comandos').hidden = b.id!=='tb-comandos';
+    document.getElementById('pane-log').hidden = b.id!=='tb-log';
+  });});
+})();
+</script>
+</body>
+</html>

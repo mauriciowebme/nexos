@@ -1,6 +1,6 @@
 # Testes do nexos — lacunas preenchidas pela skill canônica `suite-de-testes`
 
-> **Última atualização:** 2026-12-03 · **Dono:** Mauricio
+> **Última atualização:** 2026-12-18 · **Dono:** Mauricio
 
 Este arquivo é o que a canônica exige em cada repo (`docs/testes.md`): **qual modo, qual alvo,
 onde entra o escopo de isolamento, papéis reais, onde a versão aparece na prova de release e qual
@@ -117,10 +117,16 @@ que o segredo some da tela, não que a escrita é idempotente.
 
 ## 9. Estado da suíte hoje
 
-**Rodada mais recente (08/12/2026, v3.99.0): 63 blocos, 65 testes, 1040 checagens, `fail 0`** — rodada em
-**duas metades** por `SO_BLOCOS` (31 + 32 blocos; 414,6 s + 181,4 s = 596 s de runner; logs
-`e2e_h1.log` / `e2e_h2.log` no cache de scratch), cada metade em volume novo depois de
-`scripts/up-test.sh`. Antes delas, no mesmo dia: 62 blocos / 1030 checagens (439 s + 166 s); 07/12: 61
+**Rodada mais recente (18/12/2026, v3.100.0 com o painel local compacto): 64 blocos, 65 testes, 1048
+checagens, `fail 0`** — em **duas metades** por `SO_BLOCOS` (40 + 24 blocos; 382 s + 129 s = 511 s de
+runner; logs `suite_halfA.log` / `suite_halfB.log` no cache de scratch), cada metade em volume novo
+depois de `scripts/up-test.sh`. Antes dela, na mesma versão (11/12/2026): 64 blocos, 65 testes, 1048
+checagens, `fail 0`, 517 s numa corrida inteira (log `/tmp/suite3100b.log`); o bloco novo é
+`v3.100: auto-update pela versão do cliente e pelo hash do binário` (7 checagens, ~18 s) e o `v3.99:
+cliente copiado` caiu de 124 s para ~11 s (a recolagem da chave deixou de baixar 119 MB). Rodada
+anterior (08/12/2026, v3.99.0): 63 blocos, 65 testes, 1040 checagens, `fail 0`, em
+**duas metades** por `SO_BLOCOS` (31 + 32 blocos; 414,6 s + 181,4 s = 596 s de runner), cada metade em
+volume novo depois de `scripts/up-test.sh`. Antes dela, no mesmo dia: 62 blocos / 1030 checagens (439 s + 166 s); 07/12: 61
 blocos / 62 testes / `fail 0` em 623,7 s (v3.98.0 — a rodada não contou as checagens no log); 04/12: 61
 blocos / 1019 checagens / 786 s em uma chamada só (v3.97.0, log `/tmp/suite397.log`) e 60 blocos / 1011
 checagens / 683 s (v3.96.0). Os dois blocos novos da 3.99 somam **18 checagens**: `v3.99: lixo de disco`
@@ -225,8 +231,12 @@ de terminal cortava em 600 s; hoje a rodada inteira cabe em uma chamada só.
   baixado tem o rodapé `MRQK` com a chave; a máquina A ativa com ele; uma **cópia** do mesmo arquivo (outro
   `HOME`, outro `--host`) ativa sozinha e as duas ficam na mesma conta; o conf guarda a chave do cliente;
   partindo de um arquivo **sem** chave (o estado em que a produção ficou) com a chave só no conf, a máquina C
-  ativa; o auto-update — forçado com `NEXOS_CLIENTE_VERSAO=0.0.1`, que finge versão velha — **recola a
-  chave** no arquivo novo; e esse arquivo pós-update ainda ativa uma quarta máquina. No fim apaga as
+  ativa; o auto-update — forçado com `NEXOS_CLIENTE_VERSAO=0.0.1` **e** `NEXOS_CLIENTE_VERSAO_BUILD=0.0.1`
+  (a partir da 3.100 as duas versões descem juntas; fingir só a do produto não basta), que finge cliente
+  velho — **recola a chave** no arquivo; e esse arquivo pós-update ainda ativa uma quarta máquina. Desde a
+  3.100 a recolagem acontece **sem download**: os bytes são os mesmos, então o cliente copia o exe, assa a
+  chave na cópia e troca o arquivo (no Linux o exe em execução recusa escrita, `ETXTBSY`) — o bloco caiu de
+  124 s para ~11 s. No fim apaga as
   máquinas criadas e confere que não sobrou nenhuma.
 - **Por que ele precisou existir:** nenhum bloco tocava o cliente real — os blocos de máquina usam um
   cliente **falso** (script) que nunca passou pelo auto-update. O defeito de 08/12 ("copiar o cliente para
@@ -239,6 +249,26 @@ de terminal cortava em 600 s; hoje a rodada inteira cabe em uma chamada só.
   `await verificarAtualizacao(); conectar();`), e o processo filho herdava `NEXOS_CLIENTE_VERSAO` — com a
   versão forçada, o sucessor se via velho de novo e rebaixava 120 MB em loop. `relancar` agora descarta
   essas duas variáveis.
+
+### 9.6 O que a v3.100 acrescentou no auto-update (medido 11/12)
+
+- **`v3.100: auto-update pela versão do cliente e pelo hash do binário` (7 checagens, ~18 s)**: roda o
+  binário real três vezes, com `NEXOS_CLIENTE_VERSAO`/`NEXOS_CLIENTE_VERSAO_BUILD` fingindo cliente velho.
+  Prova: (1) o contrato de `/maquina/atualizacao` traz `versao_cliente`, `binario.linux.{bytes,sha256}` e
+  `cliente.linux`; (2) o `sha256` publicado é o do **arquivo em disco** servido pela rota, e o tamanho bate;
+  (3) cliente com a mesma versão do cliente **não baixa** e não encosta no arquivo; (4) versão do cliente
+  maior com **bytes diferentes** → baixa, troca e **recoloca a chave** no exe novo; (5) cliente **sem** build
+  embutido (o exe em campo hoje) cai na versão do produto e, com bytes iguais, também não baixa.
+- **Como a prova é lida:** pelo painel local do cliente (`/api/estado`), que é o mesmo estado que a tela do
+  dono mostra — `conferido_em`, `conferido_para` e `conferencia.resultado` (`em-dia`, `mesmos-bytes`,
+  `adiado`…). O `stdout` do processo não serve: com `--sem-janela` o cliente o encerra.
+- **Duas armadilhas que o bloco documento:** os três clientes do bloco compartilham o **mesmo arquivo de log**
+  (o log nasce ao lado do exe, não no `HOME`), e a porta do painel é fixa com salto para a próxima livre —
+  por isso o teste procura a porta que responde **com o host dele**, em vez de confiar na primeira linha do log.
+- **O que o bloco pegou no produto:** (a) a leitura do exe de 119 MB acontecia com o laço de conexão preso e a
+  máquina ficava ~27 s offline (agora cede o tick antes de ler); (b) três saídas mudas do update deixavam a
+  tela em "conferindo" para sempre (agora todo caminho grava um resultado); (c) recolocar a chave direto no
+  exe em execução falha no Linux (`ETXTBSY`) — passou a ser numa cópia, com troca por `rename`.
 
 Histórico 03/12/2026 (v3.92.1) — 57 blocos nomeados (o runner reporta `tests N+1` porque conta o teste-raiz da suíte junto), **911 checagens**
 **medidas em 03/12/2026 (v3.92.1), nas quatro partes abaixo: 377 + 228 + 213 + 93, `fail 0` em todas** (logs

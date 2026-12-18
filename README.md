@@ -363,6 +363,35 @@ usuário comum só enxerga o próprio alcance.
 
 ---
 
+### `GET /maquina/atualizacao` — o que o cliente da máquina deve fazer (público, sem chave)
+
+O agente que roda na máquina do usuário lê esta rota no boot e a cada reconexão. Ela diz **duas
+versões** e os bytes do arquivo publicado:
+
+```json
+{
+  "versao": "3.100.0",
+  "versao_cliente": "1.0.1",
+  "binario": {
+    "win":   { "bytes": 103365120, "sha256": "381b4c…" },
+    "linux": { "bytes": 124849344, "sha256": "a53026…" }
+  },
+  "cliente": { "win": true, "linux": true }
+}
+```
+
+*Exemplo de uma build — tamanho e hash mudam a cada binário gerado.*
+
+- **`versao_cliente`** é o que o auto-update obedece: sobe só quando `agente/cliente.js` muda. Release
+  de painel, banco ou doc **não** manda as máquinas baixarem ~119 MB.
+- **`versao`** é o carimbo do produto (tela, handshake). Cliente antigo compara com ela — comportamento
+  antigo, mantido de propósito para não quebrar máquina em campo.
+- **`binario`** traz tamanho e `sha256` do arquivo que as rotas `/maquinas/cliente/{linux,win}` servem,
+  calculados em segundo plano no boot e cacheados. O cliente compara com o `sha256` do **próprio exe**
+  (descontando o rodapé da chave): iguais = não baixa nada; diferentes = baixa, troca e recoloca a chave.
+
+---
+
 ## v1.8/v1.9 — documentos, decay POR DOCUMENTO, operador e painel (19/10/2026)
 
 ### Fonte da verdade: tabela `documents`
