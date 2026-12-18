@@ -7565,6 +7565,83 @@ await bloco(t, "v3.6: máquinas por usuário — hub WS, pareamento, run, escopo
     f.fechar("auto-update-3.100");
   });
 
+  await bloco(t, "v3.101: fila do download do cliente — no máximo 2 por vez", async () => {
+    const f = fiscal();
+    const rota = "/maquina/cliente/linux";
+    const controles: AbortController[] = [];
+    const leituras: Promise<void>[] = [];
+
+    function pedir(caminho: string, method = "GET", limiteMs?: number) {
+      const controle = new AbortController();
+      controles.push(controle);
+      const relogio = limiteMs === undefined ? undefined : setTimeout(() => controle.abort(), limiteMs);
+      const resposta = fetch(BASE + caminho, { method, signal: controle.signal })
+        .finally(() => clearTimeout(relogio));
+      return { controle, resposta };
+    }
+
+    function iniciarDownload() {
+      const { controle, resposta } = pedir(rota);
+      const pedido = { controle, cabecalhos: null as Headers | null, recebeuBytes: false, erro: null as unknown };
+      leituras.push(resposta.then(async (r) => {
+        pedido.cabecalhos = r.headers;
+        assert.equal(r.status, 200);
+        const primeiro = await r.body?.getReader().read();
+        assert.ok(primeiro?.value?.byteLength, "o download deve começar a enviar bytes");
+        pedido.recebeuBytes = true;
+        // v3.101: só lemos o primeiro pedaço. A conexão ocupa a vaga até o aborto.
+      }).catch((erro) => {
+        if (!controle.signal.aborted) pedido.erro = erro;
+      }));
+      return pedido;
+    }
+
+    async function esperarBytes(pedidos: ReturnType<typeof iniciarDownload>[], quantos: number, limiteMs = 10_000) {
+      const fim = Date.now() + limiteMs;
+      for (;;) {
+        for (const pedido of pedidos) assert.ifError(pedido.erro);
+        const iniciados = pedidos.filter((p) => p.recebeuBytes).length;
+        if (iniciados >= quantos) return;
+        assert.ok(Date.now() < fim, `só ${iniciados} de ${quantos} downloads começaram em ${limiteMs} ms`);
+        await dormir(50);
+      }
+    }
+
+    try {
+      const pedidos = [iniciarDownload(), iniciarDownload(), iniciarDownload()];
+      await esperarBytes(pedidos, 2);
+      await dormir(500); // janela em que o código antigo deixaria o terceiro começar também
+      const ativos = pedidos.filter((p) => p.recebeuBytes);
+      f.check("v3.101 três pedidos ao mesmo tempo: só 2 recebem bytes", ativos.length === 2, ativos.length);
+
+      const [invalido, head] = await Promise.all([
+        pedir("/maquina/cliente/inexistente", "GET", 5_000).resposta,
+        pedir(rota, "HEAD", 5_000).resposta,
+      ]);
+      f.check("v3.101 plataforma inválida responde 404 na hora, mesmo com a fila cheia", invalido.status === 404, invalido.status);
+      f.check("v3.101 HEAD responde 200 com a fila cheia (não disputa vaga)", head.status === 200, head.status);
+      f.check("v3.101 HEAD preserva content-type, content-length e content-disposition",
+        ["content-type", "content-length", "content-disposition"].every((nome) => head.headers.get(nome) === ativos[0]?.cabecalhos?.get(nome)),
+        { head: head.headers.get("content-disposition"), ativo: ativos[0]?.cabecalhos?.get("content-disposition") });
+
+      const naFila = pedidos.filter((p) => !p.cabecalhos);
+      f.check("v3.101 o terceiro GET fica sem cabeçalho enquanto as 2 vagas estão ocupadas", naFila.length === 1, naFila.length);
+      ativos[0]?.controle.abort();
+      await esperarBytes(naFila, 1);
+      f.check("v3.101 quando um ativo aborta, o da fila começa a baixar", !!(naFila[0]?.recebeuBytes), naFila.length);
+
+      for (const pedido of pedidos) pedido.controle.abort();
+      await dormir(300);
+      const quarto = iniciarDownload();
+      await esperarBytes([quarto], 1, 5_000);
+      f.check("v3.101 abortar todos libera as vagas: um pedido novo baixa na hora", quarto.recebeuBytes, quarto);
+      f.fechar("v3.101");
+    } finally {
+      for (const controle of controles) controle.abort();
+      await Promise.all(leituras);
+    }
+  });
+
   await bloco(t, "freio de força bruta (último: bloqueia o IP)", async () => {
     const f = fiscal();
     for (let i = 0; i < 10; i++) {
