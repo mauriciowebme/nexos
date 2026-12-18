@@ -10,12 +10,16 @@
  * ÚLTIMO bloco.
  */
 import { inflateRawSync } from "node:zlib";
-import { execFileSync, spawn } from "node:child_process";
-import { readFileSync, writeFileSync, mkdirSync, chmodSync, copyFileSync, truncateSync, rmSync, existsSync, statSync, openSync } from "node:fs";
+import { execFile, execFileSync, spawn, spawnSync } from "node:child_process";
+import { createHash, randomBytes } from "node:crypto";
+import { readFileSync, writeFileSync, mkdirSync, chmodSync, copyFileSync, truncateSync, rmSync, existsSync, statSync, openSync, mkdtempSync } from "node:fs";
+import { createServer, request as httpRequest } from "node:http";
+import { request as httpsRequest } from "node:https";
 import { join } from "node:path";
 import { tmpdir } from "node:os";
 import test from "node:test";
 import assert from "node:assert/strict";
+import WebSocket, { WebSocketServer } from "ws";
 
 const BASE = process.env.BASE ?? "http://127.0.0.1:8002";
 /** prova de release: `/sistema` tem que anunciar a versão que este commit promete
@@ -192,6 +196,63 @@ function fiscal() {
       console.log(`   ${bloco}: ${oks} OK`);
     },
   };
+}
+
+type QuadroDeComando = { cmd: string; exec_id?: string };
+
+async function ligarMaquinaTeste(host: string, token: string, opcoes: { correlaciona?: boolean; os?: string } = {}) {
+  const url = new URL("/maquina/ws", BASE);
+  url.protocol = url.protocol === "https:" ? "wss:" : "ws:";
+  const ws = new WebSocket(url, { handshakeTimeout: 5000 });
+  const comandos: QuadroDeComando[] = [];
+  const tokenMaquina = await new Promise<string>((resolve, reject) => {
+    const prazo = setTimeout(() => {
+      ws.terminate();
+      reject(new Error("a máquina de teste ficou sem ACK"));
+    }, 5000);
+    ws.on("error", (e) => {
+      clearTimeout(prazo);
+      reject(e);
+    });
+    ws.on("open", () => ws.send(JSON.stringify({
+      token, host, user: "suite", os: opcoes.os ?? "linux", v: "3.101.0",
+      ...(opcoes.correlaciona ? { exec_id: true } : {}),
+    })));
+    ws.on("message", (dados) => {
+      const m = JSON.parse(String(dados));
+      if (m.ack) {
+        clearTimeout(prazo);
+        if (m.ack === "ok") resolve(m.token ?? token);
+        else reject(new Error("pareamento da máquina de teste recusado"));
+      } else if (typeof m.cmd === "string") {
+        comandos.push(m);
+      }
+    });
+  }).catch((e) => {
+    ws.terminate();
+    throw e;
+  });
+  return {
+    ws, tokenMaquina, comandos,
+    responder: (m: QuadroDeComando, stdout: string, exit = 0) =>
+      ws.send(JSON.stringify({ exec_id: m.exec_id, exit, stdout, stderr: "" })),
+    async esperarComando(indice: number, limiteMs = 5000) {
+      const prazo = Date.now() + limiteMs;
+      while (!comandos[indice] && Date.now() < prazo) await dormir(20);
+      return comandos[indice];
+    },
+  };
+}
+
+function toolTeste(key: string, name: string, args: Record<string, unknown>, id = 1) {
+  return call("POST", "/mcp", {
+    key, corpo: { jsonrpc: "2.0", id, method: "tools/call", params: { name, arguments: args } },
+  });
+}
+
+function resultadoToolTeste(r: Resp) {
+  const texto = String(r.json?.result?.content?.[0]?.text ?? "");
+  try { return JSON.parse(texto); } catch { return {}; }
 }
 
 const PALAVRAS = "A raposa veloz salta sobre o cao preguiçoso do quintal. ".repeat(22);
@@ -2928,7 +2989,8 @@ await bloco(t, "v3.6: máquinas por usuário — hub WS, pareamento, run, escopo
 
     const t0 = Date.now();
     r = await call("POST", "/maquinas/maq-01/run", { key: TESTKEY, corpo: { cmd: "nunca", timeout: 2 } });
-    f.check("máquina muda responde -124 no prazo (espera+8s)", r.json?.exit === -124 && t0 - Date.now() < 30000, { status: r.status, json: r.json?.exit, ms: Date.now() - t0 });
+    f.check("máquina muda responde -124 com resultado desconhecido no prazo (espera+8s)", r.json?.exit === -124 && /resultado desconhecido/.test(r.json?.stderr ?? "") && Date.now() - t0 < 30000, { status: r.status, json: r.json?.exit, ms: Date.now() - t0 });
+    await ate(async () => (await call("GET", "/maquinas", { key: TESTKEY })).json?.maquinas?.some((m: any) => m.host === "maq-01" && m.online));
 
     /* v3.75 — `visto_em` é SÓ o aperto de mão: uma máquina que mantém o cano aberto por dias
        executa centenas de comandos sem mover essa coluna, e no painel ela parecia parada.
@@ -6158,7 +6220,7 @@ await bloco(t, "v3.6: máquinas por usuário — hub WS, pareamento, run, escopo
     const txtGrep = String(r.json?.result?.content?.[0]?.text ?? "");
     f.check("v3.89 grep com ocorrência responde 200 e mantém o achado",
       r.status === 200 && txtGrep.includes("linha achada"), `${r.status} ${txtGrep.slice(0, 120)}`);
-    const vAchou = psql("SELECT coalesce(veredito,'(nulo)') FROM comandos_log WHERE host='ver-389' ORDER BY id DESC LIMIT 1");
+    const vAchou = psql("SELECT coalesce(veredito,'(nulo)') FROM comandos_log WHERE host='ver-389' AND origem='mcp:grep_remoto' ORDER BY id DESC LIMIT 1");
     f.check("v3.89 ledger: saída de busca com conteúdo é 'ok', não 'falha'", vAchou === "ok", vAchou);
 
     /* (3) CLIXML: o XML não chega nem na resposta da tool nem no ledger */
@@ -6170,12 +6232,12 @@ await bloco(t, "v3.6: máquinas por usuário — hub WS, pareamento, run, escopo
       !corpoCli.includes("#< CLIXML") && !stCli.includes("#< CLIXML") && /Erro legivel/.test(stCli),
       `resposta_xml=${corpoCli.includes("#< CLIXML")} ledger=${stCli.slice(0, 80)}`);
 
-    /* (4) prazo: a mensagem nomeia quem matou e ensina a subir o tempo */
+    /* (4) sem resposta, o servidor conhece o próprio prazo, mas não o resultado do comando. */
     r = await call("POST", "/mcp", { key: TESTKEY, corpo: { jsonrpc: "2.0", id: 392, method: "tools/call",
       params: { name: "rodar_comando", arguments: { host: "ver-389", cmd: "__MUDO__", timeout: 1 } } } });
     const corpoPrazo = JSON.stringify(r.json ?? {});
-    f.check("v3.89 prazo estourado diz quem matou e o que fazer",
-      /PRAZO ESGOTADO/.test(corpoPrazo) && /aumente timeout/.test(corpoPrazo), corpoPrazo.slice(0, 160));
+    f.check("v3.89 prazo do servidor sinaliza resultado desconhecido",
+      /PRAZO ESGOTADO no servidor/.test(corpoPrazo) && /resultado desconhecido/.test(corpoPrazo), corpoPrazo.slice(0, 220));
     const vPrazo = psql("SELECT coalesce(veredito,'(nulo)') FROM comandos_log WHERE host='ver-389' ORDER BY id DESC LIMIT 1");
     f.check("v3.89 ledger marca o estouro como 'timeout'", vPrazo === "timeout", vPrazo);
 
@@ -6730,9 +6792,11 @@ await bloco(t, "v3.6: máquinas por usuário — hub WS, pareamento, run, escopo
     let r = await call("POST", "/mcp", { key: TESTKEY, corpo: { jsonrpc: "2.0", id: 491, method: "tools/call",
       params: { name: "analisar_imagem", arguments: { anexo_id: idPng395, olhar: true } } } });
     const ver395: any = JSON.parse(String(r.json?.result?.content?.[0]?.text ?? "{}"));
-    f.check("v3.95 olhar=true devolve a imagem inteira como visão (mesmo base64 do anexo)",
-      ver395.ok === true && ver395.olhar === true && ver395.visao?.mime === "image/png" && ver395.visao?.base64 === png395.toString("base64"),
-      JSON.stringify({ ok: ver395.ok, olhar: ver395.olhar, mime: ver395.visao?.mime, chars: String(ver395.visao?.base64 ?? "").length }).slice(0, 200));
+    const imagem395 = r.json?.result?.content?.find((b: any) => b.type === "image");
+    f.check("v3.95 olhar=true devolve os bytes no bloco image do MCP",
+      ver395.ok === true && ver395.olhar === true && ver395.visao?.mime === "image/png" && ver395.visao?.base64 === undefined &&
+      imagem395?.mimeType === "image/png" && imagem395?.data === png395.toString("base64"),
+      JSON.stringify({ ok: ver395.ok, olhar: ver395.olhar, mime: imagem395?.mimeType, chars: String(imagem395?.data ?? "").length }).slice(0, 200));
     f.check("v3.95 olhar=true NÃO roda OCR nem devolve texto", ver395.texto === undefined && ver395.chars === undefined, JSON.stringify(Object.keys(ver395)).slice(0, 200));
     r = await call("POST", "/mcp", { key: TESTKEY, corpo: { jsonrpc: "2.0", id: 492, method: "tools/call",
       params: { name: "analisar_imagem", arguments: { base64: Buffer.from("isto nao e imagem").toString("base64"), olhar: true } } } });
@@ -6856,7 +6920,7 @@ await bloco(t, "v3.6: máquinas por usuário — hub WS, pareamento, run, escopo
     f.check("v3.91.8 iniciar grava o wrapper .run.cmd (a redireção mora dentro do cmd)", iniciar.includes("$run = Join-Path $d ($id + '.run.cmd')") && iniciar.includes("Set-Content -LiteralPath $run"), iniciar.slice(0, 200));
     f.check("v3.91.8 wrapper tem a forma @\"cmd\" > \"log\" 2> \"err\"", iniciar.includes("'@\"' + $sc + '\" > \"' + $log + '\" 2> \"' + $err + '\"'"), iniciar.slice(0, 240));
     f.check("v3.91.8 Start-Process chama o wrapper sem -Redirect* (devolve em ~0,7 s)", iniciar.includes("-ArgumentList '/d','/c',$run -WindowStyle Hidden -PassThru"), iniciar.slice(0, 240));
-    f.check("v3.91.8 o pid gravado é o do wrapper (taskkill /T leva a arvore junto)", iniciar.includes("($id + '.pid')") && iniciar.includes("-Value $p.Id"), iniciar.slice(0, 200));
+    f.check("v3.91.8 a ficha usa o PID e a criação do wrapper do job", iniciar.includes("($id + '.pid')") && iniciar.includes("$p.Id.ToString() + ' ' + $inicio") && iniciar.includes("$p.StartTime.ToUniversalTime().Ticks"), iniciar.slice(0, 200));
     f.check("v3.91.8 Ler-Pedaco abre com FileShare.ReadWrite (o cmd segura o log aberto)", lerLog.includes("[System.IO.FileShare]::ReadWrite"), lerLog.slice(0, 200));
     f.check("v3.91.8 Ler-Pedaco não usa mais OpenRead (estourava em log de processo vivo)", lerLog.length > 0 && !lerLog.includes("OpenRead"), lerLog.slice(0, 200));
 
@@ -7640,6 +7704,965 @@ await bloco(t, "v3.6: máquinas por usuário — hub WS, pareamento, run, escopo
       for (const controle of controles) controle.abort();
       await Promise.all(leituras);
     }
+  });
+
+  await bloco(t, "v3.102: correções da revisão de 18/12 (graves)", async () => {
+    const f = fiscal();
+    const prefixo = `r1-${randomBytes(5).toString("hex")}`;
+    const tenant = `${prefixo}-conta`;
+    const memoria = `${prefixo}-gaveta`;
+    const nomeArquivo = `${prefixo}.txt`;
+    const dados = Buffer.from(`Arquivo da revisão ${prefixo}.\n`);
+    const soquetes: WebSocket[] = [];
+    const maquinas: { host: string; key: string }[] = [];
+    const anexos = new Set<string>();
+    const usuarios = new Set<string>();
+    type MaquinaTeste = Awaited<ReturnType<typeof ligarMaquinaTeste>>;
+    const caso = async (item: string, fn: () => Promise<void>) => {
+      try { await fn(); } catch (e) { f.check(item, false, (e as Error).message); }
+    };
+    const limpar = async (rota: string, key: string) => {
+      const r = await call("DELETE", rota, { key });
+      f.check(`limpeza ${rota}`, r.status === 200 || r.status === 404, r.status);
+      return r.status;
+    };
+    const ligar = async (host: string, token: string, opcoes?: Parameters<typeof ligarMaquinaTeste>[2]) => {
+      const maq = await ligarMaquinaTeste(host, token, opcoes);
+      soquetes.push(maq.ws);
+      return maq;
+    };
+    const parear = async (host: string, key: string, opcoes?: Parameters<typeof ligarMaquinaTeste>[2]) => {
+      maquinas.push({ host, key });
+      const r = await call("POST", "/maquinas", { key, corpo: { nome: host } });
+      assert.equal(r.status, 201, "pareamento da revisão");
+      return ligar(host, r.json.token, opcoes);
+    };
+    const quadro = async (maq: MaquinaTeste, indice: number) => {
+      const m = await maq.esperarComando(indice);
+      assert.ok(m, `WS não recebeu o comando ${indice}`);
+      return m;
+    };
+    const run = (host: string, cmd: string, timeout: number) =>
+      call("POST", `/maquinas/${host}/run`, { key: TESTKEY, corpo: { cmd, timeout } });
+    const textoTool = (r: Resp) => String(r.json?.result?.content?.[0]?.text ?? "");
+    const urlBloco = (id: string, offset: number, total: number) =>
+      new URL(`/anexos/enviar?${new URLSearchParams({ id, offset: String(offset), total: String(total), nome: nomeArquivo })}`, BASE);
+    const enviarBloco = async (key: string, id: string, offset: number, total: number, corpo: Buffer) => {
+      const r = await fetch(urlBloco(id, offset, total), {
+        method: "POST", body: new Uint8Array(corpo), signal: AbortSignal.timeout(10_000),
+        headers: { Authorization: `Bearer ${key}`, "Content-Type": "application/octet-stream" },
+      });
+      return { status: r.status, json: await r.json() };
+    };
+    const autoResponder = (maq: MaquinaTeste, resposta: (m: QuadroDeComando) => string) => {
+      maq.ws.on("message", (dados) => {
+        const m = JSON.parse(String(dados));
+        if (typeof m.cmd === "string") maq.responder(m, resposta(m));
+      });
+    };
+
+    let chaveConta = "";
+    try {
+      usuarios.add(tenant);
+      const criada = await call("POST", "/usuarios", { key: OPKEY, corpo: { nome: tenant, papel: "usuario" } });
+      assert.equal(criada.status, 201, "conta temporária da revisão");
+      chaveConta = criada.json.chave;
+
+      await caso("#1 correlação e substituição", async () => {
+        const host = `${prefixo}-ids`;
+        const maq = await parear(host, TESTKEY, { correlaciona: true });
+        const primeira = run(host, "echo primeiro", 1);
+        const q1 = await quadro(maq, 0);
+        const segunda = run(host, "echo segundo", 15);
+        const prazo = await primeira;
+        const q2 = await quadro(maq, 1);
+        f.check("#1 IDs distintos e prazo com resultado desconhecido", q1.exec_id && q2.exec_id && q1.exec_id !== q2.exec_id &&
+          prazo.json?.exit === -124 && /resultado desconhecido/.test(prazo.json?.stderr ?? ""), prazo.status);
+        maq.responder(q1, "atrasada");
+        maq.responder({ cmd: q2.cmd }, "sem identificador");
+        maq.responder(q2, "correta", 7);
+        const resposta = await segunda;
+        f.check("#1 descarta a resposta atrasada e a sem ID", resposta.json?.stdout === "correta" && resposta.json?.exit === 7, resposta.texto);
+
+        const pendente = run(host, "echo substituido", 12);
+        await quadro(maq, 2);
+        const inicio = Date.now();
+        const nova = await ligar(host, maq.tokenMaquina, { correlaciona: true });
+        const perda = await pendente;
+        f.check("#1 substituir conexão conclui o pendente sem esperar o prazo",
+          perda.status === 503 && /resultado desconhecido.*conexão substituída/.test(perda.texto) && Date.now() - inicio < 6000, perda.texto);
+        const depois = run(host, "echo nova conexao", 5);
+        nova.responder(await quadro(nova, 0), "nova conexão");
+        const rodada = await depois;
+        f.check("#1 o fechamento antigo deixa a conexão nova disponível", rodada.json?.stdout === "nova conexão", rodada.texto);
+
+        const caiu = run(host, "echo conexao interrompida", 12);
+        await quadro(nova, 1);
+        nova.ws.terminate();
+        const desconhecido = await caiu;
+        f.check("#1 queda depois do despacho informa resultado desconhecido",
+          desconhecido.status === 503 && /resultado desconhecido.*conexão caiu/.test(desconhecido.texto), desconhecido.texto);
+      });
+
+      await caso("#1 cliente legado", async () => {
+        const host = `${prefixo}-legado`;
+        const maq = await parear(host, TESTKEY);
+        const normal = run(host, "echo legado", 5);
+        const q = await quadro(maq, 0);
+        maq.responder(q, "legado");
+        f.check("#1 cliente antigo responde no formato anterior", (await normal).json?.stdout === "legado" && q.exec_id === undefined);
+        const fechou = new Promise<boolean>((resolve) => maq.ws.once("close", () => resolve(true)));
+        const muda = run(host, "echo sem resposta", 1);
+        await quadro(maq, 1);
+        const enfileirada = run(host, "echo nao despachado", 1);
+        const [prazo, recusada] = await Promise.all([muda, enfileirada]);
+        f.check("#1 prazo do legado derruba o WS antes de liberar o próximo comando",
+          prazo.json?.exit === -124 && await Promise.race([fechou, dormir(1500).then(() => false)]) &&
+          recusada.status === 503 && /antes do despacho/.test(recusada.texto) && maq.comandos.length === 2, recusada.texto);
+      });
+
+      await caso("#2 destino do painel", async () => {
+        const hostAlheio = `${prefixo}-alheio`;
+        const hostProprio = `${prefixo}-proprio`;
+        const alheia = await parear(hostAlheio, chaveConta);
+        const propria = await parear(hostProprio, OPKEY);
+        const hash = createHash("sha256").update(dados).digest("hex");
+        autoResponder(alheia, () => `${dados.length}\n${hash}`);
+        autoResponder(propria, () => `${dados.length}\n${hash}`);
+        const id = randomBytes(12).toString("hex");
+        anexos.add(id);
+        assert.equal((await enviarBloco(chaveConta, id, 0, dados.length, dados)).status, 201);
+        const rota = `/arquivos/para-maquina?tenant=${tenant}`;
+        const corpo = { anexo_id: id, destino: `/tmp/${nomeArquivo}` };
+        const negado = await call("POST", rota, { key: OPKEY, corpo: { ...corpo, host: hostAlheio } });
+        const proprio = await call("POST", rota, { key: OPKEY, corpo: { ...corpo, host: hostProprio } });
+        const foraDoEscopo = await call("POST", "/arquivos/para-maquina", { key: OPKEY, corpo: { ...corpo, host: hostProprio } });
+        const mcp = await toolTeste(OPKEY, "enviar_para_maquina", { ...corpo, host: hostProprio });
+        f.check("#2 operador seleciona o anexo da conta, mas só despacha para sua máquina",
+          negado.status === 404 && alheia.comandos.length === 0 && proprio.json?.sha256 === hash &&
+          foraDoEscopo.status === 404 && mcp.json?.result?.isError === true && /erro 404/.test(textoTool(mcp)) &&
+          propria.comandos.length === 1, { negado: negado.status, proprio: proprio.status, foraDoEscopo: foraDoEscopo.status });
+      });
+
+      await caso("#3 máquinas homônimas", async () => {
+        const host = `${prefixo}-gemeo`;
+        const a = await parear(host, chaveConta);
+        const b = await parear(host, OPKEY);
+        autoResponder(a, (m) => m.cmd.includes("EXISTE") ? "EXISTE" : "conta-a");
+        autoResponder(b, (m) => m.cmd.includes("EXISTE") ? "EXISTE" : "conta-b");
+        const nome = "revisao";
+        const sessao = (key: string, acao: string, extra = {}) =>
+          toolTeste(key, "sessao", { host, nome, acao, ...extra }).then(resultadoToolTeste);
+        const pastaA = `/tmp/${prefixo}-a`;
+        const pastaB = `/tmp/${prefixo}-b`;
+        try {
+          const abriuA = await sessao(chaveConta, "abrir", { pasta: pastaA, env: { REVISAO_A: "so-na-conta-a" } });
+          const vaziaB = await sessao(OPKEY, "listar");
+          const recusaB = await toolTeste(OPKEY, "rodar_lote", { host, sessao: nome, comandos: ["printf teste"] });
+          f.check("#3 sessão da conta A não aparece nem pode ser usada no lote da conta B",
+            abriuA.ok === true && vaziaB.sessoes?.length === 0 && recusaB.json?.result?.isError === true &&
+            /sessao.*existe/.test(textoTool(recusaB)) && b.comandos.length === 0, textoTool(recusaB));
+          const abriuB = await sessao(OPKEY, "abrir", { pasta: pastaB, env: { REVISAO_B: "so-na-conta-b" } });
+          const aDepois = await sessao(chaveConta, "listar");
+          const resposta = await toolTeste(chaveConta, "rodar_comando", { host, sessao: nome, cmd: "printf teste" });
+          const emitido = a.comandos.at(-1)?.cmd ?? "";
+          f.check("#3 sessão homônima mantém pasta, ambiente e destino próprios",
+            abriuB.ok === true && aDepois.sessoes?.[0]?.pasta === pastaA && aDepois.sessoes?.[0]?.env?.join() === "REVISAO_A" &&
+            resultadoToolTeste(resposta).stdout === "conta-a" && emitido.includes(pastaA) && emitido.includes("so-na-conta-a") &&
+            !emitido.includes(pastaB) && !emitido.includes("REVISAO_B"), aDepois);
+        } finally {
+          await sessao(chaveConta, "fechar");
+          await sessao(OPKEY, "fechar");
+        }
+
+        const winA = await ligar(host, a.tokenMaquina, { os: "windows" });
+        const winB = await ligar(host, b.tokenMaquina, { os: "windows" });
+        const instalar = (m: QuadroDeComando) => {
+          const codificado = /-EncodedCommand\s+(\S+)/.exec(m.cmd)?.[1] ?? "";
+          return Buffer.from(codificado, "base64").toString("utf16le").includes("Get-FileHash");
+        };
+        for (const maq of [winA, winB]) {
+          autoResponder(maq, (m) => instalar(m) ? `SHA256=${"a".repeat(64)} BYTES=10` : "Janela de teste elementos: 0");
+        }
+        const gui = (key: string) => toolTeste(key, "gui_uia", { host, acao: "listar", janela: "Janela de teste" }).then(resultadoToolTeste);
+        const guiA = await gui(chaveConta);
+        const guiB = await gui(OPKEY);
+        await gui(chaveConta);
+        f.check("#3 cache de instalação reaproveita o script só na máquina que já instalou",
+          guiA.ok === true && guiB.ok === true && winA.comandos.filter(instalar).length === 1 && winB.comandos.filter(instalar).length === 1);
+      });
+
+      await caso("#4 escopo do upload_file", async () => {
+        const upload = (key: string, alvo: string) => toolTeste(key, "upload_file", {
+          nome: nomeArquivo, mime: "text/plain", conteudo_base64: dados.toString("base64"), memoria, tenant: alvo,
+        }).then(resultadoToolTeste);
+        const comum = await upload(chaveConta, "op");
+        if (comum.anexo_id) anexos.add(comum.anexo_id);
+        const arquivo = await call("GET", `/documents/${comum.doc_id}/arquivo?memoria=${memoria}&tenant=op`, { key: chaveConta });
+        const acessoDono = await call("GET", `/anexos/${comum.anexo_id}`, { key: chaveConta });
+        const outro = await call("GET", `/anexos/${comum.anexo_id}`, { key: TESTKEY });
+        f.check("#4 conta comum guarda documento e anexo na própria conta apesar de tenant no argumento",
+          comum.tenant === tenant && arquivo.status === 200 && arquivo.buf.equals(dados) && acessoDono.status === 200 &&
+          acessoDono.buf.equals(dados) && outro.status === 404, { documento: arquivo.status, anexo: acessoDono.status, outro: outro.status });
+        const op = await upload(OPKEY, tenant);
+        if (op.anexo_id) anexos.add(op.anexo_id);
+        const anexoOp = await call("GET", `/anexos/${op.anexo_id}`, { key: chaveConta });
+        f.check("#4 operador grava o anexo na mesma conta selecionada para o documento",
+          op.tenant === tenant && op.anexo_id !== comum.anexo_id && anexoOp.status === 200 && anexoOp.buf.equals(dados), anexoOp.status);
+      });
+
+      await caso("#5 exclusividade e tamanho do envio", async () => {
+        const id = randomBytes(12).toString("hex");
+        anexos.add(id);
+        const status = (key: string) => call("GET", `/anexos/enviar/status?id=${id}`, { key });
+        const url = urlBloco(id, 0, 8);
+        const request = url.protocol === "https:" ? httpsRequest : httpRequest;
+        const req = request(url, {
+          method: "POST", headers: { Authorization: `Bearer ${chaveConta}`, "Content-Type": "application/octet-stream", "Content-Length": 4 },
+        });
+        const primeiro = new Promise<number>((resolve) => {
+          req.once("response", (r) => { r.resume(); resolve(r.statusCode ?? 0); });
+          req.once("error", () => resolve(0));
+        });
+        req.setTimeout(15000, () => req.destroy());
+        try {
+          req.write("AB");
+          let aberta = false;
+          for (let i = 0; i < 50 && !aberta; i++) {
+            aberta = (await status(chaveConta)).json?.nome === nomeArquivo;
+            if (!aberta) await dormir(50);
+          }
+          assert.ok(aberta, "a ficha precisa nascer enquanto o corpo do primeiro bloco está aberto");
+          const rival = await enviarBloco(chaveConta, id, 0, 8, Buffer.from("ZZZZ"));
+          f.check("#5 POST concorrente no mesmo offset recebe 409", rival.status === 409, rival.status);
+          req.end("CD");
+          f.check("#5 o primeiro bloco confirma normalmente", await primeiro === 201);
+        } finally {
+          req.destroy();
+        }
+        const incompleto = await call("GET", `/anexos/${id}`, { key: chaveConta });
+        const terceiro = await enviarBloco(TESTKEY, id, 4, 8, Buffer.from("XXXX"));
+        const invisivel = await status(TESTKEY);
+        const outroTotal = await enviarBloco(chaveConta, id, 4, 9, Buffer.from("EFGH"));
+        const excedeu = await enviarBloco(chaveConta, id, 4, 8, Buffer.from("EFGHI"));
+        const parcial = await status(chaveConta);
+        const final = await enviarBloco(chaveConta, id, 4, 8, Buffer.from("EFGH"));
+        const baixado = await call("GET", `/anexos/${id}`, { key: chaveConta });
+        f.check("#5 ficha e retomada ficam com o dono; anexo parcial fica indisponível",
+          terceiro.status === 403 && invisivel.json?.bytes === 0 && invisivel.json?.nome === "" && incompleto.status === 404);
+        f.check("#5 total imutável, excesso rejeitado e retomada entrega os bytes exatos",
+          outroTotal.status === 409 && excedeu.status === 413 && parcial.json?.bytes === 4 && parcial.json?.completo === false &&
+          final.status === 201 && final.json?.completo === true && final.json?.bytes === 8 && baixado.status === 200 && baixado.texto === "ABCDEFGH",
+          { outroTotal: outroTotal.status, excedeu: excedeu.status, parcial: parcial.json, final: final.json });
+
+        const novoId = randomBytes(12).toString("hex");
+        anexos.add(novoId);
+        const [primeira, segunda] = await Promise.all([
+          enviarBloco(chaveConta, novoId, 0, 4, Buffer.from("AAAA")),
+          enviarBloco(TESTKEY, novoId, 0, 4, Buffer.from("BBBB")),
+        ]);
+        const ganhouA = primeira.status === 201;
+        const dono = await call("GET", `/anexos/${novoId}`, { key: ganhouA ? chaveConta : TESTKEY });
+        const perdeu = await call("GET", `/anexos/${novoId}`, { key: ganhouA ? TESTKEY : chaveConta });
+        f.check("#5 criação simultânea por duas contas mantém um único dono e seu conteúdo",
+          [primeira, segunda].filter((r) => r.status === 201).length === 1 &&
+          [403, 409].includes(ganhouA ? segunda.status : primeira.status) &&
+          dono.texto === (ganhouA ? "AAAA" : "BBBB") && perdeu.status === 404,
+          { primeira: primeira.status, segunda: segunda.status, dono: dono.status, perdeu: perdeu.status });
+      });
+
+      await caso("#6 credenciais no ledger", async () => {
+        const nome = `${prefixo}-audit`;
+        usuarios.add(nome);
+        const usuario = resultadoToolTeste(await toolTeste(OPKEY, "criar_usuario", { nome }));
+        const par = resultadoToolTeste(await toolTeste(OPKEY, "gerar_pareamento", { nome }));
+        f.check("#6 respostas autenticadas continuam entregando as credenciais", typeof usuario.chave === "string" && typeof par.token === "string");
+        let criacao: any;
+        let pareamento: any;
+        for (let i = 0; i < 30 && (!criacao || !pareamento); i++) {
+          const r = await call("GET", "/maquinas/log?host=servidor&limit=20", { key: OPKEY });
+          const linhas: any[] = r.json?.log ?? [];
+          criacao = linhas.find((l) => l.origem === "tool:criar_usuario" && l.stdout.includes(nome));
+          pareamento = linhas.find((l) => l.origem === "tool:gerar_pareamento" && l.stdout.includes(nome));
+          if (!criacao || !pareamento) await dormir(100);
+        }
+        f.check("#6 ledger preserva metadados e omite as duas credenciais",
+          criacao?.veredito === "ok" && pareamento?.veredito === "ok" && typeof usuario.chave === "string" && typeof par.token === "string" &&
+          !JSON.stringify([criacao, pareamento]).includes(usuario.chave) && !JSON.stringify([criacao, pareamento]).includes(par.token),
+          { criacao: Boolean(criacao), pareamento: Boolean(pareamento) });
+        if (par.token) {
+          const host = `${prefixo}-audit`;
+          maquinas.push({ host, key: OPKEY });
+          await ligar(host, par.token);
+        }
+      });
+
+      await caso("#7 identidade do processo em segundo plano", async () => {
+        const host = `${prefixo}-bg`;
+        const maq = await parear(host, TESTKEY, { correlaciona: true });
+        const dir = mkdtempSync(`/tmp/${prefixo}-bg-`);
+        const filho = spawn("sleep", ["30"], { stdio: "ignore" });
+        try {
+          assert.ok(filho.pid, "processo descartável para o teste de PID");
+          const pid = filho.pid;
+          const stat = readFileSync(`/proc/${pid}/stat`, "utf8").split(") ").at(-1)!.trim().split(/\s+/);
+          const boot = readFileSync("/proc/sys/kernel/random/boot_id", "utf8").trim();
+          writeFileSync(join(dir, "reutilizado.pid"), `${pid} ${boot} ${Number(stat[19]) + 1} ${stat[2]} ${stat[3]}\n`);
+          writeFileSync(join(dir, "legado.pid"), `${pid}\n`);
+          writeFileSync(join(dir, "atual.pid"), `${pid} ${boot} ${stat[19]} ${stat[2]} ${stat[3]}\n`);
+          for (const id of ["reutilizado", "legado", "atual"]) {
+            writeFileSync(join(dir, `${id}.log`), "");
+            writeFileSync(join(dir, `${id}.err`), "");
+          }
+          const executar = async (acao: string, indice: number, id?: string) => {
+            const r = toolTeste(TESTKEY, "processo_bg", { host, acao, id });
+            const m = await quadro(maq, indice);
+            const stdout = execFileSync("/bin/sh", ["-c", m.cmd.replaceAll("/tmp/nexos_bg", dir)], { encoding: "utf8", timeout: 5000 });
+            maq.responder(m, stdout);
+            return r;
+          };
+          const lista = resultadoToolTeste(await executar("listar", 0));
+          const legado = lista.jobs?.find((j: any) => j.id === "legado");
+          const reutilizado = lista.jobs?.find((j: any) => j.id === "reutilizado");
+          f.check("#7 listar distingue ficha antiga, job já encerrado e identidade válida",
+            legado?.estado === "desconhecido" && legado?.vivo === false && reutilizado?.vivo === false &&
+            lista.jobs?.find((j: any) => j.id === "atual")?.vivo === true, lista);
+          const recusa = await executar("matar", 1, "legado");
+          const encerrado = resultadoToolTeste(await executar("matar", 2, "reutilizado"));
+          f.check("#7 matar preserva o processo real quando a ficha é antiga ou a criação difere",
+            recusa.json?.result?.isError === true && /409.*estado desconhecido/.test(textoTool(recusa)) &&
+            encerrado.vivo === false && encerrado.pid === pid && filho.kill(0), textoTool(recusa));
+          const pidfd = spawnSync("python3", ["-c", "import os, signal; fd = os.pidfd_open(os.getpid()); signal.pidfd_send_signal(fd, 0)"], { stdio: "ignore", timeout: 5000 }).status === 0;
+          const atual = await executar("matar", 3, "atual");
+          const estado = resultadoToolTeste(atual);
+          f.check("#7 identidade válida passa pelo heredoc e usa pidfd quando disponível",
+            pidfd ? estado.ok === true && estado.pid === pid && estado.vivo === false
+              : atual.json?.result?.isError === true && /409.*estado desconhecido/.test(textoTool(atual)) && filho.kill(0), textoTool(atual));
+        } finally {
+          filho.kill();
+          rmSync(dir, { recursive: true, force: true });
+        }
+      });
+    } finally {
+      for (const ws of soquetes) ws.terminate();
+      for (const { host, key } of maquinas) await caso("limpar máquina", () => limpar(`/maquinas/${host}`, key).then(() => {}));
+      for (const id of anexos) await caso("limpar anexo", () => limpar(`/anexos/${id}`, OPKEY).then(() => {}));
+      await caso("limpar gaveta", async () => {
+        // A exclusão pode esperar pelo worker que estiver processando o upload da prova.
+        const rota = `/gavetas/${memoria}?tenant=${tenant}`;
+        let r = await call("DELETE", rota, { key: OPKEY });
+        const prazo = Date.now() + 30_000;
+        while (r.status === 409 && Date.now() < prazo) {
+          await dormir(500);
+          r = await call("DELETE", rota, { key: OPKEY });
+        }
+        f.check("limpeza da gaveta da revisão", r.status === 200 || r.status === 404, r.status);
+      });
+      for (const nome of usuarios) await caso("limpar usuário", () => limpar(`/usuarios/${nome}`, OPKEY).then(() => {}));
+    }
+    f.fechar("v3.102 revisão — graves");
+  });
+
+  await bloco(t, "v3.102: revisao 18/12 — leitura, execucao e limites", async () => {
+    const f = fiscal();
+    const host = `r2a-${randomBytes(5).toString("hex")}`;
+    const dir = mkdtempSync(join(tmpdir(), "nexos-r2a-"));
+    let maq: Awaited<ReturnType<typeof ligarMaquinaTeste>> | undefined;
+    const caso = async (item: string, fn: () => Promise<void>) => {
+      try { await fn(); } catch (e) { f.check(item, false, (e as Error).message); }
+    };
+    const rpc = (name: string, args: Record<string, unknown>) => toolTeste(TESTKEY, name, { host, ...args });
+    const texto = (r: Resp) => String(r.json?.result?.content?.[0]?.text ?? r.texto);
+    const erro = (r: Resp, padrao: RegExp) => r.json?.result?.isError === true && padrao.test(texto(r));
+    type Comando = QuadroDeComando & { espera: number };
+    type Saida = { stdout?: string; stderr?: string; exit?: number; truncado?: boolean };
+    const despachar = async (pedido: Promise<Resp>, responder: (m: Comando) => Saida | Promise<Saida>) => {
+      assert.ok(maq);
+      const m = await maq.esperarComando(maq.comandos.length) as Comando | undefined;
+      assert.ok(m, "o MCP não despachou o comando para a máquina de teste");
+      try {
+        maq.ws.send(JSON.stringify({ exit: 0, stdout: "", stderr: "", ...await responder(m), exec_id: m.exec_id }));
+      } catch (e) {
+        maq.responder(m, "", 1);
+        await pedido;
+        throw e;
+      }
+      return pedido;
+    };
+    const shell = ({ cmd }: Comando): Saida => {
+      const r = spawnSync("/bin/sh", ["-c", cmd], { encoding: "utf8", timeout: 5000, env: { ...process.env, LC_ALL: "C" } });
+      if (r.error) throw r.error;
+      assert.ok(r.status !== null, String(r.signal));
+      return { stdout: r.stdout, stderr: r.stderr, exit: r.status };
+    };
+
+    try {
+      const par = await call("POST", "/maquinas", { key: TESTKEY, corpo: { nome: host } });
+      assert.equal(par.status, 201, par.texto);
+      maq = await ligarMaquinaTeste(host, par.json.token, { correlaciona: true });
+
+      await caso("#8 listagem e busca", async () => {
+        const raiz = join(dir, "pasta com espaço");
+        mkdirSync(raiz);
+        writeFileSync(join(raiz, "a.txt"), "agulha\n");
+        writeFileSync(join(raiz, "b.txt"), "agulha\n");
+        writeFileSync(join(raiz, "ignorar.md"), "agulha\n");
+        const listagem = await despachar(rpc("listar_arquivos", { caminho: raiz, padrao: "*.txt" }), shell);
+        const itens = resultadoToolTeste(listagem);
+        f.check("#8 listar aplica o glob no Linux", itens.ok === true && itens.total === 2 &&
+          texto(listagem).includes("a.txt") && !texto(listagem).includes("ignorar.md"), texto(listagem));
+        const ausente = join(dir, "não existe");
+        const faltaLista = await despachar(rpc("listar_arquivos", { caminho: ausente }), shell);
+        const faltaBusca = await despachar(rpc("buscar_arquivos", { raiz: ausente, conteudo: "agulha" }), shell);
+        f.check("#8 caminho inválido preserva status e diagnóstico em listar e buscar",
+          erro(faltaLista, /exit=[1-9].*existe/) && erro(faltaBusca, /exit=[1-9].*existe/), [texto(faltaLista), texto(faltaBusca)]);
+        const vazia = await despachar(rpc("grep_remoto", { raiz, padrao: "sem correspondência" }), shell);
+        const semMatch = resultadoToolTeste(vazia);
+        f.check("#8 grep sem correspondência é sucesso vazio", semMatch.ok === true &&
+          semMatch.exit === 0 && semMatch.parcial === false && semMatch.resumo === "", texto(vazia));
+        const regexInvalida = await despachar(rpc("grep_remoto", { raiz, padrao: "[", regex: true }), shell);
+        f.check("#8 grep preserva falha do produtor Linux", erro(regexInvalida, /exit=2/), texto(regexInvalida));
+        const parcial = await despachar(rpc("grep_remoto", { raiz, padrao: "agulha" }), () =>
+          ({ exit: 2, stdout: `${raiz}/a.txt:1:agulha\n`, stderr: "pasta sem acesso" }));
+        const achados = resultadoToolTeste(parcial);
+        f.check("#8 grep devolve achados parciais e diagnóstico", achados.ok === false && achados.parcial === true &&
+          achados.exit === 2 && achados.resumo?.includes("a.txt") && achados.stderr?.includes("pasta sem acesso"), texto(parcial));
+        const limitada = await despachar(rpc("buscar_arquivos", { raiz, nome: "*.txt", max_resultados: 1 }), shell);
+        const busca = resultadoToolTeste(limitada);
+        f.check("#8 limite da busca é sinalizado", busca.ok === true && busca.total === 1 &&
+          busca.truncado === true && busca.parcial === true, texto(limitada));
+      });
+
+      await caso("#9 prazo e resposta do navegador", async () => {
+        const clique = rpc("navegador", { acao: "clicar", seletor: "button", timeout: 7 });
+        const escrita = await maq!.esperarComando(maq!.comandos.length);
+        assert.ok(escrita?.cmd.includes("/tmp/nexos-nav/ponte.js"));
+        maq!.responder(escrita, "1234");
+        const sintaxe = await maq!.esperarComando(maq!.comandos.length);
+        assert.ok(sintaxe?.cmd.includes("node --check"));
+        maq!.responder(sintaxe, "SINTAXE OK");
+        const prazo = await despachar(clique, () => ({ exit: -124, stdout: '{"ok":' }));
+        f.check("#9 timeout da máquina é 504 e avisa sobre efeito incerto",
+          erro(prazo, /504.*prazo esgotado.*7s.*efeito da ação pode ter ocorrido/s), texto(prazo));
+
+        const servidor = createServer((req, res) => {
+          res.setHeader("Content-Type", "application/json");
+          res.end(req.url === "/json/list"
+            ? JSON.stringify([{ type: "page", id: "fixture", url: "about:blank", webSocketDebuggerUrl: `ws://${req.headers.host}` }])
+            : "{}");
+        });
+        const cdp = new WebSocketServer({ server: servidor });
+        const valor = "漢\n".repeat(12_000);
+        cdp.on("connection", (ws) => ws.on("message", (dados) => {
+          const m = JSON.parse(String(dados));
+          if (m.params.expression === "aguardar") return;
+          if (m.params.expression === "fechar") { ws.close(); return; }
+          ws.send(JSON.stringify({ id: m.id, result: m.method === "Runtime.evaluate" ? { result: { value: valor } } : {} }));
+        }));
+        try {
+          await new Promise<void>((resolve, reject) => {
+            servidor.once("error", reject);
+            servidor.listen(0, "127.0.0.1", resolve);
+          });
+          const endereco = servidor.address();
+          assert.ok(endereco && typeof endereco !== "string");
+          const avaliar = (expressao: string) => despachar(
+            rpc("navegador", { acao: "avaliar", porta: endereco.port, expressao, timeout: 3 }),
+            (m) => new Promise<Saida>((resolve, reject) => {
+              const carga = /ponte\.js avaliar ([A-Za-z0-9+/=]+)/.exec(m.cmd)?.[1];
+              if (!carga) { reject(new Error("comando da ponte sem argumentos")); return; }
+              const flags = typeof globalThis.WebSocket === "function" ? [] : ["--experimental-websocket"];
+              execFile(process.execPath, [...flags, join(process.cwd(), "src", "navegador_ponte.js"), "avaliar", carga],
+                { timeout: 6000 }, (e, stdout, stderr) => {
+                  if (e) reject(e);
+                  else resolve({ stdout, stderr });
+                });
+            }),
+          );
+          const grande = await avaliar("grande");
+          const previa = resultadoToolTeste(grande);
+          f.check("#9 CDP grande devolve JSON íntegro com prévia e corte explícito", previa.ok === true &&
+            previa.truncado === true && previa.valor === null && previa.json?.startsWith('"漢'), texto(grande));
+          const expirou = await avaliar("aguardar");
+          f.check("#9 comando CDP pendente expira", erro(expirou, /504.*CDP Runtime\.evaluate.*resultado desconhecido/s), texto(expirou));
+          const fechou = await avaliar("fechar");
+          const desconectado = resultadoToolTeste(fechou);
+          f.check("#9 fechamento rejeita o comando CDP pendente", desconectado.ok === false &&
+            desconectado.codigo === "conexao_cdp" && /resultado.*desconhecido/.test(desconectado.erro), texto(fechou));
+        } finally {
+          for (const ws of cdp.clients) ws.terminate();
+          cdp.close();
+          if (servidor.listening) await new Promise<void>((resolve) => servidor.close(() => resolve()));
+        }
+      });
+
+      await caso("#12 erro e paginação de leitura", async () => {
+        const ler = (args: Record<string, unknown>) => rpc("ler_arquivo", { caminho: join(dir, "linhas.txt"), ...args });
+        writeFileSync(join(dir, "linhas.txt"), "uma\n\ntrês");
+        const falta = await despachar(ler({ caminho: join(dir, "arquivo-ausente"), por_linha: true }), shell);
+        f.check("#12 leitor Linux propaga arquivo ausente", erro(falta, /arquivo nao existe/), texto(falta));
+        const pagina = await despachar(ler({ por_linha: true, limite: 2 }), shell);
+        const primeira = resultadoToolTeste(pagina);
+        const resto = await despachar(ler({ por_linha: true, limite: 2, offset: primeira.proximo_offset }), shell);
+        const ultima = resultadoToolTeste(resto);
+        f.check("#12 paginação preserva a linha vazia e a última linha sem quebra", primeira.texto === "uma\n" &&
+          primeira.linhas === 2 && primeira.proximo_offset === 3 && ultima.texto === "três" &&
+          ultima.fim === true && ultima.proximo_offset === null, [texto(pagina), texto(resto)]);
+        const semCab = await despachar(ler({ por_linha: true }), () => ({ stdout: "\n" }));
+        const curto = await despachar(ler({}), () => ({ stdout: "4 4\nYWJj\n" }));
+        f.check("#12 recusa cabeçalho vazio e bytes decodificados a menos", erro(semCab, /cabeçalho/) &&
+          erro(curto, /número de bytes/), [texto(semCab), texto(curto)]);
+        const expirou = await despachar(ler({ timeout: 7 }), () => ({ exit: -124 }));
+        f.check("#12 prazo de leitura reflete timeout e orienta paginação", erro(expirou, /prazo de máquina de 7s.*pagine com 'offset'/s), texto(expirou));
+      });
+
+      await caso("#13 sinaliza o corte de cada fluxo", async () => {
+        const rodar = () => rpc("rodar_comando", { cmd: "printf teste" });
+        const rOut = await despachar(rodar(), () => ({ stdout: "o".repeat(20_001), stderr: "intacto", truncado: false }));
+        const rErr = await despachar(rodar(), () => ({ stdout: "intacto", stderr: "e".repeat(8001), truncado: false }));
+        const rOk = await despachar(rodar(), () => ({ stdout: "o".repeat(20_000), stderr: "e".repeat(8000), truncado: false }));
+        const out = resultadoToolTeste(rOut), err = resultadoToolTeste(rErr), ok = resultadoToolTeste(rOk);
+        f.check("#13 stdout cortado no servidor marca truncado", out.truncado === true && out.stdout?.length === 20_000 &&
+          out.stderr === "intacto", { truncado: out.truncado, stdout: out.stdout?.length });
+        f.check("#13 stderr cortado no servidor marca truncado", err.truncado === true && err.stderr?.length === 8000 &&
+          err.stdout === "intacto", { truncado: err.truncado, stderr: err.stderr?.length });
+        f.check("#13 saída exatamente no teto segue íntegra", ok.truncado === false, ok.truncado);
+      });
+
+      await caso("#16 corpo MCP e limites decodificados", async () => {
+        const MiB = 1024 * 1024;
+        const max = 16 * MiB;
+        const arquivo = Buffer.alloc(max, 65);
+        const escrever = (dados: Buffer) => rpc("escrever_arquivo", {
+          caminho: "/tmp/arquivo-r2a.bin", checar_sintaxe: false, conteudo_base64: dados.toString("base64"),
+        });
+        const aceitou = await despachar(escrever(arquivo), async ({ cmd }) => {
+          const rota = /\/maquina\/u\?k=[a-f0-9]+&host=[a-z0-9-]+/.exec(cmd)?.[0];
+          assert.ok(rota, "o comando de escrita ficou sem URL de transferência");
+          const baixou = await fetch(BASE + rota, { signal: AbortSignal.timeout(10_000) });
+          assert.equal(baixou.status, 200);
+          const dados = Buffer.from(await baixou.arrayBuffer());
+          assert.ok(dados.equals(arquivo), "os 16 MiB chegaram íntegros ao canal da máquina");
+          return { stdout: String(dados.length) };
+        });
+        f.check("#16 MCP aceita escrita de 16 MiB decodificados", resultadoToolTeste(aceitou).bytes_no_arquivo === max, texto(aceitou).slice(0, 200));
+        const excesso = await escrever(Buffer.alloc(max + 1, 65));
+        const upload = await rpc("upload_file", { nome: "tamanho-r2a.txt", conteudo_base64: Buffer.alloc(15 * MiB + 1, 65).toString("base64") });
+        f.check("#16 a escrita e o upload mantêm seus tetos em bytes decodificados", erro(excesso, /422.*maior que 16MB/) &&
+          erro(upload, /422.*maior que.*15 MB/), [texto(excesso), texto(upload)]);
+        const anonimo = await call("POST", "/mcp", {
+          corpo: { jsonrpc: "2.0", id: 2, method: "ping", params: { dados: arquivo.toString("base64") } },
+        });
+        f.check("#16 o corpo acima do limite geral exige autenticação", anonimo.status === 401, anonimo.status);
+        const pequeno = await call("POST", "/mcp", { corpo: { jsonrpc: "2.0", id: 2, method: "ping" } });
+        f.check("#16 ping pequeno continua público", pequeno.status === 200 && pequeno.json?.result, pequeno.status);
+        const fluxo = new ReadableStream<Uint8Array>({
+          start(c) {
+            c.enqueue(Buffer.from('{"jsonrpc":"2.0","id":2,"method":"ping","params":{"dados":"'));
+            c.enqueue(arquivo);
+            c.enqueue(Buffer.from('"}}'));
+            c.close();
+          },
+        });
+        const opcoes: RequestInit & { duplex: "half" } = {
+          method: "POST", headers: { "Content-Type": "application/json" }, signal: AbortSignal.timeout(10_000),
+          body: fluxo, duplex: "half",
+        };
+        const semTamanho = await fetch(BASE + "/mcp", opcoes);
+        await semTamanho.text();
+        f.check("#16 tamanho também é contado sem Content-Length", semTamanho.status === 401, semTamanho.status);
+      });
+
+      await caso("#21 prazos da máquina e da chamada", async () => {
+        const r = await call("POST", "/mcp", { key: TESTKEY, corpo: { jsonrpc: "2.0", id: 3, method: "tools/list" } });
+        const tools = r.json?.result?.tools ?? [];
+        for (const nome of ["rodar_comando", "processo_bg", "rodar_lote"]) {
+          const prazo = tools.find((tool) => tool.name === nome)?.inputSchema?.properties?.timeout?.description ?? "";
+          f.check(`#21 ${nome} documenta 900s da máquina e cerca de 300s do Hermes`,
+            /máquina.*900.*Hermes.*300s/s.test(prazo), prazo);
+        }
+        for (const [nome, args, limite] of [
+          ["processo_bg", { acao: "iniciar", timeout: 17 }, 17],
+          ["rodar_comando", { background: true, timeout: 901 }, 900],
+        ] as const) {
+          let espera: number | undefined;
+          const bg = await despachar(rpc(nome, { cmd: "printf teste", ...args }), (m) => {
+            espera = m.espera;
+            return { stdout: "INICIADO id=abc12345 pid=4321 log=/tmp/nexos_bg/abc12345.log" };
+          });
+          f.check(`#21 ${nome} aplica o prazo só ao início em segundo plano`, espera === limite &&
+            resultadoToolTeste(bg).pid === 4321, { espera, resposta: texto(bg) });
+        }
+        let esperaLote: number | undefined;
+        const lote = await despachar(rpc("rodar_lote", { comandos: ["printf teste"], timeout: 1 }), (m) => {
+          esperaLote = m.espera;
+          return shell(m);
+        });
+        f.check("#21 lote com orçamento de 1s despacha com espera de 1s", esperaLote === 1 &&
+          resultadoToolTeste(lote).ok === true, { espera: esperaLote, resposta: texto(lote) });
+        const expirou = await despachar(rpc("rodar_comando", { cmd: "printf teste", timeout: 8 }), () => ({ exit: -124 }));
+        const res = resultadoToolTeste(expirou);
+        f.check("#21 prazo informa o limite da chamada e o caminho para trabalho longo", res.exit === -124 &&
+          /8s.*Hermes.*300s.*background=true.*processo_bg acao=saida/.test(res.stderr), texto(expirou));
+      });
+    } finally {
+      maq?.ws.terminate();
+      await caso("limpar máquina da revisão 2A", async () => {
+        const r = await call("DELETE", `/maquinas/${host}`, { key: TESTKEY });
+        f.check("limpeza da máquina da revisão 2A", r.status === 200 || r.status === 404, r.status);
+      });
+      rmSync(dir, { recursive: true, force: true });
+    }
+    f.fechar("v3.102 revisão — leitura, execução e limites");
+  });
+
+  await bloco(t, "v3.102: revisao 18/12 — uso e ajustes", async () => {
+    const f = fiscal();
+    const host = `r2b-${randomBytes(5).toString("hex")}`;
+    const hostWin = `${host}-win`;
+    const dir = mkdtempSync(join(tmpdir(), "nexos-r2b-"));
+    const temporarios = new Set<string>();
+    type Maquina = Awaited<ReturnType<typeof ligarMaquinaTeste>>;
+    type Quadro = QuadroDeComando & { espera: number };
+    type Saida = { stdout?: string; stderr?: string; exit?: number };
+    const maquinas = new Map<string, Maquina>();
+    const caso = async (item: string, fn: () => Promise<void>) => {
+      try { await fn(); } catch (e) { f.check(item, false, (e as Error).message); }
+    };
+    const ligar = async (nome: string, os: string) => {
+      const par = await call("POST", "/maquinas", { key: TESTKEY, corpo: { nome } });
+      assert.equal(par.status, 201, par.texto);
+      const maq = await ligarMaquinaTeste(nome, par.json.token, { correlaciona: true, os });
+      maquinas.set(nome, maq);
+      return maq;
+    };
+    const rpc = (name: string, args: Record<string, unknown>, nome = host) => toolTeste(TESTKEY, name, { ...args, host: nome });
+    const rest = (name: string, args: Record<string, unknown>, key = TESTKEY) =>
+      call("POST", name === "rodar_comando" ? `/maquinas/${host}/run` : `/maquinas/${host}/tools/${name}`, { key, corpo: args });
+    const texto = (r: Resp) => String(r.json?.result?.content?.[0]?.text ?? r.json?.detail ?? r.texto);
+    const shell = ({ cmd }: Quadro): Saida => {
+      const r = spawnSync("/bin/sh", ["-c", cmd], { encoding: "utf8", timeout: 8000, env: { ...process.env, LC_ALL: "C" } });
+      if (r.error) throw r.error;
+      assert.notEqual(r.status, null, String(r.signal));
+      return { stdout: r.stdout, stderr: r.stderr, exit: r.status! };
+    };
+    const responder = async (maq: Maquina, i: number, fn: (m: Quadro) => Saida | Promise<Saida>) => {
+      const m = await maq.esperarComando(i) as Quadro | undefined;
+      assert.ok(m, `a máquina não recebeu o comando ${i + 1}`);
+      try {
+        maq.ws.send(JSON.stringify({ stdout: "", stderr: "", exit: 0, ...await fn(m), exec_id: m.exec_id }));
+      } catch (e) {
+        maq.responder(m, "", 1);
+        throw e;
+      }
+    };
+    const passos = async (maq: Maquina, pedido: Promise<Resp>, ...acoes: ((m: Quadro) => Saida | Promise<Saida>)[]) => {
+      const i = maq.comandos.length;
+      for (const [j, acao] of acoes.entries()) await responder(maq, i + j, acao);
+      return pedido;
+    };
+    const decPs = (cmd: string) => Buffer.from(/-EncodedCommand (\S+)$/.exec(cmd)?.[1] ?? "", "base64").toString("utf16le");
+    const rotaUpload = (cmd: string) => /\/maquina\/u\?k=[a-f0-9]+&host=[a-z0-9-]+/.exec(cmd)?.[0];
+    const png = Buffer.from("iVBORw0KGgoAAAANSUhEUgAAAAgAAAAICAIAAABLbSncAAAAD0lEQVR4nGP4jwMwDC0JALoev0Ewkwr8AAAAAElFTkSuQmCC", "base64");
+
+    try {
+      const maq = await ligar(host, "linux");
+      const win = await ligar(hostWin, "win32");
+      await caso("#10 lote fatiado, prazo e resultados", async () => {
+        const lote = {
+          comandos: ["printf primeiro; # " + "x".repeat(900), "printf segundo; # " + "y".repeat(900)],
+          env: { A: "z".repeat(2300) },
+        };
+        const r = await passos(maq, rpc("rodar_lote", lote), shell, () => ({ exit: -124, stderr: "prazo da fatia" }));
+        const parcial = resultadoToolTeste(r);
+        f.check("#10 falha na segunda fatia preserva saída e índices confirmados",
+          r.json?.result?.isError === true && parcial.ok === false && parcial.status === 504 && parcial.concluidos?.join() === "1" &&
+          parcial.incertos?.join() === "2" && /primeiro/.test(parcial.resumo), texto(r));
+
+        const i = maq.comandos.length;
+        const prazo = rpc("rodar_lote", { ...lote, timeout: 1 });
+        await responder(maq, i, async (m) => { await dormir(1150); return shell(m); });
+        const expirou = resultadoToolTeste(await prazo);
+        f.check("#10 o prazo vencido impede enviar a próxima fatia", expirou.status === 504 &&
+          expirou.concluidos?.join() === "1" && expirou.incertos?.length === 0 && maq.comandos.length === i + 1, expirou);
+
+        const j = maq.comandos.length;
+        const ocupando = rest("rodar_comando", { cmd: "printf ocupado" });
+        const pendente = await maq.esperarComando(j);
+        assert.ok(pendente);
+        const naFila = await rpc("rodar_lote", { comandos: ["printf não-deve-rodar"], timeout: 1 });
+        maq.responder(pendente, "ocupado");
+        await ocupando;
+        const indevido = await maq.esperarComando(j + 1, 250);
+        f.check("#10 lote vencido na fila nunca é enviado", /504.*prazo.*fila/.test(texto(naFila)) && !indevido, texto(naFila));
+
+        const arquivoLinux = await passos(maq, rpc("rodar_lote", {
+          comandos: ['printf "%s" "${#CARGA}"'], env: { CARGA: "a".repeat(4000) },
+        }), (m) => {
+          assert.ok(rotaUpload(m.cmd) && m.cmd.includes("mktemp"));
+          return shell(m);
+        });
+        f.check("#10 fallback por script executa um item Linux acima do limite inline",
+          resultadoToolTeste(arquivoLinux).concluidos?.join() === "1" && /4000/.test(texto(arquivoLinux)), texto(arquivoLinux));
+
+        const longo = `powershell -NoProfile -Command "Write-Output '${"x".repeat(3200)}'"`;
+        const emArquivo = await passos(win, rpc("rodar_lote", { comandos: [longo], env: { LOTE_ENV: "valor da sessão" } }, hostWin),
+          async ({ cmd }) => {
+            const rota = rotaUpload(decPs(cmd));
+            assert.ok(rota && cmd.length < 7500);
+            const download = await fetch(BASE + rota, { signal: AbortSignal.timeout(5000) });
+            assert.equal(download.status, 200);
+            const script = await download.text();
+            assert.match(script, /\$env:LOTE_ENV='valor da sessão'/);
+            assert.match(script, /ProcessStartInfo.*[\s\S]*-EncodedCommand/);
+            const marca = /NEXOS_LOTE_[a-f0-9]+/.exec(script)?.[0];
+            assert.ok(marca);
+            return { stdout: `${marca} 1 ${Buffer.from("### 1 exit=0\nexecutado").toString("base64")}!\r\n` };
+          },
+        );
+        f.check("#10 item Windows acima do limite inline usa script e mantém o resultado",
+          resultadoToolTeste(emArquivo).concluidos?.join() === "1" && /executado/.test(texto(emArquivo)), texto(emArquivo));
+      });
+
+      await caso("#11 cópia interrompida e retomada", async () => {
+        const origem = join(dir, "origem com espaço.bin");
+        const destino = join(dir, "destino com espaço", "arquivo.bin");
+        const bytes = Buffer.from("conteúdo para retomar\n".repeat(300));
+        const antigo = Buffer.from("arquivo anterior");
+        writeFileSync(origem, bytes);
+        mkdirSync(join(dir, "destino com espaço"));
+        writeFileSync(destino, antigo);
+        let urlAssinada = "";
+        let anexoId = "";
+        let cortar = true;
+        let primeiro = true;
+        let range = "";
+        const proxy = createServer(async (req, res) => {
+          try {
+            if (cortar) {
+              if (!primeiro) { res.statusCode = 503; res.end(); return; }
+              primeiro = false;
+              res.writeHead(200, { "Content-Length": bytes.length, Connection: "close" });
+              res.end(bytes.subarray(0, 1000));
+              return;
+            }
+            range = String(req.headers.range ?? "");
+            const devolvido = await fetch(urlAssinada, { headers: range ? { Range: range } : {} });
+            res.writeHead(devolvido.status, {
+              "Content-Length": devolvido.headers.get("content-length") ?? "0",
+              "Content-Range": devolvido.headers.get("content-range") ?? "",
+            });
+            res.end(Buffer.from(await devolvido.arrayBuffer()));
+          } catch { res.destroy(); }
+        });
+        await new Promise<void>((ok, falha) => {
+          proxy.once("error", falha);
+          proxy.listen(0, "127.0.0.1", ok);
+        });
+        try {
+          const addr = proxy.address();
+          assert.ok(addr && typeof addr !== "string");
+          const copiar = () => rpc("copiar_arquivo", { origem, destino, host_destino: host });
+          const baixar = (m: Quadro) => {
+            const url = /https?:\/\/[^'\s]+\/maquina\/u\?k=[a-f0-9]+&host=[a-z0-9-]+/.exec(m.cmd)?.[0];
+            assert.ok(url);
+            urlAssinada = url;
+            const cmd = m.cmd.replace(url, `http://127.0.0.1:${addr.port}/parcial`);
+            return new Promise<Saida>((resolve, reject) => {
+              execFile("/bin/sh", ["-c", cmd], { timeout: 8000, encoding: "utf8" }, (e, stdout, stderr) => {
+                if (e && typeof e.code !== "number") reject(e);
+                else resolve({ exit: Number(e?.code ?? 0), stdout, stderr });
+              });
+            });
+          };
+          const interrompida = await passos(maq, copiar(), shell, shell, (m) => {
+            anexoId = /\/maquina\/r\?id=([a-f0-9]+)/.exec(m.cmd)?.[1] ?? "";
+            return shell(m);
+          }, baixar);
+          f.check("#11 destino anterior fica intacto após falha do stream",
+            /tamanho no destino/.test(texto(interrompida)) && readFileSync(destino).equals(antigo), texto(interrompida));
+          cortar = false;
+          const retomada = await passos(maq, copiar(), shell, shell, baixar);
+          const dados = resultadoToolTeste(retomada);
+          const hash = createHash("sha256").update(bytes).digest("hex");
+          f.check("#11 repetir a cópia pede Range e publica tamanho e hash verificados",
+            range === "bytes=1000-" && readFileSync(destino).equals(bytes) &&
+            dados.bytes === bytes.length && dados.sha256 === hash && dados.conferido === true, { range, dados });
+          assert.ok(anexoId);
+          const enviar = () => rpc("enviar_para_maquina", { anexo_id: anexoId, destino: join(dir, "outro.bin") });
+          const semHash = await passos(maq, enviar(), () => ({ stdout: String(bytes.length) }));
+          const tamErrado = await passos(maq, enviar(), () => ({ stdout: `1\n${hash}` }));
+          f.check("#11 servidor rejeita resposta de destino com hash ausente ou tamanho divergente",
+            /sha256 no destino ausente/.test(texto(semHash)) && /tamanho no destino/.test(texto(tamErrado)),
+            [texto(semHash), texto(tamErrado)]);
+        } finally {
+          await new Promise<void>((resolve) => proxy.close(() => resolve()));
+        }
+      });
+
+      await caso("#14 bloco MCP de imagem", async () => {
+        const r = await rpc("analisar_imagem", { olhar: true, base64: png.toString("base64") });
+        const blocos = r.json?.result?.content ?? [];
+        const dados = resultadoToolTeste(r);
+        f.check("#14 visão entrega metadados no texto e bytes somente em image",
+          dados.olhar === true && dados.bytes === png.length && dados.visao?.mime === "image/png" &&
+          dados.visao?.base64 === undefined && !texto(r).includes(png.toString("base64")) &&
+          blocos.some((b: any) => b.type === "image" && b.mimeType === "image/png" && b.data === png.toString("base64")), texto(r));
+      });
+
+      await caso("#15 equivalência REST e MCP", async () => {
+        const pasta = join(dir, "pasta da sessão");
+        mkdirSync(pasta);
+        const sessao = "r2b";
+        const s = await passos(maq, rest("sessao", { acao: "abrir", nome: sessao, pasta, env: { CAMPO: "sessão" } }), shell);
+        assert.equal(s.json?.ok, true, s.texto);
+        const args = { cmd: 'printf "%s|%s" "$PWD" "$CAMPO"', sessao, env: { CAMPO: "chamada" }, timeout: 7 };
+        const viaMcp = await passos(maq, rpc("rodar_comando", args), shell);
+        const viaRest = await passos(maq, rest("rodar_comando", { ...args, host: "ignorar", tenant: "ignorar" }), shell);
+        f.check("#15 run REST aplica sessão e env do MCP",
+          viaRest.json?.stdout === `${pasta}|chamada` && viaRest.json?.stdout === resultadoToolTeste(viaMcp).stdout, viaRest.texto);
+        const bg = await passos(maq, rest("rodar_comando", { ...args, background: true }), ({ espera }) => {
+          assert.equal(espera, 7);
+          return { stdout: "INICIADO id=abc12345 pid=4321 log=/tmp/nexos_bg/abc12345.log" };
+        });
+        f.check("#15 run REST despacha background acompanhável", bg.json?.pid === 4321, bg.texto);
+        const caminho = join(pasta, "arquivo.txt");
+        writeFileSync(caminho, "ler pela API");
+        const ler = await passos(maq, rest("ler_arquivo", { caminho }), shell);
+        const acessoOp = await rest("ler_arquivo", { caminho, tenant: "teste" }, OPKEY);
+        const desconhecida = await rest("health", {});
+        f.check("#15 rota de tools usa o host da URL e respeita a conta inclusive para operador",
+          ler.json?.texto === "ler pela API" && acessoOp.status === 404 && desconhecida.status === 404,
+          [ler.texto, acessoOp.texto, desconhecida.status]);
+        const mudar = (permitida: boolean) => call("PUT", "/mcp/ferramentas", {
+          key: TESTKEY, corpo: { ferramenta: "ler_arquivo", permitida },
+        });
+        try {
+          assert.equal((await mudar(false)).status, 200);
+          const negadaRest = await rest("ler_arquivo", { caminho });
+          const negadaMcp = await rpc("ler_arquivo", { caminho });
+          f.check("#15 bloqueio por ferramenta vale nas duas portas", negadaRest.status === 403 && negadaMcp.status === 403,
+            [negadaRest.status, negadaMcp.status]);
+        } finally { assert.equal((await mudar(true)).status, 200); }
+      });
+
+      await caso("#17 veredito da operação e etapas de shell", async () => {
+        const nav = await passos(maq, rest("navegador", { acao: "clicar", seletor: "button" }),
+          () => ({ stdout: "1234" }), () => ({ stdout: "SINTAXE OK" }),
+          () => ({ stdout: '{"ok":false,"erro":"seletor não encontrado"}' }));
+        const reg = await call("GET", `/maquinas/log?host=${host}&limit=10`, { key: TESTKEY });
+        const rows: any[] = reg.json?.log ?? [];
+        f.check("#17 navegador marca falha de operação e conserva exit e veredito da etapa",
+          nav.json?.ok === false &&
+          rows.some((r) => r.origem === "rest:tool:navegador" && r.veredito === "falha" && r.cmd === "[tool] navegador") &&
+          rows.some((r) => r.origem === "rest:navegador" && r.veredito === "ok" && Number(r.exit) === 0 && /seletor/.test(r.stdout)),
+          rows.slice(0, 4));
+        const py = await toolTeste(OPKEY, "rodar_python", { codigo: "raise ValueError('falha estruturada r2b')" });
+        let logPy: any;
+        for (let i = 0; i < 10; i++) {
+          const log = await call("GET", "/maquinas/log?host=servidor&limit=10", { key: OPKEY });
+          logPy = log.json?.log?.find((r: any) => r.origem === "tool:rodar_python");
+          if (logPy?.veredito === "falha") break;
+          await dormir(50);
+        }
+        f.check("#17 retorno Python ok:false é falha no log sem shell",
+          resultadoToolTeste(py).ok === false && Number(logPy?.exit) === 1 && logPy?.veredito === "falha", logPy);
+      });
+
+      await caso("#18 limpeza após falha de envio", async () => {
+        const falhaEnvio = () => ({ exit: 9 });
+        const limpar = (m: Quadro) => {
+          assert.match(m.cmd, /rm -f --/);
+          return shell(m);
+        };
+        let arquivoTela = "";
+        const tela = await passos(maq, rpc("capturar_tela", {}), ({ cmd }) => {
+          arquivoTela = /\/tmp\/nexos_tela_[a-f0-9]+\.jpg/.exec(cmd)?.[0] ?? "";
+          assert.ok(arquivoTela);
+          temporarios.add(arquivoTela);
+          writeFileSync(arquivoTela, png);
+          return { stdout: "ok" };
+        }, falhaEnvio, limpar);
+        f.check("#18 capturar_tela limpa o temporário quando o envio falha",
+          tela.json?.result?.isError && !existsSync(arquivoTela), texto(tela));
+
+        let arquivo = "";
+        const print = (m: Quadro) => {
+          const carga = /ponte\.js capturar ([A-Za-z0-9+/=]+)/.exec(m.cmd)?.[1];
+          assert.ok(carga);
+          arquivo = JSON.parse(Buffer.from(carga, "base64").toString()).caminho;
+          assert.ok(arquivo);
+          temporarios.add(arquivo);
+          mkdirSync(join(arquivo, ".."), { recursive: true });
+          writeFileSync(arquivo, png);
+          return { stdout: JSON.stringify({ ok: true, arquivo, bytes: png.length }) };
+        };
+        const auto = await passos(maq, rpc("navegador", { acao: "capturar" }), print, falhaEnvio, limpar);
+        f.check("#18 navegador limpa captura automática quando o envio falha",
+          auto.json?.result?.isError && !existsSync(arquivo), texto(auto));
+        const caminho = join(dir, "guardar print.png");
+        const antes = maq.comandos.length;
+        const explicito = await passos(maq, rpc("navegador", { acao: "capturar", caminho }), print, falhaEnvio);
+        f.check("#18 caminho explícito fica intacto após falha de envio", explicito.json?.result?.isError &&
+          arquivo === caminho && readFileSync(caminho).equals(png) && maq.comandos.length === antes + 2, texto(explicito));
+      });
+
+      await caso("#19 timeout de métricas e estado", async () => {
+        for (const tool of ["metricas", "estado_maquina"]) {
+          await passos(maq, rpc(tool, { timeout: 7 }), ({ espera }) => {
+            f.check(`#19 ${tool} repassa o timeout ao cliente`, espera === 7, espera);
+            return { exit: -124 };
+          });
+        }
+      });
+
+      await caso("#20 rede sem diagnóstico do subprocesso", async () => {
+        const dns = await passos(maq, rpc("rede", { acao: "dns", alvo: "sem-resposta.invalid" }), () => ({ exit: 2 }));
+        const tracado = await passos(maq, rpc("rede", { acao: "tracado", alvo: "192.0.2.1" }), () => ({ exit: 1 }));
+        f.check("#20 DNS vazio distingue ausência de resposta e erro genérico traz ação e alvo",
+          /dns.*sem-resposta\.invalid.*exit=2.*sem resposta/.test(texto(dns)) &&
+          /tracado.*192\.0\.2\.1.*exit=1.*não emitiu diagnóstico/.test(texto(tracado)), [texto(dns), texto(tracado)]);
+      });
+
+      await caso("#22 e #23 catálogo e vocabulário", async () => {
+        const r = await call("POST", "/mcp", { key: TESTKEY, corpo: { jsonrpc: "2.0", id: 1, method: "tools/list" } });
+        const ferramentas: any[] = r.json?.result?.tools ?? [];
+        const tool = (name: string) => ferramentas.find((t) => t.name === name);
+        for (const [nome, filtro, limite] of [["buscar_arquivos", "nome", 200], ["grep_remoto", "glob", 100]] as const) {
+          const props = tool(nome)?.inputSchema?.properties;
+          f.check(`#22 ${nome} orienta reduzir escopo e explica limite de resultados`,
+            /menor subárvore/.test(tool(nome)?.description) && props?.timeout?.description.includes(filtro) &&
+            props?.max_resultados?.description.includes(`padrao ${limite}`) && /percorrer toda/.test(props?.max_resultados?.description), props);
+        }
+        const gui = await passos(win, rpc("gui", { acao: "teclas", teclas: "ctrl+end" }, hostWin), ({ cmd }) => {
+          assert.match(decPs(cmd), /keybd_event\(35,0,0/);
+          return { stdout: Buffer.from("TECLAS ctrl+end").toString("base64") };
+        });
+        f.check("#23 GUI publica end e despacha o mesmo código de fim",
+          /'end'/.test(tool("gui")?.inputSchema?.properties?.teclas?.description) && resultadoToolTeste(gui).ok, texto(gui));
+        const schema = tool("git_remoto")?.inputSchema?.properties?.path?.anyOf;
+        const repo = join(dir, "repo com espaço");
+        const init = await passos(maq, rpc("git_remoto", { acao: "init", repo }), shell);
+        assert.equal(resultadoToolTeste(init).ok, true, texto(init));
+        const paths = ["primeiro arquivo.txt", "segundo arquivo.txt"];
+        paths.forEach((p) => writeFileSync(join(repo, p), p));
+        const add = await passos(maq, rpc("git_remoto", { acao: "add", repo, path: paths }), shell);
+        const stage = execFileSync("git", ["-C", repo, "diff", "--cached", "--name-only"], { encoding: "utf8" }).trim().split("\n");
+        f.check("#23 Git anuncia string e lista e aceita caminhos com espaços", schema?.[0]?.type === "string" &&
+          schema?.[1]?.type === "array" && schema?.[1]?.items?.type === "string" &&
+          resultadoToolTeste(add).ok && paths.every((p) => stage.includes(p)), [texto(add), stage]);
+      });
+    } finally {
+      for (const maq of maquinas.values()) maq.ws.terminate();
+      for (const nome of [host, hostWin])
+        await caso(`limpar máquina ${nome}`, async () => {
+          const r = await call("DELETE", `/maquinas/${nome}`, { key: TESTKEY });
+          assert.ok(r.status === 200 || r.status === 404, r.texto);
+        });
+      for (const arquivo of temporarios) rmSync(arquivo, { force: true });
+      rmSync(dir, { recursive: true, force: true });
+    }
+    f.fechar("v3.102 revisão — uso e ajustes");
   });
 
   await bloco(t, "freio de força bruta (último: bloqueia o IP)", async () => {
