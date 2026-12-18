@@ -35,6 +35,7 @@ const os = require("node:os");
 const http = require("node:http");
 const https = require("node:https");
 const crypto = require("node:crypto");
+const { pipeline } = require("node:stream");
 const { spawn, spawnSync } = require("node:child_process");
 
 const EH_WIN = process.platform === "win32";
@@ -668,6 +669,7 @@ const PAINEL_HTML = "<!doctype html><html lang=pt-br><head><meta charset=utf-8>"
 "var a=e.atualizacao,u=document.getElementById('up'),w=document.getElementById('wrapbar'),f=document.getElementById('fill');" +
 "w.hidden=!(a&&(a.fase==='baixando'||a.fase==='trocando'));" +
 "if(a&&a.fase==='baixando'){u.textContent=a.de+' → '+a.para+' · Baixando '+a.mb+' MB de '+a.total_mb+' MB ('+a.pct+'%) · '+a.velocidade+' MB/s';f.style.width=a.pct+'%';}" +
+"else if(a&&a.fase==='fila'){u.textContent=a.de+' → '+a.para+' · Aguardando a vez na fila para baixar…';}" +
 "else if(a&&a.fase==='trocando'){u.textContent=a.de+' → '+a.para+' · Download concluído, trocando o programa';f.style.width='100%';}" +
 "else if(a&&a.fase==='reiniciando'){u.textContent='Reabrindo na versão '+a.para;}" +
 "else u.textContent='Versão em uso: '+e.versao+' · Atualização automática';" +
@@ -844,11 +846,17 @@ function conectar() {
 
 /* ---------------- auto-update ---------------- */
 function baixar(para, urlBaixa) {
+  let avisoFila;
   return new Promise((res, rej) => {
     const mod = urlBaixa.startsWith("http:") ? http : https;
-    const arq = fs.createWriteStream(para);
+    // v3.101: o servidor segura a conexão em silêncio até liberar uma vaga para baixar.
+    avisoFila = setTimeout(() => {
+      setAtualizacao({ fase: "fila" });
+      log("aguardando a vez na fila do download");
+    }, 6000);
     mod
       .get(urlBaixa, (r) => {
+        clearTimeout(avisoFila);
         if (r.statusCode >= 300 && r.statusCode < 400 && r.headers.location) {
           r.resume();
           return baixar(para, new URL(r.headers.location, urlBaixa).toString()).then(res, rej);
@@ -857,11 +865,17 @@ function baixar(para, urlBaixa) {
           r.resume();
           return rej(new Error("http " + r.statusCode));
         }
+        const arq = fs.createWriteStream(para);
         // progresso visível (janela do duplo clique + log): % a cada 5%, MB e velocidade
         const total = Number(r.headers["content-length"] || 0);
         const t0 = Date.now();
         let feito = 0;
         let ultimo = 0; // último valor publicado (pct, ou bytes se não houver total)
+        r.once("data", () => {
+          if (estado.atualizacao && estado.atualizacao.fase === "fila") {
+            setAtualizacao({ fase: "baixando", total_mb: total ? (total / 1048576).toFixed(1) : "?" });
+          }
+        });
         r.on("data", (chunk) => {
           feito += chunk.length;
           const passo = total ? Math.floor((feito * 100) / total) >= ultimo + 5 : feito - ultimo >= 2_000_000;
@@ -873,17 +887,14 @@ function baixar(para, urlBaixa) {
           logTela("download: " + mb + " MB" + de + " · " + (feito / 1048576 / s).toFixed(1) + " MB/s");
           setAtualizacao({ para: destinoVersao || "?", fase: "baixando", pct: ultimo, mb, total_mb: total ? (total / 1048576).toFixed(1) : "?", velocidade: (feito / 1048576 / s).toFixed(1) });
         });
-        r.pipe(arq);
-        arq.on("finish", () => {
-          arq.close(() => {
-            log("download concluído: " + (feito / 1048576).toFixed(1) + " MB em " + ((Date.now() - t0) / 1000).toFixed(1) + " s — trocando arquivo");
-            res();
-          });
+        pipeline(r, arq, (erro) => {
+          if (erro) return rej(erro);
+          log("download concluído: " + (feito / 1048576).toFixed(1) + " MB em " + ((Date.now() - t0) / 1000).toFixed(1) + " s — trocando arquivo");
+          res();
         });
       })
       .on("error", rej);
-    arq.on("error", rej);
-  });
+  }).finally(() => clearTimeout(avisoFila));
 }
 
 /* carência de update: versão que já falhou nesta máquina não é tentada de novo por
@@ -1096,6 +1107,7 @@ async function verificarAtualizacao() {
   } catch (e) {
     if (tmpArq) { try { fs.unlinkSync(tmpArq); } catch { /* já foi */ } }
     if (destinoVersao) registrarFalha(destinoVersao);
+    if (estado.atualizacao && estado.atualizacao.fase === "fila") setAtualizacao({ fase: null });
     log("atualização: " + e.message + (destinoVersao ? " — não repito por 30 min" : "") + " (sigo na versão atual)");
   } finally {
     atualizando = false;
