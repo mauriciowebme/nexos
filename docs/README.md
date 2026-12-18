@@ -19,7 +19,7 @@ O que vai onde (lugares canônicos da casa — padrão `organizacao-documentacao
 
 | Arquivo | Assunto | Linhas |
 |---|---|---|
-| `proximos-passos.md` | **só o aberto**: fila T### zerada (restam a medição do Landlock e a ideia da suíte no caminho Windows) + **as 10 releases no ar** (3.99.0 → 3.92.0) + a 3.100.0 em publicação + nota de fila + ideias não numeradas. Tarefa concluída e release mais antiga saem daqui e vivem no `git log` (limpeza de 10/12) | 85 |
+| `proximos-passos.md` | **só o aberto**: fila T### zerada (restam a medição do Landlock e a ideia da suíte no caminho Windows) + **as 10 releases no ar** (3.100.0 → 3.92.1) + nota de fila + ideias não numeradas. Tarefa concluída e release mais antiga saem daqui e vivem no `git log` (limpeza de 10/12) | 41 |
 | `testes.md` | contrato da suíte do nexos (ponteiro para `suite-de-testes`) — **64 blocos / 1048 checagens**, corrida em **duas metades** por `SO_BLOCOS`, cada uma precedida de `up-test.sh` e com o env carregado DEPOIS da subida (a corrida inteira já coube em 517 s em 11/12, mas senta no osso do teto de 600 s: dividir é o seguro) | 360 |
 | `mcp.md` | os três papéis do nexos (agente, central de memória, servidor MCP) e o protocolo de `POST /mcp` (o contrato do auto-update do cliente fica no `README.md` da raiz, §`GET /maquina/atualizacao`) | 205 |
 | `analises/2026-11-04-referencia-deepseek-harness.md` | referência da casa para medidor de contexto, velocidade de escrita e compactação, lida no código do DeepSeek Harness | 112 |
