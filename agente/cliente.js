@@ -34,10 +34,18 @@ const path = require("node:path");
 const os = require("node:os");
 const http = require("node:http");
 const https = require("node:https");
+const crypto = require("node:crypto");
 const { spawn, spawnSync } = require("node:child_process");
 
 const EH_WIN = process.platform === "win32";
 const VERSAO_CLIENTE = process.env.NEXOS_CLIENTE_VERSAO || process.env.MINIRAG_CLIENTE_VERSAO || "dev";
+/* v3.100: versão do CLIENTE, separada da versão do PRODUTO (que é a acima, assada no build por
+ * tabela). O auto-update obedece a este número — o servidor responde `versao_cliente` e
+ * `agente/cliente.js` é o único lugar que o justifica. O carimbo do produto continua no aperto
+ * de mão e na tela porque é o que o dono lê no painel. Sem este número embutido (rodar
+ * `node cliente.js` no repo, ou binário mais velho que a própria mudança) o cliente cai no
+ * comportamento antigo e compara a versão do produto, como sempre fez. */
+const VERSAO_BUILD = process.env.NEXOS_CLIENTE_VERSAO_BUILD || "build-dev";
 
 const argv = process.argv.slice(2);
 function flag(nome, padrao) {
@@ -376,6 +384,13 @@ const estado = {
   negado: null,
   negado_local: false,
   atualizacao: null,
+  /* v3.100: última vez que o auto-update CONFERIU (não quando baixou). A tela usa isto para
+     dizer "conferido há Xs" em vez de mostrar barra de progresso de um download que não veio. */
+  conferido_em: null,
+  conferido_para: null,
+  /* v3.100: resultado da última conferência de update, em campo próprio — a tela mostra
+     "conferido, nada a baixar" sem ter que interpretar texto de log. */
+  conferencia: null,
   comandos: [],
 };
 const ouvintes = new Set();
@@ -588,33 +603,45 @@ function fecharJanelasNexos() {
 const PAINEL_HTML = "<!doctype html><html lang=pt-br><head><meta charset=utf-8>" +
 "<meta name=viewport content='width=device-width,initial-scale=1'>" +
 "<title>nexos · cliente</title><style>" +
-":root{color-scheme:dark}*{box-sizing:border-box}body{margin:0;font:14px/1.45 system-ui,Segoe UI,Roboto,sans-serif;background:radial-gradient(1200px 600px at 70% -10%,#123 0,#0b1020 55%,#090d18 100%);color:#dbe4f3;min-height:100vh}" +
-"header{display:flex;align-items:center;gap:12px;padding:18px 22px;border-bottom:1px solid #1c2740}" +
-"header .logo{font-size:22px}h1{font-size:16px;margin:0;font-weight:600}header .dir{margin-left:auto;font-size:12px;color:#8fa1c0;text-align:right}" +
-"main{display:grid;grid-template-columns:repeat(auto-fit,minmax(320px,1fr));gap:14px;padding:18px 22px;max-width:1100px}" +
-"section{background:#10182bcc;border:1px solid #1e2a47;border-radius:14px;padding:14px 16px}" +
-"h2{font-size:12px;text-transform:uppercase;letter-spacing:.08em;color:#8fa1c0;margin:0 0 10px}" +
-".dot{display:inline-block;width:10px;height:10px;border-radius:50%;margin-right:8px;background:#666}" +
+":root{color-scheme:dark}*{box-sizing:border-box}body{margin:0;font:13px/1.4 system-ui,Segoe UI,Roboto,sans-serif;background:radial-gradient(1200px 600px at 70% -10%,#123 0,#0b1020 55%,#090d18 100%);color:#dbe4f3;min-height:100vh}" +
+"header{display:flex;align-items:center;gap:10px;padding:10px 18px;border-bottom:1px solid #1c2740}" +
+"header .logo{width:18px;height:18px;flex:none}h1{font-size:14px;margin:0;font-weight:600}header .dir{margin-left:auto;font-size:11.5px;color:#8fa1c0;text-align:right}" +
+"main{display:grid;grid-template-columns:repeat(auto-fit,minmax(300px,1fr));gap:10px;padding:12px 18px;max-width:1100px;margin:0 auto}" +
+"section{background:#10182bcc;border:1px solid #1e2a47;border-radius:12px;padding:10px 14px}" +
+"h2{font-size:10.5px;text-transform:uppercase;letter-spacing:.08em;color:#8fa1c0;margin:0 0 6px}" +
+".dot{display:inline-block;width:9px;height:9px;border-radius:50%;margin-right:7px;background:#666}" +
 ".dot.on{background:#3ddc84;box-shadow:0 0 10px #3ddc8480}.dot.off{background:#ff5d5d;box-shadow:0 0 10px #ff5d5d80}.dot.meio{background:#f0b429}" +
-".linha{display:flex;align-items:center;gap:8px;font-size:15px}" +
-".sub{color:#8fa1c0;font-size:12px;margin-top:6px}" +
-".grade{display:grid;grid-template-columns:1fr 1fr;gap:6px 14px;font-size:13px}.k{color:#8fa1c0}.v{font-weight:600;word-break:break-all}" +
-".bar{height:10px;background:#1c2740;border-radius:6px;overflow:hidden;margin-top:10px}.bar i{display:block;height:100%;width:0%;background:linear-gradient(90deg,#4f8cff,#3ddc84);transition:width .3s}" +
-"table{width:100%;border-collapse:collapse;font-size:13px}td,th{padding:4px 6px;text-align:left;border-bottom:1px solid #1c2740}th{color:#8fa1c0;font-weight:500;font-size:12px}" +
-".ok{color:#3ddc84}.ruim{color:#ff5d5d}pre{margin:0;max-height:260px;overflow:auto;background:#0a0f1e;border-radius:8px;padding:10px;font-size:11.5px;color:#aebcd8;white-space:pre-wrap;word-break:break-word}" +
-"footer{padding:10px 22px 18px;font-size:11px;color:#5f6f90}" +
+".linha{display:flex;align-items:center;gap:7px;font-size:14px}" +
+".sub{color:#8fa1c0;font-size:11.5px;margin-top:3px}" +
+".grade{display:grid;grid-template-columns:1fr 1fr;gap:2px 12px;font-size:12px}.k{color:#8fa1c0}.v{font-weight:600;word-break:break-all}" +
+".bar{height:8px;background:#1c2740;border-radius:6px;overflow:hidden;margin-top:8px}.bar i{display:block;height:100%;width:0%;background:linear-gradient(90deg,#4f8cff,#3ddc84);transition:width .3s}" +
+".atv{grid-column:1/-1}.atv-h{display:flex;align-items:center;justify-content:space-between;gap:10px;margin-bottom:6px}.atv-h h2{margin:0}" +
+".tabs{display:flex;gap:2px;background:#0a0f1e;border:1px solid #1e2a47;border-radius:8px;padding:2px}" +
+".tab{font:inherit;font-size:11.5px;color:#8fa1c0;background:transparent;border:0;border-radius:6px;padding:3px 10px;cursor:pointer}" +
+".tab[aria-selected=true]{background:#1c2740;color:#dbe4f3;font-weight:600}" +
+".atv-box{height:168px;overflow:auto;overscroll-behavior:contain}.atv-box[hidden]{display:none}" +
+"table{width:100%;border-collapse:collapse;font-size:12px}td,th{padding:3px 6px;text-align:left;border-bottom:1px solid #1c2740}th{color:#8fa1c0;font-weight:500;font-size:11px;position:sticky;top:0;background:#10182b}" +
+".ok{color:#3ddc84}.ruim{color:#ff5d5d}pre{margin:0;background:#0a0f1e;border-radius:8px;padding:8px 10px;font-size:11px;color:#aebcd8;white-space:pre-wrap;word-break:break-word}" +
+"footer{padding:4px 18px 12px;font-size:10.5px;color:#5f6f90;text-align:center}" +
 "</style></head><body>" +
-"<header><span class=logo>🛰️</span><h1>nexos — cliente da máquina</h1><div class=dir id=dir></div></header>" +
+"<header><svg class=logo viewBox='0 0 20 20' aria-hidden='true'><circle cx='10' cy='10' r='3' fill='#4f8cff'/><circle cx='10' cy='10' r='7.5' fill='none' stroke='#3ddc84' stroke-width='1.2' opacity='.7'/></svg><h1>nexos — cliente da máquina</h1><div class=dir id=dir></div></header>" +
 "<main>" +
 "<section><h2>Conexão</h2><div class=linha><i class='dot off' id=dot></i><b id=ctxt>carregando…</b></div><div class=sub id=quando></div><div class=sub id=negado style='color:#ff8d8d'></div></section>" +
 "<section><h2>Máquina</h2><div class=grade id=mach></div></section>" +
-"<section><h2>Atualização</h2><div id=up>—</div><div class=bar id=wrapbar style=display:none><i id=fill></i></div></section>" +
-"<section style=grid-column:1/-1><h2>Últimos comandos recebidos</h2><table><thead><tr><th>hora</th><th>rótulo</th><th>exit</th><th>bytes</th></tr></thead><tbody id=cms><tr><td colspan=4 style=color:#5f6f90>nada ainda</td></tr></tbody></table></section>" +
-"<section style=grid-column:1/-1><h2>Log — um arquivo, últimos 30 dias</h2><pre id=lg></pre></section>" +
+"<section><h2>Atualização</h2><div class=sub id=up style='margin-top:0'>—</div><div class=bar id=wrapbar style=display:none><i id=fill></i></div></section>" +
+"<section class=atv><div class=atv-h><h2>Atividade</h2><div class=tabs role=tablist aria-label='Atividade'>" +
+"<button class=tab role=tab aria-selected=true aria-controls=pane-comandos id=tb-comandos>Comandos</button>" +
+"<button class=tab role=tab aria-selected=false aria-controls=pane-log id=tb-log>Log</button></div></div>" +
+"<div class=atv-box id=pane-comandos role=tabpanel aria-labelledby=tb-comandos><table><thead><tr><th>hora</th><th>rótulo</th><th>exit</th><th>bytes</th></tr></thead><tbody id=cms><tr><td colspan=4 style='color:#5f6f90'>nada ainda</td></tr></tbody></table></div>" +
+"<div class=atv-box id=pane-log role=tabpanel aria-labelledby=tb-log hidden><pre id=lg></pre></div>" +
+"</section>" +
 "</main><footer>Página local deste cliente (só este computador a enxerga). A janela de terminal continua funcionando por baixo.</footer>" +
 "<script>" +
 "function hora(s){return s? new Date(s).toLocaleTimeString('pt-BR'):''}" +
 "function tempoDaUltima(e){if(!ultimo.host||!e.ultima_tentativa)return'';var s=Math.max(0,Math.round((Date.now()-new Date(e.ultima_tentativa))/1000));return 'última tentativa há '+s+'s — o programa continua tentando sozinho'}" +
+"function aba(q){var c=document.getElementById('tb-comandos'),l=document.getElementById('tb-log'),pc=document.getElementById('pane-comandos'),pl=document.getElementById('pane-log');" +
+"c.setAttribute('aria-selected',q==='comandos');l.setAttribute('aria-selected',q==='log');pc.hidden=q!=='comandos';pl.hidden=q!=='log';if(q==='log'){pl.scrollTop=pl.scrollHeight;}}" +
+"document.getElementById('tb-comandos').onclick=function(){aba('comandos');};document.getElementById('tb-log').onclick=function(){aba('log');};" +
 "function apply(e){" +
 "var d=document.getElementById('dot');d.className='dot '+(e.online?'on':'off');" +
 "document.getElementById('ctxt').textContent=e.online?'ONLINE no nexos':'desconectado — reconecta sozinho';" +
@@ -634,7 +661,7 @@ const PAINEL_HTML = "<!doctype html><html lang=pt-br><head><meta charset=utf-8>"
 "var t=document.getElementById('cms'),L=(e.comandos||[]).slice(0,15);" +
 "if(L.length){t.innerHTML='';for(var i=0;i<L.length;i++){var c=L[i],tr=document.createElement('tr');" +
 "tr.innerHTML='<td>'+hora(c.ts)+'</td><td>'+c.rotulo+'</td><td class=\"'+(c.exit===0?'ok':'ruim')+'\">'+c.exit+'</td><td>'+c.bytes+'</td>';t.appendChild(tr);}}}" +
-"function logAppend(l){var lg=document.getElementById('lg');var e=lg.textContent?lg.textContent.split(String.fromCharCode(10)):[];e.push(l);if(e.length>200)e.splice(0,e.length-200);lg.textContent=e.join(String.fromCharCode(10));lg.scrollTop=lg.scrollHeight;}" +
+"function logAppend(l){var lg=document.getElementById('lg');var e=lg.textContent?lg.textContent.split(String.fromCharCode(10)):[];e.push(l);if(e.length>200)e.splice(0,e.length-200);lg.textContent=e.join(String.fromCharCode(10));var b=document.getElementById('pane-log');b.scrollTop=b.scrollHeight;}" +
 "var es,ultimo={};" +
 "setInterval(function(){if(!ultimo.host||ultimo.online)return;document.getElementById('quando').textContent=tempoDaUltima(ultimo);},1000);" +
 "function liga(){es=new EventSource('/evento');es.onmessage=function(x){try{var o=JSON.parse(x.data);" +
@@ -645,7 +672,7 @@ const PAINEL_HTML = "<!doctype html><html lang=pt-br><head><meta charset=utf-8>"
 "else if(o.tipo==='comando'&&o.comando&&ultimo.host){ultimo.comandos=[o.comando].concat(ultimo.comandos||[]).slice(0,15);apply(ultimo);}" +
 "if(o.tipo==='log')logAppend(o.linha);}catch(e3){}};es.onerror=function(){try{es.close();}catch(e2){};setTimeout(liga,3000);};}liga();" +
 "var lg0=document.getElementById('lg'),tent=0;" +
-"function puxar(){fetch('/api/estado',{cache:'no-store'}).then(function(r){return r.json()}).then(function(j){tent=0;apply(j);lg0.textContent=j.log||'';}).catch(function(){tent++;if(tent>2)document.getElementById('ctxt').textContent='sem resposta do programa local — tentando de novo…';setTimeout(puxar,2000);});}puxar();" +
+"function puxar(){fetch('/api/estado',{cache:'no-store'}).then(function(r){return r.json()}).then(function(j){tent=0;apply(j);lg0.textContent=j.log||'';var pb=document.getElementById('pane-log');pb.scrollTop=pb.scrollHeight;}).catch(function(){tent++;if(tent>2)document.getElementById('ctxt').textContent='sem resposta do programa local — tentando de novo…';setTimeout(puxar,2000);});}puxar();" +
 "</script></body></html>";
 /* ---------------- websocket (nativo do Node — SEA sem dependência) ---------------- */
 let ws = null;
@@ -654,6 +681,7 @@ let atualizando = false;
 let destinoVersao = null;
 let tmpArq = null; // arquivo .novo da tentativa em curso (apagado se falhar)
 let falhouPara = null; // versão cujo update já falhou neste processo (não rebaixa em loop)
+let ignoradoPara = null; // v3.100: versão cujo binário é byte a byte o meu (não repito a leitura)
 let ultimaTentativa = 0; // epoch do último "conectando" (medida do vigia)
 let proximaJanela = 0; // epoch em que o backoff marcou a próxima tentativa
 let vigiaSoquete = () => null; // devolve o soquete ABERTO atual, ou null
@@ -850,6 +878,7 @@ function baixar(para, urlBaixa) {
 const CARENCIA_MS = 30 * 60 * 1000;
 function podeTentar(versao) {
   if (falhouPara === versao) return false;
+  if (ignoradoPara === versao) return false; // já conferi: os bytes são os meus
   const t = lerConf().tentou;
   return !(t && t.para === versao && Date.now() - Number(t.ts || 0) < CARENCIA_MS);
 }
@@ -886,26 +915,150 @@ function trocarExe(eu, tmp, para) {
   }
 }
 
+/* v3.100: sha256 do MEU executável SEM o rodapé de chave. O servidor publica o binário
+ * genérico e a rota de auto-update serve exatamente esses bytes; a chave é o único acréscimo,
+ * colado por mim no temporário antes da troca (v3.99). Comparado com `binario[<plat>].sha256`
+ * do /maquina/atualizacao, isto responde "o arquivo que eu já tenho É o publicado" — e nenhuma
+ * máquina baixa ~100 MB porque um número de versão subiu sem o arquivo mudar. */
+function minhaAssinatura() {
+  return new Promise((res) => {
+    let fd;
+    try {
+      fd = fs.openSync(process.execPath, "r");
+      const st = fs.fstatSync(fd);
+      let util = st.size;
+      const cauda = Math.min(8192, st.size);
+      const b = Buffer.alloc(cauda);
+      fs.readSync(fd, b, 0, cauda, st.size - cauda);
+      if (b.slice(-4).toString("ascii") === "MRQK") {
+        const len = b.readUInt32BE(b.length - 8);
+        if (len > 0 && len <= cauda - 8) util = st.size - 8 - len; // desconta a chave colada
+      }
+      const h = crypto.createHash("sha256");
+      const bloco = Buffer.alloc(4 * 1024 * 1024);
+      let andou = 0;
+      while (andou < util) {
+        const n = fs.readSync(fd, bloco, 0, Math.min(bloco.length, util - andou), andou);
+        if (!n) break;
+        h.update(bloco.subarray(0, n));
+        andou += n;
+      }
+      res(h.digest("hex"));
+    } catch {
+      res(null); // sem assinatura o cliente decide só pela versão, como antes
+    } finally {
+      if (fd !== undefined) { try { fs.closeSync(fd); } catch { /* já fechado */ } }
+    }
+  });
+}
+
+/* v3.100: evita repetir a mesma linha de "conferido" no log a cada minuto. Muda quando o alvo
+ * muda OU quando a conferência termina sem baixar nada — assim um servidor que publicar uma
+ * versão nova volta a anunciar, e o teste não fica preso numa linha de boot anterior. */
+let conferidoAnunciado = null;
+
 async function verificarAtualizacao() {
   if (VERSAO_CLIENTE === "dev" || atualizando) return; // dev não se auto-atualiza; sem reentrância
   atualizando = true;
   try {
     const r = await fetch(new URL("/maquina/atualizacao", base).toString(), { signal: AbortSignal.timeout(10000) });
-    if (!r.ok) return;
-    const j = await r.json();
+    let j = null;
+    try { j = await r.json(); } catch { /* resposta que não é JSON: o carimbo abaixo registra a tentativa */ }
+    /* O carimbo entra antes do `if (!r.ok)`: uma resposta 500 é uma conferência que aconteceu,
+     * e é exatamente ela que a tela do dono precisa ver (em vez de "conferido: nunca"). */
+    estado.conferido_em = new Date().toISOString();
+    /* v3.100: `||` aqui era um bug de leitura: servidor velho responde `versao_cliente:""`
+       (campo existe, vazio) e a tela mostraria a versão do produto como se o servidor já
+       tivesse migrado. Só usa o fallback quando o campo não existe de todo. */
+    estado.conferido_para = j?.versao_cliente ?? j?.versao ?? null;
+    estado.conferencia = { para: estado.conferido_para, resultado: "conferindo" };
+    /* v3.100: cada saída daqui deixa um resultado legível no estado. Antes, um `return` mudo
+       deixava a tela em "conferindo" para sempre — e foi assim que a checagem de
+       compatibilidade parecia travada sem dizer por quê. */
+    if (!r.ok) { estado.conferencia = { para: estado.conferido_para, resultado: "servidor-recusou", http: r.status }; return; }
     const meuPlat = EH_WIN ? "win" : "linux";
-    if (!j.cliente || !j.cliente[meuPlat] || !j.versao) return;
+    if (!j.cliente || !j.cliente[meuPlat] || !j.versao) {
+      estado.conferencia = { para: estado.conferido_para, resultado: "servidor-sem-binario" };
+      return;
+    }
     const maisNovo = (a, b) => {
       const pa = String(a).split(".").map(Number);
       const pb = String(b).split(".").map(Number);
       for (let i = 0; i < 3; i++) if ((pa[i] || 0) !== (pb[i] || 0)) return (pa[i] || 0) > (pb[i] || 0);
       return false;
     };
-    if (!maisNovo(j.versao, VERSAO_CLIENTE)) { if (estado.atualizacao && estado.atualizacao.fase !== "reiniciando") estado.atualizacao = null; return; }
-    if (!podeTentar(j.versao)) { log("atualização para " + j.versao + " já falhou há pouco — não repito o download por 30 min"); return; }
-    destinoVersao = j.versao;
+    /* v3.100: a régua é a VERSÃO DO CLIENTE, não a do produto. O exe guardava só a do produto,
+       então qualquer release — painel, banco, uma linha de doc — mandava cada máquina baixá-lo:
+       das 168 releases da casa, 141 não tocaram uma linha deste arquivo. `j.versao_cliente` e
+       `VERSAO_BUILD` entram juntos no jogo; servidor sem o campo, ou cliente sem build embutido,
+       seguem comparando a versão do produto como sempre fizeram. */
+    const porBuild = VERSAO_BUILD !== "build-dev" && !!j.versao_cliente;
+    const alvo = porBuild ? j.versao_cliente : j.versao;
+    const minha = porBuild ? VERSAO_BUILD : VERSAO_CLIENTE;
+    if (!maisNovo(alvo, minha)) {
+      /* v3.100: "estou em dia" também é notícia — sem esta linha a tela fica muda e ninguém
+         sabe se o auto-update está vivo ou quebrado (foi às cegas que a checagem de
+         compatibilidade falhou na primeira vez). `conferido` só sai quando a conferência
+         TERMINOU; loga no máximo uma vez por alvo, para não escrever a cada minuto. */
+      estado.conferencia = { para: alvo, resultado: "em-dia", minha };
+      if (conferidoAnunciado !== alvo) {
+        log(`auto-update: conferido — servidor pede cliente ${alvo}, eu tenho ${minha}; nada a baixar`);
+        conferidoAnunciado = alvo;
+      }
+      if (estado.atualizacao && estado.atualizacao.fase !== "reiniciando") estado.atualizacao = null;
+      return;
+    }
+    if (!podeTentar(alvo)) {
+      /* Segunda conferência seguida: `ignoradoPara` já provou que os bytes são meus, então o
+         resultado continua "mesmos-bytes" — não pode voltar para "conferindo". */
+      estado.conferencia = ignoradoPara === alvo
+        ? { para: alvo, resultado: "mesmos-bytes", minha }
+        : { para: alvo, resultado: "adiado", minha };
+      log("atualização para " + alvo + " já falhou há pouco — não repito o download por 30 min");
+      return;
+    }
+    /* A versão anunciou novidade; os bytes dizem se a novidade é PARA MIM. Leio o meu exe sem o
+       rodapé de chave e comparo com o publicado — se são os mesmos, não há download de 100 MB. */
+    const publicado = j.binario && j.binario[meuPlat];
+    if (publicado && publicado.sha256) {
+      /* A leitura do MEU exe (120 MB) acontece com `atualizando = true`, que segura o laço de
+       * conexão (linha 709) e o vigia (linha 1066). Sem entregar o resto do tick, o open do
+       * WebSocket fica preso no mesmo round e a máquina só aparece online quando a leitura
+       * acaba — foi o que o teste mediu no caminho de compatibilidade (27 s de tela offline). */
+      await new Promise((res) => setImmediate(res));
+      const meu = await minhaAssinatura();
+      if (meu && meu === publicado.sha256) {
+        ignoradoPara = alvo;
+        estado.conferencia = { para: alvo, resultado: "mesmos-bytes", minha };
+        /* v3.100: bytes iguais não é motivo para baixar 119 MB — mas se este arquivo perdeu o
+           rodapé da chave (cópia feita sem ela, update antigo), recoloco a chave do conf AQUI,
+           sem rede. É o que mantém o exe copiável sem pagar download por isso. */
+        const chaveGuardada = chaveDoCliente();
+        if (chaveGuardada && lerChaveEmbutida() !== chaveGuardada) {
+          /* Linux não deixa abrir para escrita o executável EM EXECUÇÃO (ETXTBSY). Então a chave
+             vai numa CÓPIA, e a cópia toma o lugar do arquivo (renomear um exe rodando é
+             permitido) — mesmo caminho que o update usa, só que sem baixar 119 MB. */
+          const copia = process.execPath + ".chave";
+          try {
+            fs.copyFileSync(process.execPath, copia);
+            fs.chmodSync(copia, 0o755);
+            if (assarChave(copia, chaveGuardada)) {
+              const posto = trocarExe(process.execPath, copia, VERSAO_CLIENTE);
+              log("a chave do cliente não estava no meu exe — recolei numa cópia e troquei o arquivo, sem baixar nada (" + posto.split(/[\\/]/).pop() + ")");
+            } else { try { fs.unlinkSync(copia); } catch { /* já foi */ } }
+          } catch (e) {
+            try { fs.unlinkSync(copia); } catch { /* já foi */ }
+            log("aviso: não consegui recolar a chave sem baixar (" + e.message + ") — a cópia deste exe vai precisar de download");
+          }
+        }
+        log("auto-update: o binário que o servidor publica (" + Math.round(publicado.bytes / 1048576) + " MB) são os MESMOS bytes que eu já tenho — não baixo (versão do cliente " + minha + " → " + alvo + ")");
+        conferidoAnunciado = null; // a conferência terminou: se o servidor publicar outro alvo, anuncio de novo
+        return;
+      }
+    }
+    destinoVersao = alvo; // o que entra na carência de 30 min se o download estourar
     setAtualizacao({ para: j.versao, fase: "baixando", pct: 0, mb: "0", total_mb: "?", velocidade: "0" });
-    log("atualizando cliente: " + VERSAO_CLIENTE + " → " + j.versao);
+    log("atualizando cliente: produto " + VERSAO_CLIENTE + " (cliente " + minha + ") → produto " + j.versao + " (cliente " + (j.versao_cliente || "antigo") + ")");
     const eu = process.execPath;
     const tmp = eu + ".novo";
     tmpArq = tmp;
@@ -919,7 +1072,7 @@ async function verificarAtualizacao() {
       log("aviso: atualizei SEM chave (este cliente não guarda chave) — copiar este exe exigirá download novo");
     }
     setAtualizacao({ fase: "trocando", pct: 100 });
-    const novoExe = trocarExe(eu, tmp, j.versao);
+    const novoExe = trocarExe(eu, tmp, j.versao); // o nome do arquivo guarda a versão do produto, que é o que a tela mostra
     log("exe novo no lugar (" + novoExe.split(/[\\/]/).pop() + ") — reabrindo em janela própria (minimizada, sem roubar tua tela)");
     fecharJanelasNexos(); // v3.16.3: não deixo minha janela velha viva atrás de mim (duas telas na Noot, 24/10)
     const semToken = (() => { const i = argv.indexOf("--token"); return i < 0 ? argv : [...argv.slice(0, i), ...argv.slice(i + 2)]; })();

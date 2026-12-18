@@ -19,6 +19,7 @@ import {
   rodar,
 } from "./maquinas";
 import { consumirUpload, consumirUploadDeArquivo, toolMaquina } from "./maquinas_tools";
+import { metadadosBinarioClientes } from "./cliente_binario";
 import { abrirAnexo, abrirEnvio, apagarAnexoDe, conferirChave, estadoDoEnvio, gravarBloco, listarAnexos } from "./anexos";
 import {
   arquivosParaZip,
@@ -725,7 +726,13 @@ export function criarApp(): FastifyInstance {
      versão daqui e baixa o exe por estas rotas (sem auth, same motivo). */
   const BIN_CLI = process.env.NEXOS_CLIENTE_DIR ?? path.join(process.cwd(), "agente", "bin");
   app.get("/maquina/atualizacao", async () => ({
-    versao: CONFIG.versao,
+    versao: CONFIG.versao, // cliente velho lê este e compara com o carimbo do exe (comportamento antigo)
+    /* v3.100: o que o auto-update REALMENTE obedece. A versão do produto entra no exe por
+       tabela, então toda release — painel, banco, doc — mandava cada máquina baixar o
+       binário inteiro. `versao_cliente` sobe só quando `agente/cliente.js` muda; `binario`
+       dá os bytes do arquivo publicado, e o cliente que já os tem não baixa nada. */
+    versao_cliente: CONFIG.versaoCliente,
+    binario: metadadosBinarioClientes(),
     cliente: {
       win: fs.existsSync(path.join(BIN_CLI, "nexos-cliente-win.exe")) || fs.existsSync(path.join(BIN_CLI, "minirag-cliente-win.exe")),
       linux: fs.existsSync(path.join(BIN_CLI, "nexos-cliente-linux")) || fs.existsSync(path.join(BIN_CLI, "minirag-cliente-linux")),

@@ -16,14 +16,19 @@ cd "$(dirname "$0")/.."
 
 VERSAO=$(grep -o 'versao: "[^"]*"' src/config.ts | cut -d'"' -f2)
 [ -n "$VERSAO" ] || { echo "build-cliente: não li a versão de src/config.ts" >&2; exit 1; }
+# v3.100: o exe recebe DUAS versões. A do produto ($VERSAO) é carimbo/tela; a do cliente
+# ($VERSAO_CLI) é a que o auto-update obedece — sobe só quando `agente/cliente.js` muda, para
+# release de painel/banco/doc não mandar as 20 máquinas baixarem ~100 MB à toa.
+VERSAO_CLI=$(grep -o 'versaoCliente: "[^"]*"' src/config.ts | cut -d'"' -f2)
+[ -n "$VERSAO_CLI" ] || { echo "build-cliente: não li a versaoCliente de src/config.ts" >&2; exit 1; }
 NVER=$(node --version); NVER=${NVER#v}
 FUSE=NODE_SEA_FUSE_fce680ab2cc467b6e072b8b5df1996b2
 mkdir -p agente/bin agente/.build
 
-echo "==> cliente v$VERSAO (node $NVER)"
+echo "==> cliente v$VERSAO (versão do cliente $VERSAO_CLI; node $NVER)"
 
-# 1) versão entra no código ANTES do blob (o cliente compara com /maquina/atualizacao)
-sed 's#|| "dev"#|| "'"$VERSAO"'"#' agente/cliente.js > agente/.build/cliente.js
+# 1) versões entram no código ANTES do blob (o cliente compara com /maquina/atualizacao)
+sed -e 's#|| "dev"#|| "'"$VERSAO"'"#' -e 's#|| "build-dev"#|| "'"$VERSAO_CLI"'"#' agente/cliente.js > agente/.build/cliente.js
 node --check agente/.build/cliente.js   # fumaça: sintaxe; rodar aqui abriria conexão de verdade
 printf '{"main":"agente/.build/cliente.js","output":"agente/.build/sea.blob"}\n' > agente/.build/sea-config.json
 node --experimental-sea-config agente/.build/sea-config.json 2>/dev/null || node --build-sea agente/.build/sea-config.json
