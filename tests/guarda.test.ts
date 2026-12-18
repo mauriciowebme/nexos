@@ -83,6 +83,6 @@ test("T057/v3.77: o texto que chega ao guarda é o SEM CORTE, e base64 não vai 
   assert.ok(tocado.includes("[arquivo em base64:"), "a etiqueta de base64 aparece: " + tocado.slice(0, 90));
   /* NÃO assino aqui que o base64 some: medido em 06/11, a máscara antiga devolve o blob
      inteiro (o `$1` do replace é o próprio base64, não o tamanho). É achado à parte —
-     T058 em docs/proximos-passos.md — e teste nenhum pode eternizar o comportamento
+     T058, registrado no `git log` de docs/proximos-passos.md — e teste nenhum pode eternizar o comportamento
      enquanto o achado espera o OK do dono. */
 });

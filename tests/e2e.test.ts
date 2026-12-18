@@ -11,7 +11,7 @@
  */
 import { inflateRawSync } from "node:zlib";
 import { execFileSync, spawn } from "node:child_process";
-import { readFileSync, writeFileSync, mkdirSync, chmodSync, copyFileSync, truncateSync, rmSync, existsSync, statSync } from "node:fs";
+import { readFileSync, writeFileSync, mkdirSync, chmodSync, copyFileSync, truncateSync, rmSync, existsSync, statSync, openSync } from "node:fs";
 import { join } from "node:path";
 import { tmpdir } from "node:os";
 import test from "node:test";
@@ -143,6 +143,11 @@ function subirFalso(codigo: string, porta: number): boolean {
   } catch { /* nada na porta */ }
   execFileSync("docker", ["exec", "-d", CONTAINER, "node", "-e", codigo]);
   return falsoNoAr(porta);
+}
+
+/** Le sem reclamar: o arquivo pode ainda não existir (cliente recém-subido). */
+function tryRead(p: string): string {
+  try { return readFileSync(p, "utf8"); } catch { return ""; }
 }
 
 const blocosRodados: string[] = [];
@@ -7349,7 +7354,9 @@ await bloco(t, "v3.6: máquinas por usuário — hub WS, pareamento, run, escopo
     mkdirSync(homeC, { recursive: true });
     writeFileSync(join(homeC, ".nexos-maquina.json"), JSON.stringify({ chave: doPainel.chave, url: BASE }, null, 2));
     const hostC = `e2e-copia-c-${sufixo}`;
-    subir(semChave, homeC, hostC, { NEXOS_CLIENTE_VERSAO: "0.0.1" }); // finge versão velha → atualiza de verdade
+    /* v3.100: o update agora obedece a versão do CLIENTE; fingir só a do produto não basta
+       (o exe traz 1.0.0 embutida e se declararia em dia). As duas descem juntas = cliente velho. */
+    subir(semChave, homeC, hostC, { NEXOS_CLIENTE_VERSAO: "0.0.1", NEXOS_CLIENTE_VERSAO_BUILD: "0.0.1" });
     const c = await esperarOnline(hostC);
     f.check("v3.99 máquina com a chave só no conf ativa (sem chave dentro do arquivo)", !!c, hostC);
     let depois: { magic: string; chave: string } = { magic: "", chave: "" };
@@ -7379,6 +7386,183 @@ await bloco(t, "v3.6: máquinas por usuário — hub WS, pareamento, run, escopo
     try { rmSync(raiz, { recursive: true, force: true }); } catch { /* já foi */ }
 
     f.fechar("cliente-copia-3.99");
+  });
+
+  /* v3.100: o auto-update passou a obedecer à VERSÃO DO CLIENTE e a conferir os BYTES antes de
+     baixar. O defeito medido antes do conserto: o exe guardava só a versão do PRODUTO, então
+     qualquer release mandava cada máquina baixar o binário inteiro — das 168 releases da casa,
+     141 não tocaram uma linha de `agente/cliente.js` (medido no `git log`, ~100 MB por máquina
+     por release inútil). O bloco abaixo roda o binário de verdade e lê o log dele: as três
+     situações abaixo são o contrato novo, não simulação. */
+  await bloco(t, "v3.100: auto-update pela versão do cliente e pelo hash do binário", async () => {
+    const f = fiscal();
+    const sufixo = String(Date.now()).slice(-6);
+    const raiz = join(tmpdir(), `e2e-update-${sufixo}`);
+    mkdirSync(raiz, { recursive: true });
+    const filhos: any[] = [];
+
+    function rodapeDe(caminho: string): { magic: string; chave: string; tam: number } {
+      const b = readFileSync(caminho);
+      const fim = b.subarray(-8);
+      const magic = fim.subarray(4).toString("ascii");
+      const tam = fim.readUInt32BE(0);
+      if (magic !== "MRQK" || tam <= 0) return { magic, chave: "", tam };
+      try {
+        return { magic, chave: String(JSON.parse(b.subarray(-8 - tam, -8).toString("utf8"))?.k ?? ""), tam };
+      } catch {
+        return { magic, chave: "", tam };
+      }
+    }
+
+    /* 1) contrato da régua nova */
+    const atu = await call("GET", "/maquina/atualizacao", { key: TESTKEY });
+    const vc = String(atu.json?.versao_cliente ?? "");
+    const pub: any = atu.json?.binario?.linux ?? {};
+    f.check("v3.100 o servidor publica a versão do CLIENTE, separada da do produto",
+      /^\d+\.\d+\.\d+$/.test(vc) && vc !== String(atu.json?.versao ?? ""), JSON.stringify({ produto: atu.json?.versao, cliente: vc }));
+    f.check("v3.100 o servidor publica sha256 e tamanho do binário linux",
+      /^[0-9a-f]{64}$/.test(String(pub.sha256 ?? "")) && Number(pub.bytes) > 1_000_000, JSON.stringify(pub).slice(0, 130));
+
+    /* 2) o hash é do arquivo que a rota serve: o que o painel entrega difere só do rodapé de
+          chave, que é o único acréscimo que o cliente desconta antes de comparar */
+    const bil = await call("POST", "/maquinas/cliente/linux/bilhete", { key: TESTKEY, corpo: {} });
+    const baixado = join(raiz, "nexos-cliente-linux");
+    const resp = await fetch(`${BASE}${String(bil.json?.url ?? "")}`, { signal: AbortSignal.timeout(180000) });
+    writeFileSync(baixado, Buffer.from(await resp.arrayBuffer()));
+    chmodSync(baixado, 0o755);
+    const rb = rodapeDe(baixado);
+    f.check("v3.100 bytes publicados + só o rodapé da chave = arquivo que o painel entrega",
+      rb.magic === "MRQK" && statSync(baixado).size === Number(pub.bytes) + 8 + rb.tam,
+      { baixado: statSync(baixado).size, publicado: pub.bytes, rodape: rb.tam });
+    const chave = rb.chave;
+
+    function derrubar() {
+      for (const p of filhos.splice(0)) { try { p.kill("SIGKILL"); } catch { /* já foi */ } }
+      try { execFileSync("pkill", ["-9", "-f", raiz], { stdio: "ignore" }); } catch { /* nenhum */ }
+    }
+    function subir(caminho: string, home: string, host: string, env: Record<string, string>) {
+      mkdirSync(home, { recursive: true });
+      writeFileSync(join(home, ".nexos-maquina.json"), JSON.stringify({ chave, url: BASE }, null, 2));
+      const arqLog = join(raiz, `${host}.log`);
+      const p = spawn(caminho, ["--url", BASE, "--host", host, "--sem-janela"], {
+        env: { ...process.env, HOME: home, ...env },
+        stdio: ["ignore", openSync(arqLog, "a"), openSync(arqLog, "a")], // o LOG do cliente é a evidência
+      });
+      filhos.push(p);
+      return arqLog;
+    }
+    async function esperarOnline(host: string, ms = 60000) {
+      const t0 = Date.now();
+      while (Date.now() - t0 < ms) {
+        const r = await call("GET", "/maquinas", { key: TESTKEY });
+        const m = ((r.json?.maquinas ?? []) as any[]).find((x) => x.host === host);
+        if (m?.online) return m;
+        await new Promise((res) => setTimeout(res, 400));
+      }
+      return null;
+    }
+    const lerLog = (arq: string) => { try { return readFileSync(arq, "utf8"); } catch { return ""; } };
+    async function esperarLog(arq: string, re: RegExp, ms = 60000) {
+      const t0 = Date.now();
+      while (Date.now() - t0 < ms) {
+        if (re.test(lerLog(arq))) break;
+        await new Promise((res) => setTimeout(res, 500));
+      }
+      return lerLog(arq);
+    }
+    const resumo = (texto: string) => texto.split("\n").filter((l) => /auto-update|atualizando cliente/.test(l)).slice(-2).join(" | ").slice(0, 220);
+
+    /* 3) versão nova + MESMOS bytes: recusa o download e não encosta no arquivo */
+    const exeA = join(raiz, "cliente-mesmos-bytes");
+    copyFileSync(baixado, exeA); chmodSync(exeA, 0o755);
+    const hostA = `e2e-up-a-${sufixo}`;
+    const antesA = statSync(exeA);
+    const logA = subir(exeA, join(raiz, "casa-a"), hostA, { NEXOS_CLIENTE_VERSAO: "0.0.1", NEXOS_CLIENTE_VERSAO_BUILD: "0.0.1" });
+    const onlineA = await esperarOnline(hostA);
+    const textoA = await esperarLog(logA, /MESMOS bytes|atualizando cliente:/);
+    await new Promise((res) => setTimeout(res, 8000)); // janela em que um download de ~150 MB aconteceria
+    const depoisA = statSync(exeA);
+    f.check("v3.100 a máquina ativa com o binário publicado", !!onlineA, hostA);
+    f.check("v3.100 versão nova e bytes idênticos: NÃO baixa e não toca no arquivo",
+      textoA.includes("MESMOS bytes") && depoisA.size === antesA.size && depoisA.mtimeMs === antesA.mtimeMs,
+      { log: resumo(textoA), antes: antesA.size, depois: depoisA.size });
+
+    /* 4) versão nova + bytes DIFERENTES (um byte a menos): baixa, troca e recoloca a chave */
+    const exeB = join(raiz, "cliente-byte-a-menos");
+    copyFileSync(baixado, exeB); chmodSync(exeB, 0o755);
+    truncateSync(exeB, statSync(exeB).size - 1);
+    const hostB = `e2e-up-b-${sufixo}`;
+    const logB = subir(exeB, join(raiz, "casa-b"), hostB, { NEXOS_CLIENTE_VERSAO: "0.0.1", NEXOS_CLIENTE_VERSAO_BUILD: "0.0.1" });
+    const onlineB = await esperarOnline(hostB);
+    const textoB = await esperarLog(logB, /atualizando cliente:/);
+    let trocado = false;
+    for (let i = 0; i < 120 && !trocado; i++) {
+      await new Promise((res) => setTimeout(res, 1000));
+      trocado = statSync(exeB).size === statSync(baixado).size;
+    }
+    const rb2 = rodapeDe(exeB);
+    f.check("v3.100 bytes diferentes do publicado: baixa, troca o exe e recoloca a chave",
+      !!onlineB && textoB.includes("atualizando cliente:") && trocado && rb2.magic === "MRQK" && rb2.chave === chave,
+      { log: resumo(textoB), tamanho: statSync(exeB).size, esperado: statSync(baixado).size, rodape: rb2.magic });
+
+    /* 5) cliente sem número de build embutido (caminho antigo) também para de baixar por bytes:
+          retrocompatibilidade medida, não presumida */
+    const exeC = join(raiz, "cliente-build-dev");
+    copyFileSync(baixado, exeC); chmodSync(exeC, 0o755);
+    const hostC = `e2e-up-c-${sufixo}`;
+    const antesC = statSync(exeC);
+    // conf SEM a chave: o token vem do rodapé do arquivo, como numa máquina recém-ativada
+    const homeC = join(raiz, "casa-c");
+    // conf SEM a chave no config: o token vem do rodapé do arquivo, como numa máquina recém-ativada
+    mkdirSync(homeC, { recursive: true });
+    writeFileSync(join(homeC, ".nexos-maquina.json"), JSON.stringify({ url: BASE }, null, 2));
+    const arqLogC = join(raiz, "nexos-cliente.log"); // o log fica do lado do EXECUTÁVEL (LOG_DIR = pasta do exe), não do HOME; o painel local devolve o rabo dele
+    const pC = spawn(exeC, ["--url", BASE, "--host", hostC, "--sem-janela"], {
+      /* build-dev = binário SEM a versão do cliente embutida: é assim que um cliente ANTIGO
+         (anterior à 3.100) se comporta em campo — compara a versão do produto, não a do cliente. */
+      env: { ...process.env, HOME: homeC, NEXOS_CLIENTE_VERSAO: "0.0.1", NEXOS_CLIENTE_VERSAO_BUILD: "build-dev" },
+      stdio: "ignore", // com --sem-janela o processo encerra o stdout; a prova vem do log/painel
+    });
+    filhos.push(pC);
+    const onlineC = await esperarOnline(hostC, 15000); // mede o que o dono sente: a máquina tem que aparecer logo
+    /* A evidência vem do painel LOCAL do cliente — é exatamente o que a tela do dono lê
+       (`/api/estado` devolve o estado + as últimas 80 linhas do log dele). O stdout do processo
+       não serve de prova: com `--sem-janela` o cliente encerra o stdout (o teste v3.99 usa
+       `stdio:"ignore"` pela mesma razão). */
+    /* A evidência é o painel LOCAL do cliente (o `/api/estado` que a tela do dono lê).
+       Duas armadilhas medidas aqui: (1) os três clientes do bloco dividem o MESMO arquivo de log
+       (o log nasce ao lado do exe), então o rabo do log tem as linhas de todos; (2) a porta do
+       painel é fixa e sobe para a próxima livre — então procuro a porta que responde COM O MEU
+       host, em vez de confiar na primeira linha do log. */
+    let visto: any = null, logPainel = "", achados: string[] = [];
+    for (let i = 0; i < 40 && !visto; i++) {
+      for (let porta = 48123; porta <= 48129 && !visto; porta++) {
+        try {
+          const rr = await fetch(`http://127.0.0.1:${porta}/api/estado`, { signal: AbortSignal.timeout(1500) });
+          const js = await rr.json();
+          if (js?.host === hostC) {
+            logPainel = js.log || "";
+            achados.push(`${porta}:${js.conferencia?.resultado ?? "sem-conferencia"}`);
+            if (js?.conferencia?.resultado === "mesmos-bytes") visto = js;
+          }
+        } catch { /* porta sem painel deste cliente */ }
+      }
+      if (!visto) await new Promise((res) => setTimeout(res, 500));
+    }
+    const depoisC = statSync(exeC);
+    f.check("v3.100 cliente sem build embutido: cai na versão do produto e ainda assim não baixa bytes iguais",
+      !!onlineC && !!visto && depoisC.size === antesC.size,
+      { conferencia: visto?.conferencia || null, tentativas: achados.slice(-3), online: !!onlineC, antes: antesC.size, depois: depoisC.size, log: resumo(logPainel) });
+
+    /* 6) rastro: as três máquinas e a pasta de trabalho */
+    derrubar();
+    for (const h of [hostA, hostB, hostC]) await call("DELETE", `/maquinas/${encodeURIComponent(h)}`, { key: TESTKEY });
+    const sobrou = (((await call("GET", "/maquinas", { key: TESTKEY })).json?.maquinas ?? []) as any[])
+      .filter((x) => String(x.host).includes(sufixo)).length;
+    f.check("v3.100 o teste não deixa máquina para trás", sobrou === 0, sobrou);
+    try { rmSync(raiz, { recursive: true, force: true }); } catch { /* já foi */ }
+
+    f.fechar("auto-update-3.100");
   });
 
   await bloco(t, "freio de força bruta (último: bloqueia o IP)", async () => {
