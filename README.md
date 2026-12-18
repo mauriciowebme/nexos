@@ -370,8 +370,8 @@ versões** e os bytes do arquivo publicado:
 
 ```json
 {
-  "versao": "3.100.0",
-  "versao_cliente": "1.0.1",
+  "versao": "3.100.1",
+  "versao_cliente": "1.0.2",
   "binario": {
     "win":   { "bytes": 103365120, "sha256": "381b4c…" },
     "linux": { "bytes": 124849344, "sha256": "a53026…" }
