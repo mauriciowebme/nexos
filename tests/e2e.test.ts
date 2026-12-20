@@ -8665,6 +8665,362 @@ await bloco(t, "v3.6: máquinas por usuário — hub WS, pareamento, run, escopo
     f.fechar("v3.102 revisão — uso e ajustes");
   });
 
+  const blocoVoz = "v3.103: voz — principal só delega, subagente executa e o fecho volta em ordem de fila";
+  await bloco(t, blocoVoz, async () => {
+    const f = fiscal();
+    const container = process.env.CONTAINER ?? "";
+    const db = process.env.DBCONTAINER ?? container.replace("-api-", "-db-");
+    const porta = 9953;
+    const provedor = "suite-v3103";
+    const mcp = "suite-voz";
+    const conta = `voz-${randomBytes(4).toString("hex")}`;
+    const memoria = "suite-voz-gaveta";
+    const endereco = `http://127.0.0.1:${porta}`;
+    const psql = (sql: string) => execFileSync("docker", [
+      "exec", db, "sh", "-c", 'psql -v ON_ERROR_STOP=1 -U "$POSTGRES_USER" -d "$POSTGRES_DB" -tAc "$1"', "sh", sql,
+    ], { encoding: "utf8" }).trim();
+    const noFalso = (caminho: string) => JSON.parse(execFileSync("docker", [
+      "exec", container, "node", "-e",
+      "fetch(process.argv[1]).then(r=>r.text()).then(t=>process.stdout.write(t)).catch(e=>{console.error(e);process.exitCode=1;})",
+      endereco + caminho,
+    ], { encoding: "utf8", timeout: 5000 }));
+
+    const codigo = String.raw`
+      const http = require("node:http");
+      const pedidos = [];
+      const liberadas = new Set();
+      const pendentes = new Map();
+      const json = (res, dado) => {
+        res.setHeader("content-type", "application/json");
+        res.end(JSON.stringify(dado));
+      };
+      http.createServer(async (req, res) => {
+        if (req.url === "/pedidos") return json(res, pedidos);
+        const url = new URL(req.url, "http://localhost");
+        if (url.pathname === "/soltar") {
+          const instrucao = url.searchParams.get("instrucao");
+          liberadas.add(instrucao);
+          pendentes.get(instrucao)?.();
+          pendentes.delete(instrucao);
+          return json(res, { ok: true });
+        }
+        let corpo = "";
+        for await (const parte of req) corpo += parte;
+        const j = JSON.parse(corpo || "{}");
+        if (req.url === "/mcp") {
+          const respostas = {
+            initialize: { protocolVersion: "2025-03-10", capabilities: { tools: {} }, serverInfo: { name: "suite-voz", version: "1" } },
+            "tools/list": { tools: [{ name: "eco", description: "Eco de teste", inputSchema: { type: "object" } }] },
+            "tools/call": { content: [{ type: "text", text: "MCP externo confirmou" }] },
+          };
+          return json(res, { jsonrpc: "2.0", id: j.id, result: respostas[j.method] });
+        }
+        const nomes = (j.tools || []).map(t => t.function.name);
+        const pergunta = j.messages.filter(m => m.role === "user").at(-1)?.content || "";
+        const resultados = j.messages.filter(m => m.role === "tool").map(m => m.content);
+        pedidos.push({ nomes, pergunta, resultados, stream: j.stream });
+        const responder = (texto, chamadas = []) => {
+          const message = { role: "assistant", content: texto };
+          if (chamadas.length) message.tool_calls = chamadas;
+          if (!j.stream) return json(res, { choices: [{ message }] });
+          res.setHeader("content-type", "text/event-stream");
+          const delta = { ...message };
+          if (chamadas.length) delta.tool_calls = chamadas.map((c, index) => ({ index, ...c }));
+          res.end("data: " + JSON.stringify({ choices: [{ delta }] }) + "\n\ndata: [DONE]\n\n");
+        };
+        const tool = (id, name, args) => ({ id, type: "function", function: { name, arguments: JSON.stringify(args) } });
+        if (nomes.length === 0) {
+          if (!pergunta.startsWith("{")) return responder("O provedor recebeu uma chamada inesperada.");
+          const fecho = JSON.parse(pergunta);
+          if (fecho.estado === "falhou") return responder("Não consegui concluir. O provedor falhou.");
+          if (fecho.estado === "cancelado") return responder("Parei a tarefa a seu pedido.");
+          if (fecho.instrucao.includes("SEGUNDO")) return responder("Concluí o segundo pedido.");
+          return responder("Encontrei a gaveta e confirmei no serviço externo.");
+        }
+        if (nomes.length === 1 && nomes[0] === "delegar") {
+          if (resultados.length && !pergunta.includes("SEGUNDO")) {
+            return responder(resultados.at(-1).startsWith("Na fila,")
+              ? "Anotei. Faço assim que chegar a vez." : "Vou cuidar disso.");
+          }
+          return responder("", [tool("delegacao", "delegar", { instrucao: "Executar: " + pergunta })]);
+        }
+        if (pergunta === "Chat de texto.") return responder("Resposta de texto.");
+        if (!pergunta.startsWith("Executar: ")) return responder("O provedor recebeu ferramentas inesperadas.");
+        if (pergunta.includes("FALHAR")) {
+          res.statusCode = 500;
+          return json(res, { erro: "falha de teste do executor" });
+        }
+        if (!resultados.length) {
+          return responder("", [tool("gavetas", "list_gavetas", {}), tool("externo", "suite-voz__eco", {})]);
+        }
+        const concluir = () => responder("Resultado exclusivo do subagente.");
+        if (liberadas.has(pergunta)) concluir();
+        else pendentes.set(pergunta, concluir);
+      }).listen(${porta}, "127.0.0.1");
+      setTimeout(() => process.exit(0), 180000);
+    `;
+    const noAr = subirFalso(codigo, porta);
+    f.check("provedor e MCP falsos subiram", noAr, porta);
+    if (!noAr) return f.fechar(blocoVoz);
+
+    let chave = "";
+    const fecho = (conversaId: number, cursor?: string, key = chave) => call(
+      "GET", `/chat/voz/fecho?conversa_id=${conversaId}${cursor ? `&depois_de=${cursor}` : ""}`, { key },
+    );
+    const esperarFecho = async (conversaId: number, cursor?: string) => {
+      const fim = Date.now() + 15_000;
+      let r = await fecho(conversaId, cursor);
+      while (r.json?.estado === "aguardando" && Date.now() < fim) {
+        await dormir(100);
+        r = await fecho(conversaId, cursor);
+      }
+      return r;
+    };
+    const soltar = (pergunta: string) => noFalso("/soltar?instrucao=" + encodeURIComponent("Executar: " + pergunta));
+    const lerPedidos = () => noFalso("/pedidos") as { pergunta: string; nomes: string[]; resultados: string[]; stream: boolean }[];
+    const estados = (conversaId: number) => psql(`SELECT id||'|'||status FROM chat_tarefas
+      WHERE conversa_id=${conversaId} AND tipo='subagente' ORDER BY criado_em, id`);
+
+    try {
+      const contaCriada = await call("POST", "/usuarios", { key: OPKEY, corpo: { nome: conta, papel: "usuario" } });
+      chave = String(contaCriada.json?.chave ?? "");
+      f.check("conta de voz isolada criada", contaCriada.status === 201 && Boolean(chave), contaCriada.status);
+      if (!chave) return f.fechar(blocoVoz);
+      psql(`INSERT INTO provider_config (escopo, base_url, modelo, max_rodadas, ferramentas_internas)
+        VALUES ('${conta}', '${endereco}/v1', 'voz-falso', 3, true)`);
+      psql(`INSERT INTO provedores (escopo, nome, tipo, base_url, modelo, mcp_interno, ativo, contexto_tokens)
+        VALUES ('${conta}', '${provedor}', 'openai', '${endereco}/v1', 'voz-falso', true, true, 32768)`);
+      const servidor = await call("POST", "/config/mcp", { key: OPKEY, corpo: { nome: mcp, url: endereco + "/mcp" } });
+      f.check("MCP externo ligado no chat", servidor.status === 200 && servidor.json?.nomes?.includes(mcp + "__eco"), servidor.texto);
+      const gaveta = await call("POST", "/gavetas", { key: chave, corpo: { memoria } });
+      f.check("gaveta exclusiva da conta de voz", gaveta.status === 201, gaveta.texto);
+
+      const pergunta = "Confira a gaveta e o serviço.";
+      const corpoVoz = { pergunta, memoria, provedor, voz: true };
+      const imediata = await call("POST", "/chat", { key: chave, corpo: corpoVoz });
+      const conversaId = Number(imediata.json?.conversa_id);
+      const id = String(imediata.json?.tarefa_id ?? "");
+      f.check("principal responde enquanto o executor está bloqueado", imediata.status === 200 &&
+        imediata.json?.resposta === "Vou cuidar disso." && id && conversaId > 0, imediata.texto);
+      if (!(conversaId > 0) || !/^[0-9a-f-]{36}$/.test(id)) return f.fechar(blocoVoz);
+
+      const tarefa = psql(`SELECT tipo||'|'||status||'|'||tenant||'|'||turno_id
+        FROM chat_tarefas WHERE id='${id}' AND conversa_id=${conversaId}`);
+      f.check("tarefa privada com conta, conversa e UUID do turno", tarefa.startsWith(`subagente|rodando|${conta}|`) &&
+        /^[0-9a-f-]{36}$/.test(tarefa.split("|")[3] ?? ""), tarefa);
+      for (const caminho of [`/chat/tarefas?memoria=${memoria}`, `/chat/tarefas?memoria=${memoria}&conversa_id=${conversaId}`]) {
+        const lista = await call("GET", caminho, { key: chave });
+        f.check("lista pública ignora o subagente rodando", lista.status === 200 && lista.json?.tarefas?.length === 0, lista.texto);
+      }
+      for (const sufixo of ["", "/stream"]) {
+        const estado = await call("GET", `/chat/tarefa/${id}${sufixo}`, { key: chave });
+        f.check(`subagente oculto em GET /chat/tarefa/:id${sufixo}`, estado.status === 404, estado.status);
+      }
+      const aguardando = await fecho(conversaId);
+      f.check("poll sinaliza a tarefa em andamento", aguardando.status === 200 &&
+        aguardando.json?.estado === "aguardando" && aguardando.json?.tarefa_id === id && aguardando.json?.texto === null, aguardando.texto);
+      const alheia = await call("GET", `/chat/voz/fecho?conversa_id=${conversaId}&tenant=${conta}`, { key: TESTKEY });
+      f.check("outro tenant recebe 404 mesmo escolhendo a conta no pedido", alheia.status === 404, alheia.status);
+      const invalida = await call("GET", "/chat/voz/fecho?conversa_id=abc", { key: chave });
+      f.check("poll valida id de conversa", invalida.status === 422, invalida.status);
+
+      const anotado = "Anotei. Faço assim que chegar a vez.";
+      const segundaPergunta = "SEGUNDO pedido: verifique a gaveta novamente.";
+      const segunda = await call("POST", "/chat", {
+        key: chave, corpo: { ...corpoVoz, conversa_id: conversaId, pergunta: segundaPergunta },
+      });
+      const idSegunda = String(segunda.json?.tarefa_id ?? "");
+      f.check("pedido de voz fica anotado com sucesso e com um novo id", segunda.status === 200 &&
+        segunda.json?.resposta === anotado && segunda.json?.ferramentas?.[0]?.ok === true &&
+        /^[0-9a-f-]{36}$/.test(idSegunda) && idSegunda !== id, segunda.texto);
+
+      const perguntaFalha = "FALHAR o executor.";
+      const falha = await fluxo(chave, { ...corpoVoz, conversa_id: conversaId, pergunta: perguntaFalha });
+      const fimFalha = falha.eventos.find(e => e.tipo === "fim")?.dados;
+      const idFalha = String(fimFalha?.tarefa_id ?? "");
+      f.check("stream confirma a terceira tarefa com seu próprio id", fimFalha?.conversa_id === conversaId &&
+        fimFalha?.resposta === anotado && fimFalha?.ferramentas?.[0]?.ok === true &&
+        /^[0-9a-f-]{36}$/.test(idFalha) && idFalha !== id && idFalha !== idSegunda, falha.bruto);
+      if (![idSegunda, idFalha].every(id => /^[0-9a-f-]{36}$/.test(id))) return f.fechar(blocoVoz);
+      const enfileiradas = estados(conversaId);
+      f.check("banco mantém uma tarefa rodando e as demais na ordem dos pedidos",
+        enfileiradas === `${id}|rodando\n${idSegunda}|na_fila\n${idFalha}|na_fila`, enfileiradas);
+      const naFila = await fecho(conversaId, id);
+      f.check("poll sinaliza a próxima tarefa na fila como aguardando", naFila.status === 200 &&
+        naFila.json?.estado === "aguardando" && naFila.json?.tarefa_id === idSegunda && naFila.json?.texto === null, naFila.texto);
+      const instrucoesAntesDeSoltar = lerPedidos().map(p => p.pergunta);
+      f.check("tarefas na fila ainda não chamaram o executor",
+        !instrucoesAntesDeSoltar.includes("Executar: " + segundaPergunta) &&
+        !instrucoesAntesDeSoltar.includes("Executar: " + perguntaFalha), enfileiradas);
+
+      soltar(pergunta);
+      const pronto = await esperarFecho(conversaId);
+      const textoFecho = "Encontrei a gaveta e confirmei no serviço externo.";
+      f.check("fecho publicado pelo principal", pronto.status === 200 && pronto.json?.estado === "pronto" &&
+        pronto.json?.tarefa_id === id && pronto.json?.texto === textoFecho, pronto.texto);
+      const hist = await call("GET", `/conversas/${conversaId}`, { key: chave });
+      const mensagens = (hist.json?.mensagens ?? []).map((m: any) => [m.papel, m.texto]);
+      f.check("histórico mantém os avisos dos turnos e o fecho da primeira tarefa", JSON.stringify(mensagens) ===
+        JSON.stringify([
+          ["user", pergunta], ["assistant", "Vou cuidar disso."],
+          ["user", segundaPergunta], ["assistant", anotado],
+          ["user", perguntaFalha], ["assistant", anotado],
+          ["assistant", textoFecho],
+        ]), mensagens);
+      const vinculadas = psql(`SELECT count(*) FROM chat_mensagens m JOIN chat_tarefas t ON t.turno_id=m.turno_id
+        WHERE t.id='${id}' AND m.conversa_id=t.conversa_id`);
+      f.check("as três mensagens apontam para o turno original", vinculadas === "3", vinculadas);
+      const repetido = await fecho(conversaId);
+      const proximo = await fecho(conversaId, id);
+      const depoisDaPrimeira = estados(conversaId);
+      f.check("fecho da primeira libera a segunda e o cursor aponta para ela", repetido.texto === pronto.texto &&
+        proximo.json?.estado === "aguardando" && proximo.json?.tarefa_id === idSegunda &&
+        depoisDaPrimeira === `${id}|terminou\n${idSegunda}|rodando\n${idFalha}|na_fila`,
+        [repetido.json, proximo.json, depoisDaPrimeira]);
+      const repeticao = psql(`WITH copia AS (
+        INSERT INTO chat_mensagens (tenant, conversa_id, turno_id, papel, texto, tarefa_subagente_id)
+        SELECT tenant, conversa_id, turno_id, papel, texto, tarefa_subagente_id FROM chat_mensagens WHERE tarefa_subagente_id='${id}'
+        ON CONFLICT (tarefa_subagente_id) WHERE tarefa_subagente_id IS NOT NULL DO NOTHING RETURNING id
+      ) SELECT (SELECT count(*) FROM copia)||'|'||(SELECT count(*) FROM chat_mensagens WHERE tarefa_subagente_id='${id}')`);
+      f.check("Postgres deduplica uma nova publicação da mesma tarefa", repeticao === "0|1", repeticao);
+
+      soltar(segundaPergunta);
+      const fechoSegunda = await esperarFecho(conversaId, id);
+      f.check("segundo pedido produz seu próprio fecho falado", fechoSegunda.status === 200 &&
+        fechoSegunda.json?.estado === "pronto" && fechoSegunda.json?.tarefa_id === idSegunda &&
+        fechoSegunda.json?.texto === "Concluí o segundo pedido.", fechoSegunda.texto);
+      const fechoFalha = await esperarFecho(conversaId, idSegunda);
+      f.check("terceira tarefa é executada e publica a falha", fechoFalha.json?.estado === "erro" &&
+        fechoFalha.json?.tarefa_id === idFalha && fechoFalha.json?.texto === "Não consegui concluir. O provedor falhou.", fechoFalha.json);
+      const terminadas = estados(conversaId);
+      const vazio = await fecho(conversaId, idFalha);
+      f.check("banco mantém os três estados finais e o cursor chega ao fim da fila",
+        terminadas === `${id}|terminou\n${idSegunda}|terminou\n${idFalha}|falhou` &&
+        vazio.json?.estado === "aguardando" && vazio.json?.tarefa_id === null, [terminadas, vazio.json]);
+
+      const outra = await call("POST", "/conversas", { key: chave, corpo: { memoria, titulo: "voz concorrente" } });
+      const outraId = Number(outra.json?.id);
+      f.check("segunda conversa criada", outra.status === 201 && outraId > 0, outra.texto);
+      if (!(outraId > 0)) return f.fechar(blocoVoz);
+      const enviarVoz = (pergunta: string) => call("POST", "/chat", {
+        key: chave, corpo: { ...corpoVoz, pergunta, conversa_id: outraId },
+      });
+      const perguntasConcorrentes = ["Confira a tarefa A.", "Confira a tarefa B."];
+      const concorrentes = await Promise.all(perguntasConcorrentes.map(enviarVoz));
+      const iniciada = concorrentes.find(r => r.json?.resposta === "Vou cuidar disso.");
+      const indiceEnfileirada = concorrentes.findIndex(r => r.json?.resposta === anotado);
+      const enfileirada = concorrentes[indiceEnfileirada];
+      const idAtiva = String(iniciada?.json?.tarefa_id ?? "");
+      const idEnfileirada = String(enfileirada?.json?.tarefa_id ?? "");
+      const estadosConcorrentes = estados(outraId);
+      f.check("delegações concorrentes criam ids distintos e ocupam uma vaga", idAtiva && idEnfileirada &&
+        idAtiva !== idEnfileirada && iniciada?.json?.ferramentas?.[0]?.ok === true &&
+        enfileirada?.json?.ferramentas?.[0]?.ok === true &&
+        estadosConcorrentes === `${idAtiva}|rodando\n${idEnfileirada}|na_fila`,
+        [estadosConcorrentes, concorrentes.map(r => [r.status, r.json?.resposta, r.json?.tarefa_id])]);
+      if (/^[0-9a-f-]{36}$/.test(idAtiva) && /^[0-9a-f-]{36}$/.test(idEnfileirada)) {
+        const cancelada = await call("POST", `/chat/tarefa/${idAtiva}/cancelar`, { key: chave });
+        const fechoCancelada = await esperarFecho(outraId);
+        f.check("cancelar produz um fecho de cancelamento", cancelada.json?.vivia === true &&
+          fechoCancelada.json?.tarefa_id === idAtiva && fechoCancelada.json?.estado === "erro" &&
+          fechoCancelada.json?.texto === "Parei a tarefa a seu pedido.", fechoCancelada.texto);
+        soltar(perguntasConcorrentes[indiceEnfileirada]);
+        const fechoPromovida = await esperarFecho(outraId, idAtiva);
+        f.check("cancelamento libera a vaga para a tarefa enfileirada",
+          fechoPromovida.json?.tarefa_id === idEnfileirada && fechoPromovida.json?.estado === "pronto" &&
+          fechoPromovida.json?.texto === textoFecho, fechoPromovida.texto);
+      }
+
+      const texto = await call("POST", "/chat", {
+        key: chave, corpo: { pergunta: "Chat de texto.", memoria: memoria + "-texto", provedor },
+      });
+      const pedidos = lerPedidos();
+      const principais = pedidos.filter(p => !p.pergunta.startsWith("Executar: ") && p.pergunta !== "Chat de texto." && p.nomes.length);
+      f.check("principal oferece exclusivamente delegar em JSON e SSE", principais.length >= 2 &&
+        principais.some(p => p.stream) && principais.every(p => JSON.stringify(p.nomes) === '["delegar"]'),
+        principais.map(p => p.nomes));
+      f.check("delegar informa ao modelo o novo id e a posição de cada tarefa na fila",
+        principais.some(p => p.resultados.includes(`Na fila, id ${idSegunda}, posição 1.`)) &&
+        principais.some(p => p.resultados.includes(`Na fila, id ${idFalha}, posição 2.`)), [idSegunda, idFalha]);
+      const executor = pedidos.find(p => p.pergunta === "Executar: " + pergunta && p.resultados.length > 0);
+      f.check("subagente recebe e executa ferramentas internas da conta e MCP externo", executor?.nomes.includes("list_gavetas") &&
+        executor.nomes.includes(mcp + "__eco") && !executor.nomes.includes("criar_usuario") &&
+        executor.resultados.some(r => r.includes(memoria)) && executor.resultados.includes("MCP externo confirmou"), executor ?? {});
+      const fechamento = pedidos.filter(p => p.nomes.length === 0 && p.pergunta.includes("Executar: " + pergunta));
+      f.check("um só pedido de resumo sem ferramentas recebe instrução e resultado", fechamento.length === 1 &&
+        fechamento[0].pergunta.includes("Resultado exclusivo do subagente.") && !fechamento[0].stream, fechamento);
+      const pacoteTexto = pedidos.find(p => p.pergunta === "Chat de texto.")?.nomes;
+      f.check("chat de texto mantém o pacote completo", texto.status === 200 && texto.json?.resposta === "Resposta de texto." &&
+        texto.json?.tarefa_id === undefined && Boolean(executor) && JSON.stringify(pacoteTexto) === JSON.stringify(executor?.nomes), pacoteTexto ?? []);
+    } finally {
+      await call("DELETE", `/config/mcp/${mcp}`, { key: OPKEY });
+      if (chave) await call("DELETE", `/usuarios/${conta}`, { key: OPKEY });
+      psql(`DELETE FROM chat_mensagens WHERE tenant='${conta}';
+        DELETE FROM chat_tarefas WHERE tenant='${conta}';
+        DELETE FROM conversas WHERE tenant='${conta}';
+        DELETE FROM provider_config WHERE escopo='${conta}';
+        DELETE FROM provedores WHERE escopo='${conta}'`);
+      try {
+        execFileSync("docker", ["exec", container, "sh", "-c", pkill(porta)], { stdio: "ignore" });
+      } catch { /* falso já expirado */ }
+    }
+    f.fechar(blocoVoz);
+  });
+
+  const blocoVozServidor = "v3.104: voz pelo servidor — transcrição e fala (motores falsos)";
+  await bloco(t, blocoVozServidor, async () => {
+    const f = fiscal();
+    const wav = (amostras: number) => {
+      const pcm = Buffer.alloc(44 + amostras * 2);
+      pcm.write("RIFF", 0);
+      pcm.writeUInt32LE(pcm.length - 8, 4);
+      pcm.write("WAVEfmt ", 8);
+      pcm.writeUInt32LE(16, 16);
+      pcm.writeUInt16LE(1, 20); // PCM
+      pcm.writeUInt16LE(1, 22); // mono
+      pcm.writeUInt32LE(16000, 24);
+      pcm.writeUInt32LE(32000, 28);
+      pcm.writeUInt16LE(2, 32);
+      pcm.writeUInt16LE(16, 34);
+      pcm.write("data", 36);
+      pcm.writeUInt32LE(amostras * 2, 40);
+      return pcm.toString("base64");
+    };
+    const transcrever = (audio_base64: string, key: string | null = TESTKEY) =>
+      call("POST", "/voz/transcrever", { key, corpo: { audio_base64 } });
+    const falar = (texto: string, key: string | null = TESTKEY) =>
+      call("POST", "/voz/falar", { key, corpo: { texto } });
+
+    const estado = await call("GET", "/voz/estado", { key: TESTKEY });
+    f.check("estado anuncia os dois motores", estado.status === 200 &&
+      estado.json?.stt === true && estado.json?.tts === true, estado.json);
+
+    const audio = wav(8000);
+    const transcricao = await transcrever(audio);
+    f.check("WAV válido recebe o texto fixo", transcricao.status === 200 &&
+      transcricao.json?.texto === "Nexos, oi teste.", transcricao.json);
+    const invalido = await transcrever(Buffer.from("WAV inválido").toString("base64"));
+    f.check("WAV inválido recebe 422", invalido.status === 422, invalido.json);
+    const curto = await transcrever(wav(1600));
+    f.check("WAV com menos de 0,3 s recebe 422", curto.status === 422, curto.json);
+    const grande = await transcrever(Buffer.alloc(2 * 1024 * 1024 + 1).toString("base64"));
+    f.check("mais de 2 MiB decodificados recebe 422", grande.status === 422, grande.json);
+
+    const fala = await falar("Olá, Nexos!");
+    const wavFalado = Buffer.from(fala.json?.audio_base64 ?? "", "base64");
+    f.check("fala retorna WAV em base64", fala.status === 200 && fala.json?.mime === "audio/wav" &&
+      wavFalado.toString("ascii", 0, 4) === "RIFF" && wavFalado.toString("ascii", 8, 12) === "WAVE",
+      [fala.status, fala.json?.mime, wavFalado.length]);
+    const vazio = await falar("  ");
+    f.check("texto vazio recebe 422", vazio.status === 422, vazio.json);
+    const textoGrande = await falar("x".repeat(5001));
+    f.check("texto com mais de 5000 caracteres recebe 422", textoGrande.status === 422, textoGrande.json);
+
+    const semChave = await Promise.all([call("GET", "/voz/estado"), transcrever(audio, null), falar("Olá!", null)]);
+    f.check("as três rotas exigem chave", semChave.every(r => r.status === 401), semChave.map(r => r.status));
+    f.fechar(blocoVozServidor);
+  });
+
   await bloco(t, "freio de força bruta (último: bloqueia o IP)", async () => {
     const f = fiscal();
     for (let i = 0; i < 10; i++) {
