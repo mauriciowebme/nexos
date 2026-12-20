@@ -328,27 +328,19 @@ export default function App() {
     };
   }, [sessao.logado, vista, conversaSel, rascunho, sessao.sessao.memoria, sessao.sessao.tenant, sessao.sessao.operador]);
 
-  /* um turno terminou: a lista atualiza; se a conversa nasceu agora, ela vira a aberta */
+  /* um turno terminou: a lista atualiza */
   const turnoGravado = useCallback(() => {
     setRecargaConversas((n) => n + 1);
-    setConversaSel((atual) => {
-      if (atual !== null) return atual;
-      void listarConversas({ memoria: sessao.sessao.memoria, tenant: sessao.sessao.operador && sessao.sessao.tenant ? sessao.sessao.tenant : undefined, limit: 1 })
-        .then((r) => {
-          const nova = r.conversas?.[0];
-          if (nova) {
-            setConversaSel(nova.id);
-            setRascunho(false);
-          }
-        })
-        .catch(() => undefined);
-      return atual;
-    });
-  }, [sessao.sessao.memoria, sessao.sessao.operador, sessao.sessao.tenant]);
+  }, []);
+
+  const abrirRascunhoGravado = useCallback((id: number) => {
+    setConversaSel((atual) => atual ?? id);
+    setRascunho(false);
+  }, []);
 
   if (!sessao.logado) {
     return (
-      <div className="min-h-[100dvh]">
+      <div className="nx-login min-h-[100dvh]">
         <Login sessao={sessao} />
         {sessao.restaurando && <p className="mt-4 text-center text-[13px] text-txt3">restaurando sessão…</p>}
       </div>
@@ -359,10 +351,10 @@ export default function App() {
   const titulo = vista === "gavetas" && !operador ? "Gavetas" : TITULOS[vista];
   const lateralDe = (expandido: boolean, comBotao: boolean) => (
     <aside className={"rail" + (expandido ? " rail-aberto" : "")} aria-label="menu">
-      {/* v3.83: marca com nome quando aberto; o ⋮⋮ abre/fecha e a escolha fica lembrada */}
       <div className="rail-topo">
         <div className="rail-logo" title="nexos">
-          ◆<span className="rail-nome">nexos</span>
+          <span className="nx-marca-simbolo" aria-hidden="true">◆</span>
+          <span className="rail-nome">nexos</span>
         </div>
         {comBotao && (
           <button
@@ -373,7 +365,11 @@ export default function App() {
             title={expandido ? "recolher o menu" : "expandir o menu (ler os nomes)"}
             onClick={alternarRail}
           >
-            {expandido ? "‹" : "›"}
+            <svg className="h-4 w-4" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="1.7" strokeLinecap="round" strokeLinejoin="round" aria-hidden="true">
+              <rect x="3" y="5" width="18" height="14" rx="2" />
+              <path d="M9 5v14" />
+              <path d={expandido ? "m16 9-3 3 3 3" : "m13 9 3 3-3 3"} />
+            </svg>
           </button>
         )}
       </div>
@@ -409,7 +405,7 @@ export default function App() {
             >
               {IC[m.icone]}
             </svg>
-            {rotulo}
+            <span className="rail-rotulo">{rotulo}</span>
             {m.id === "config" && (
               <span className={"nav-seta" + (cfgAberto ? " nav-seta-on" : "")} aria-hidden="true">
                 <svg className="h-3.5 w-3.5" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round">
@@ -465,15 +461,23 @@ export default function App() {
       })}
 
       <div className="rail-user">
-        <div
-          className="rail-avatar"
-          title={`${nome} · ${operador ? "administrador" : "usuário"}${operador && tenant ? ` · foco: ${tenant}` : ""}`}
-        >
-          {(nome || "?").slice(0, 2).toUpperCase()}
+        <div className="rail-perfil">
+          <div
+            className="rail-avatar"
+            title={`${nome} · ${operador ? "administrador" : "usuário"}${operador && tenant ? ` · foco: ${tenant}` : ""}`}
+          >
+            {(nome || "?").slice(0, 2).toUpperCase()}
+          </div>
+          <div className="rail-identidade">
+            <span className="block truncate font-semibold text-txt" title={nome}>{nome}</span>
+            <span className="block text-[11px] text-txt3">{operador ? "administrador" : "usuário"}</span>
+          </div>
+          <button id="btnSair" className="rail-sair" title="sair da sessão" aria-label="sair" onClick={() => sessao.sair()}>
+            <svg className="h-4 w-4" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="1.7" strokeLinecap="round" strokeLinejoin="round" aria-hidden="true">
+              <path d="M10 17v2a1 1 0 0 1-1 1H5a1 1 0 0 1-1-1V5a1 1 0 0 1 1-1h4a1 1 0 0 1 1 1v2m-2 5h12m-4-4 4 4-4 4" />
+            </svg>
+          </button>
         </div>
-        <button id="btnSair" className="rail-sair" title="sair da sessão" aria-label="sair" onClick={() => sessao.sair()}>
-          ⏻
-        </button>
         {versao && (
           <div id="ver" className="rail-versao" title={`versão ${versao}`}>
             {versao}
@@ -534,40 +538,39 @@ export default function App() {
 
       {menuAberto && (
         <div className="fixed inset-0 z-30 lg:hidden">
-          <div className="absolute inset-0 bg-black/60" onClick={() => setMenuAberto(false)} />
-          <div className="absolute inset-y-0 left-0 border-r border-borda bg-sup shadow-painel">{lateralDe(true, false)}</div>
+          <div className="absolute inset-0 bg-black/65 backdrop-blur-[2px]" onClick={() => setMenuAberto(false)} />
+          <div className="nx-menu-celular absolute inset-y-0 left-0 bg-sup shadow-painel">{lateralDe(true, false)}</div>
         </div>
       )}
 
       {/* v3.14 — no Chat, o painel é a janela inteira: sem isso a conversa tinha altura
           chutada no css e o campo de escrita encostava (e às vezes passava) do fim da tela */}
-      <div className={"flex min-w-0 flex-1 flex-col" + (vista === "chat" ? " chat-janela h-[100dvh]" : "")}>
-        <header
-          className={
-            "sticky top-0 z-20 flex items-center gap-3 border-b border-borda bg-bg/95 px-4 py-2.5 backdrop-blur sm:px-6" +
-            (vista === "chat" ? " hidden" : "")
-          }
-        >
-          <button className="btn btn-sutil btn-mini lg:hidden" aria-label="abrir menu" onClick={() => setMenuAberto(true)}>
-            ☰
-          </button>
-          <span className="text-[12.5px] font-medium text-txt3">
-            nexos <span className="mx-[5px] text-[#4a5462]">/</span> <span className="text-txt2">{titulo}</span>
-          </span>
-          <span className="flex-1" />
-          {operador && tenant && (
-            <span className="chip" title="usuário em foco">
-              <span aria-hidden="true">◉</span> {tenant}
+      <div className={"nx-painel flex min-w-0 flex-1 flex-col" + (vista === "chat" ? " chat-janela h-[100dvh]" : "")}>
+        <header className={"nx-cabecalho" + (vista === "chat" ? " hidden" : "")}>
+          <div className="nx-largura flex h-full items-center gap-2 sm:gap-3">
+            <button className="nx-menu-abrir lg:hidden" aria-label="abrir menu" onClick={() => setMenuAberto(true)}>
+              <svg className="h-5 w-5" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="1.7" strokeLinecap="round" aria-hidden="true">
+                <path d="M4 6h16M4 12h16M4 18h16" />
+              </svg>
+            </button>
+            <span className="nx-breadcrumb">
+              nexos <span className="font-normal text-txt3">/</span> <span className="truncate font-semibold text-txt">{titulo}</span>
             </span>
-          )}
+            {operador && tenant && (
+              <span className="chip nx-tenant" title="usuário em foco">
+                <span className="h-1.5 w-1.5 flex-none rounded-full bg-verde" aria-hidden="true" />
+                <span className="truncate">{tenant}</span>
+              </span>
+            )}
+          </div>
         </header>
 
         <main
           className={
-            "mx-auto w-full max-w-[1180px] px-4 pt-5 sm:px-6 " +
+            "nx-largura " +
             (vista === "chat"
-              ? "flex min-h-0 flex-1 flex-col pb-2 max-[720px]:px-0 max-[720px]:pt-0 max-[720px]:pb-0"
-              : "pb-12")
+              ? "flex min-h-0 flex-1 flex-col pb-2 pt-5 max-[720px]:px-0 max-[720px]:pt-0 max-[720px]:pb-0"
+              : "flex-1 pb-10 pt-6 sm:pt-8")
           }
         >
           {vista === "gavetas" && (
@@ -633,6 +636,7 @@ export default function App() {
               onAbrirConversas={() => setListaAberta(true)}
               conversaId={conversaSel}
               onTurnoFim={turnoGravado}
+              onRascunhoGravado={abrirRascunhoGravado}
               gavetas={gavetas}
               onTrocarGaveta={(m) => sessao.escopo(tenant, m)}
               resetSinal={resetChat}
@@ -656,18 +660,15 @@ export default function App() {
 
         <footer
           id="rodape"
-          className={
-            "mx-auto flex w-full max-w-[1180px] flex-wrap items-center gap-3 px-4 pb-8 text-[12px] text-txt3 sm:px-6" +
-            (vista === "chat" ? " hidden" : "")
-          }
+          className={"nx-largura" + (vista === "chat" ? " hidden" : "")}
         >
-          {/* v3.16: o chip de versão saiu do rodapé — a lateral é a casa única dela */}
-          <span>
-            <kbd className="rounded border border-borda px-1">Ctrl</kbd>+<kbd className="rounded border border-borda px-1">S</kbd> salva ·{" "}
-            <kbd className="rounded border border-borda px-1">Esc</kbd> fecha o editor
-          </span>
-          <span className="flex-1" />
-          <span>nexos · memória de documentos com busca semântica</span>
+          <div className="nx-rodape">
+            <span>
+              <kbd>Ctrl</kbd>+<kbd>S</kbd> salva ·{" "}
+              <kbd>Esc</kbd> fecha o editor
+            </span>
+            <span>nexos · memória de documentos com busca semântica</span>
+          </div>
         </footer>
       </div>
     </div>
