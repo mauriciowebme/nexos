@@ -1,6 +1,6 @@
 # Mapa da documentação — Nexos
 
-> **Última atualização:** 2026-12-20 · **Versão:** 3.107.0 (em publicação; no ar 3.106.0; 20/12) · **Dono:** Mauricio
+> **Última atualização:** 2026-12-20 · **Versão:** 3.107.0 (no ar; 20/12) · **Dono:** Mauricio
 
 O que vai onde (lugares canônicos da casa — padrão `organizacao-documentacao`; a tabela da skill é a dona, este mapa só registra o estado do repo):
 
