@@ -6,3 +6,7 @@ pydantic==2.13.5
 # OCR (imagem e PDF escaneado) — rapidocr nao puxa o engine junto
 rapidocr==3.10.0
 onnxruntime==1.31.0
+# Voz do servidor (Whisper local, Edge online e Piper local)
+faster-whisper==1.2.1
+edge-tts==7.3.0
+piper-tts==1.4.2

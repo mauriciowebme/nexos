@@ -29,7 +29,21 @@ RUN pip install --no-cache-dir --upgrade pip \
 # Asa o modelo: boot instantâneo e sem download em produção
 # (comando em uma linha só: o builder legado do Docker não entende heredoc)
 RUN python -c "from sentence_transformers import SentenceTransformer; m = SentenceTransformer('nomic-ai/nomic-embed-text-v1.5'); m.save('/app/models'); print('model saved, dim =', m.get_embedding_dimension())" \
-    && test -f /app/models/config.json
+    && test -f /app/models/config.json \
+    && rm -rf /app/hf
+
+# Voz local: copia somente os arquivos de inferência e limpa o cache no mesmo RUN.
+# Modelo `small` por MEDIÇÃO (19/12, VPS com carga ~10): uma fala de 3,2 s levou 22 s no
+# large-v3-turbo, 4,3 s no small e 2,0 s no base; o small acertou o texto inteiro.
+# Trocar de modelo = mudar o repositório/diretório aqui E `NEXOS_STT_MODELO`.
+RUN mkdir -p /app/models-piper \
+    && python -c "from huggingface_hub import snapshot_download; snapshot_download('Systran/faster-whisper-small', local_dir='/app/models-whisper/small', allow_patterns=['model.bin', 'config.json', 'tokenizer.json', 'vocabulary.txt'])" \
+    && python -c "from shutil import copyfile; from huggingface_hub import hf_hub_download; nomes = ('pt_BR-cadu-medium.onnx', 'pt_BR-cadu-medium.onnx.json'); [copyfile(hf_hub_download('rhasspy/piper-voices', 'pt/pt_BR/cadu/medium/' + nome), '/app/models-piper/' + nome) for nome in nomes]" \
+    && test -s /app/models-whisper/small/model.bin \
+    && test -s /app/models-whisper/small/tokenizer.json \
+    && test -s /app/models-piper/pt_BR-cadu-medium.onnx \
+    && test -s /app/models-piper/pt_BR-cadu-medium.onnx.json \
+    && rm -rf /app/hf /app/models-whisper/small/.cache
 
 # Asa TAMBÉM os modelos do OCR (PP-OCRv6): a primeira leitura em produção não
 # pode depender de internet. Construir o motor já baixa os modelos.
@@ -80,6 +94,9 @@ FROM python:3.12-slim AS runtime
 ENV PYTHONUNBUFFERED=1 \
     NODE_ENV=production \
     NEXOS_MODEL_DIR=/app/models \
+    NEXOS_STT_DIR=/app/models-whisper \
+    NEXOS_TTS_PIPER_MODELO=/app/models-piper/pt_BR-cadu-medium.onnx \
+    HF_HUB_OFFLINE=1 \
     NEXOS_APP_DIR=/app \
     NEXOS_EMBEDDER_MODO=filho
 
@@ -99,6 +116,8 @@ RUN apt-get update \
 COPY --from=py /usr/local/lib/python3.12/site-packages /usr/local/lib/python3.12/site-packages
 COPY --from=py /usr/local/bin/uvicorn /usr/local/bin/uvicorn
 COPY --from=py /app/models /app/models
+COPY --from=py /app/models-whisper /app/models-whisper
+COPY --from=py /app/models-piper /app/models-piper
 
 # binário do Node (autocontido) — sem npm em produção
 COPY --from=node:22-bookworm-slim /usr/local/bin/node /usr/local/bin/node

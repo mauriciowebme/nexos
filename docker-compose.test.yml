@@ -30,6 +30,8 @@ services:
     environment:
       PYTHONUNBUFFERED: "1"
       NEXOS_MODEL_DIR: /app/models
+      NEXOS_STT_MOTOR: fake
+      NEXOS_TTS_MOTOR: fake
       NEXOS_DB_HOST: nexos-db
       NEXOS_DB_PORT: "5432"
       NEXOS_DB_USER: ${NEXOS_DB_USER:-${MINIRAG_DB_USER:-nexostest}}

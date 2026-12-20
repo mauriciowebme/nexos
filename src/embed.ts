@@ -2,6 +2,7 @@
 import { CONFIG, log } from "./config";
 
 type RespostaEmbed = { dim: number; vectors: string[]; ms: number };
+type SaudeEmbedder = { dim?: number; ocr?: boolean; voz?: { stt?: boolean; tts?: boolean } };
 
 let dimConhecida = 0;
 let disponivel = false;
@@ -14,35 +15,30 @@ export function embedderDim(): number {
   return dimConhecida;
 }
 
-async function post(url: string, body: unknown, timeoutMs: number): Promise<Response> {
-  const ctrl = new AbortController();
-  const t = setTimeout(() => ctrl.abort(), timeoutMs);
-  try {
-    return await fetch(url, {
-      method: "POST",
-      headers: { "Content-Type": "application/json" },
-      body: JSON.stringify(body),
-      signal: ctrl.signal,
-    });
-  } finally {
-    clearTimeout(t);
-  }
+export function postEmbedder(rota: string, corpo: unknown, timeoutMs: number): Promise<Response> {
+  return fetch(`${CONFIG.embedderUrl}${rota}`, {
+    method: "POST",
+    headers: { "Content-Type": "application/json" },
+    body: JSON.stringify(corpo),
+    signal: AbortSignal.timeout(timeoutMs),
+  });
+}
+
+export async function consultarSaudeEmbedder(timeoutMs = 5000): Promise<SaudeEmbedder> {
+  const r = await fetch(`${CONFIG.embedderUrl}/health`, { signal: AbortSignal.timeout(timeoutMs) });
+  if (!r.ok) throw new Error(`embedder HTTP ${r.status}`);
+  return (await r.json()) as SaudeEmbedder;
 }
 
 /** Espera o embedder responder /health (modelo carregado). */
 export async function esperarEmbedder(tentativas = 120, intervalo = 2000): Promise<boolean> {
   for (let i = 1; i <= tentativas; i++) {
     try {
-      const r = await fetch(`${CONFIG.embedderUrl}/health`, {
-        signal: AbortSignal.timeout(3000),
-      });
-      if (r.ok) {
-        const j = (await r.json()) as { dim?: number };
-        dimConhecida = Number(j.dim ?? 0);
-        disponivel = true;
-        log(`embedder pronto (dim=${dimConhecida})`);
-        return true;
-      }
+      const j = await consultarSaudeEmbedder(3000);
+      dimConhecida = Number(j.dim ?? 0);
+      disponivel = true;
+      log(`embedder pronto (dim=${dimConhecida})`);
+      return true;
     } catch {
       /* ainda subindo */
     }
@@ -57,11 +53,8 @@ export async function marcarEmbedder(ok: boolean): Promise<void> {
   disponivel = ok;
   if (!ok) return;
   try {
-    const r = await fetch(`${CONFIG.embedderUrl}/health`, { signal: AbortSignal.timeout(3000) });
-    if (r.ok) {
-      const j = (await r.json()) as { dim?: number };
-      dimConhecida = Number(j.dim ?? dimConhecida);
-    }
+    const j = await consultarSaudeEmbedder(3000);
+    dimConhecida = Number(j.dim ?? dimConhecida);
   } catch {
     /* ignore */
   }
@@ -75,7 +68,7 @@ export async function embedTexts(texts: string[]): Promise<string[]> {
   for (let tentativa = 1; tentativa <= 3; tentativa++) {
     try {
       // 500 palavras em CPU levam ~6s; 256 textos podem levar minutos
-      const r = await post(`${CONFIG.embedderUrl}/embed`, corpo, 20 * 60 * 1000);
+      const r = await postEmbedder("/embed", corpo, 20 * 60 * 1000);
       if (!r.ok) throw new Error(`embedder HTTP ${r.status}`);
       const j = (await r.json()) as RespostaEmbed;
       if (Number(j.dim)) dimConhecida = Number(j.dim);

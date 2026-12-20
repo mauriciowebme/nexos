@@ -6,6 +6,8 @@ Python garante que os VETORES sejam identicos aos da v1.x (nada reindexado).
 O Node nunca fala com o modelo: manda textos, recebe as strings de vetor ja
 formatadas no mesmo padrao do api.py antigo ("%.7f").
 """
+import base64
+import binascii
 import os
 import time
 from typing import List, Optional
@@ -15,8 +17,10 @@ from pydantic import BaseModel, Field
 from sentence_transformers import SentenceTransformer
 
 try:  # uvicorn importa como pacote (embedder.embed_server)
+    from . import audio as motor_audio
     from . import ocr as motor_ocr
 except ImportError:  # execução direta / warmup do build (cwd = embedder/)
+    import audio as motor_audio
     import ocr as motor_ocr
 
 MODEL_NAME = (os.environ.get("NEXOS_MODEL") or os.environ.get("MINIRAG_MODEL", "nomic-ai/nomic-embed-text-v1.5"))
@@ -58,6 +62,15 @@ class OcrBody(BaseModel):
     paginas_max: Optional[int] = Field(default=None, ge=1, le=40)
 
 
+class SttBody(BaseModel):
+    audio_base64: str = Field(min_length=1, max_length=motor_audio.LIMITE_BASE64)
+
+
+class TtsBody(BaseModel):
+    texto: str = Field(max_length=motor_audio.LIMITE_TEXTO)
+    voz: str | None = None
+
+
 @app.get("/health")
 def health():
     return {
@@ -66,6 +79,7 @@ def health():
         "modelo": MODEL_NAME,
         "ocr": motor_ocr.disponivel(),
         "ocr_motor": motor_ocr.ENGINE_NOME,
+        "voz": {"stt": motor_audio.stt_disponivel(), "tts": motor_audio.tts_disponivel()},
     }
 
 
@@ -95,6 +109,37 @@ def ocr_endpoint(body: OcrBody):
         )
     except motor_ocr.OcrErro as e:
         raise HTTPException(status_code=422, detail=str(e))
+
+
+@app.post("/stt")
+def stt_endpoint(body: SttBody):
+    t0 = time.monotonic()
+    try:
+        wav = base64.b64decode(body.audio_base64, validate=True)
+        texto = motor_audio.transcrever(wav)
+    except binascii.Error as e:
+        raise HTTPException(status_code=422, detail="audio_base64 inválido") from e
+    except motor_audio.AudioInvalido as e:
+        raise HTTPException(status_code=422, detail=str(e)) from e
+    except motor_audio.VozIndisponivel as e:
+        raise HTTPException(status_code=503, detail=str(e)) from e
+    return {"texto": texto, "ms": int((time.monotonic() - t0) * 1000)}
+
+
+@app.post("/tts")
+def tts_endpoint(body: TtsBody):
+    t0 = time.monotonic()
+    try:
+        audio, mime = motor_audio.falar(body.texto, body.voz)
+    except motor_audio.AudioInvalido as e:
+        raise HTTPException(status_code=422, detail=str(e)) from e
+    except motor_audio.VozIndisponivel as e:
+        raise HTTPException(status_code=503, detail=str(e)) from e
+    return {
+        "audio_base64": base64.b64encode(audio).decode("ascii"),
+        "mime": mime,
+        "ms": int((time.monotonic() - t0) * 1000),
+    }
 
 
 @app.on_event("startup")
