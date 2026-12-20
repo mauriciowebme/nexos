@@ -1,6 +1,6 @@
 # Mapa da documentação — Nexos
 
-> **Última atualização:** 2026-12-20 · **Versão:** 3.105.0 (em publicação; no ar 3.104.0) · **Dono:** Mauricio
+> **Última atualização:** 2026-12-20 · **Versão:** 3.105.0 (no ar; 20/12) · **Dono:** Mauricio
 
 O que vai onde (lugares canônicos da casa — padrão `organizacao-documentacao`; a tabela da skill é a dona, este mapa só registra o estado do repo):
 
@@ -15,12 +15,12 @@ O que vai onde (lugares canônicos da casa — padrão `organizacao-documentacao
 | Histórico do entregue | `git log` | ✅ desde 30/10 — o histórico de versões saiu do `README.md` (eram 86 seções); desde 10/12 **cartões de tarefa concluída e releases fora das 10 mais novas também saem dos docs**: o repo é a fonte, arquivo-cópia do git é lixo |
 | Guia de uso / API | `README.md` da raiz + seção de exemplos | ✅ existe (raiz) |
 
-## Índice do estado atual (medido 2026-12-19)
+## Índice do estado atual (medido 2026-12-20)
 
 | Arquivo | Assunto | Linhas |
 |---|---|---|
-| `proximos-passos.md` | **só o aberto** (1 tarefa: T075 — voz pelo fone, publicada na 3.104.0 em 20/12, falta a prova no celular) + **as 10 releases no ar** (3.104.0 → 3.95.0). Tarefa concluída e release mais antiga saem daqui e vivem no `git log` (limpeza de 10/12) | 62 |
-| `testes.md` | contrato da suíte do nexos (ponteiro para `suite-de-testes`) — **70 blocos / 1193 checagens**, corrida em **duas metades** por `SO_BLOCOS`, cada uma precedida de `up-test.sh` e com o env carregado DEPOIS da subida (a corrida inteira já coube em 517 s em 11/12, mas senta no osso do teto de 600 s: dividir é o seguro) | 356 |
+| `proximos-passos.md` | **só o aberto** (1 tarefa: T075 — voz pelo fone, publicada na 3.104.0 em 20/12 e ajustada na 3.105.0, falta a prova no celular) + **as 10 releases no ar** (3.105.0 → 3.96.0). Tarefa concluída e release mais antiga saem daqui e vivem no `git log` (limpeza de 10/12) | 63 |
+| `testes.md` | contrato da suíte do nexos (ponteiro para `suite-de-testes`) — **70 blocos / 1193 checagens**, corrida em **duas metades** por `SO_BLOCOS`, cada uma precedida de `up-test.sh` e com o env carregado DEPOIS da subida (a corrida inteira já coube em 517 s em 11/12, mas senta no osso do teto de 600 s: dividir é o seguro) | 360 |
 | `mcp.md` | os três papéis do nexos (agente, central de memória, servidor MCP) e o protocolo de `POST /mcp` (o contrato do auto-update do cliente fica no `README.md` da raiz, §`GET /maquina/atualizacao`) | 205 |
 | `analises/2026-11-04-referencia-deepseek-harness.md` | referência da casa para medidor de contexto, velocidade de escrita e compactação, lida no código do DeepSeek Harness | 112 |
 
