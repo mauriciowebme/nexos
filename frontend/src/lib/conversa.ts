@@ -785,9 +785,11 @@ async function bombeia(chave: string, memoria: string, tenant: string | undefine
   let final: Record<string, unknown> | null = null;
   let erro = "";
   try {
+    /* v3.106: conversa ainda sem id (rascunho do "+ nova conversa") vai como zero — o servidor
+       CRIA a conversa do turno. Antes ia sem o campo e caía na conversa mais recente da gaveta. */
     const saida = await transportar(
       { pergunta: item.texto, memoria, ...(tenant ? { tenant } : {}), ...(item.imagens?.length ? { imagens: item.imagens } : {}),
-        ...(item.arquivos?.length ? { anexos: item.arquivos } : {}), ...(c.conversaId ? { conversa_id: c.conversaId } : {}),
+        ...(item.arquivos?.length ? { anexos: item.arquivos } : {}), conversa_id: c.conversaId ?? 0,
         ...(item.opcoes?.voz ? { voz: true } : {}),
         ...getSelecao(chave) },
       (e) => {

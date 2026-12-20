@@ -62,6 +62,7 @@ export function useModoConversa({ conversaId, escopo, tenant, enviar, aoFechar }
   const controles = useRef<{
     alternar: () => void;
     selecionar: (id: number | null, escopo: string) => void;
+    pararFala: () => void;
   } | null>(null);
 
   useLayoutEffect(() => {
@@ -287,6 +288,16 @@ export function useModoConversa({ conversaId, escopo, tenant, enviar, aoFechar }
       }
     }
 
+    /* v3.106: corta o que ele está falando (e a fila do TTS) SEM desligar o modo conversa —
+       o microfone volta a ouvir e a janela de conversa segue aberta. */
+    function pararFala() {
+      if (!falaAtual && !filaFalas.length) return;
+      cancelarFalas();
+      setFalando(false);
+      if (escutaAtiva) abrirJanela();
+      agendarEscuta();
+    }
+
     function pararFecho() {
       window.clearTimeout(proximaConsulta);
       proximaConsulta = undefined;
@@ -478,7 +489,7 @@ export function useModoConversa({ conversaId, escopo, tenant, enviar, aoFechar }
 
     setLigado(false);
     limparEstados();
-    controles.current = { alternar, selecionar };
+    controles.current = { alternar, selecionar, pararFala };
     return () => {
       controles.current = null;
       pararEscuta();
@@ -525,6 +536,9 @@ export function useModoConversa({ conversaId, escopo, tenant, enviar, aoFechar }
     alternar: () => {
       if (ligado || disponivel) controles.current?.alternar();
     },
+    /* v3.106: botão "Parar fala" da tela — corta o áudio e a fila, sem desligar o modo */
+    falando,
+    pararFala: () => controles.current?.pararFala(),
     estado: falando ? "Falando…" : transcrevendo ? "Transcrevendo…" : pensando ? "Pensando…" : "Ouvindo…",
     janelaAberta,
     aguardando,

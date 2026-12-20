@@ -2134,6 +2134,18 @@ export function Chat({
                 {modoConversa.ligado && (
                   <>
                     <p>{modoConversa.estado} · {modoConversa.janelaAberta ? "Pode falar sem dizer 'Nexos'" : "Comece com 'Nexos'"}</p>
+                    {/* v3.106: botão "Parar fala" — corta o áudio e a fila sem desligar o modo conversa */}
+                    {modoConversa.falando && (
+                      <button
+                        type="button"
+                        id="chatPararFala"
+                        className="btn btn-mini"
+                        title="parar de falar (o modo conversa continua ligado)"
+                        onClick={modoConversa.pararFala}
+                      >
+                        Parar fala
+                      </button>
+                    )}
                     {modoConversa.aguardando && <p>Aguardando resultado…</p>}
                     {modoConversa.semSintese && <p>A síntese de voz está indisponível.</p>}
                   </>
