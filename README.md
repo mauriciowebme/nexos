@@ -322,6 +322,83 @@ POST /chat
 Sem provider o chat devolve `409`. Com provider e nada de MCP ligado, `ferramentas_ligadas: 0`
 e o modelo responde só com o que sabe (é a "conversa pura" pedida).
 
+### v3.103 — chat em modo voz
+
+O **Modo conversa** no Chat usa o protocolo de voz descrito abaixo.
+
+Envie `voz: true` no JSON de `POST /chat` ou `POST /chat/stream`. Use o
+`conversa_id` retornado nas próximas chamadas da mesma conversa. A resposta imediata
+(`dados` do evento SSE `fim`, no stream) inclui `tarefa_id`. O valor é o UUID da
+tarefa criada naquele turno, mesmo quando ela entra na fila, ou `null` quando
+o turno não delegou.
+
+O principal recebe só a ferramenta `delegar(instrucao)`. O subagente executa em
+segundo plano com as ferramentas internas e MCP externos habilitados para o chat
+e as permissões da conta da conversa. Só uma tarefa roda por conversa. Os pedidos
+seguintes entram na fila na ordem em que foram delegados, e o principal avisa
+quando um pedido fica anotado. Quando a tarefa atual termina, o servidor começa
+a próxima automaticamente. As tarefas de voz ficam fora das consultas de
+tarefas de chat. Para cancelar a tarefa em execução, use
+`POST /chat/tarefa/:id/cancelar` com o `tarefa_id`.
+
+Consulte `GET /chat/voz/fecho?conversa_id=<id>&depois_de=<tarefa_id>` com a
+mesma autenticação. O cursor `depois_de` é opcional. Envie o ID do último fecho
+consumido para receber o próximo, na ordem de criação das tarefas.
+
+| `estado` | `tarefa_id` | `texto` |
+|---|---|---|
+| `aguardando` | UUID da próxima tarefa, se estiver rodando ou na fila. `null` se não houver outra | `null` |
+| `pronto` | UUID da tarefa | Fecho curto gravado na conversa |
+| `erro` | UUID da tarefa | Fecho sobre a falha ou cancelamento, ou aviso se a publicação foi interrompida |
+
+Use `tarefa_id` para evitar repetir a fala ao consumir `pronto` ou `erro`. A rota devolve
+`422` para parâmetros inválidos e `404` para conversa ou cursor fora da conta,
+inexistente ou expirado. Operadores podem selecionar a conta com `tenant`. A
+tarefa interrompida pelo reinício fica como falha, e o servidor retoma os
+pedidos que aguardavam na fila. O histórico conserva o fecho publicado.
+
+Em `chat_tarefas`, `tipo` distingue `chat` (padrão) de `subagente`. O
+`turno_id` é um UUID gerado pelo servidor a cada pedido de voz. Ele liga a tarefa
+à pergunta e à resposta imediata e é copiado para o fecho em `chat_mensagens`.
+A chave única `tarefa_subagente_id` permite gravar um único fecho por tarefa.
+
+### v3.104 — voz do servidor (áudio→texto e texto→áudio)
+
+No Chat, clique em **Modo conversa**, ao lado do ditado. O microfone fica esperando
+por “Nexos”. Diga, por exemplo, “Nexos, veja minhas tarefas”. O Chat remove a palavra
+de ativação, executa o restante na conversa aberta e lê a resposta em voz alta.
+Se o turno delegar uma tarefa, o resultado aparece no histórico e também é lido.
+Depois de falar, o Nexos volta a esperar por “Nexos”. Digitar continua funcionando
+como no chat normal.
+
+O modo usa o microfone em uma origem segura (HTTPS ou localhost). A captura pausa
+durante a transcrição e a reprodução. Enquanto o modo está ligado, o navegador tenta
+manter a tela acesa. O servidor usa Whisper local para transcrição em português e
+Edge TTS com fallback Piper local para falar.
+O Edge recebe o texto a sintetizar. Sem rede, o Piper usa a voz Cadu já assada
+na imagem, e o Whisper usa o modelo local.
+
+As três rotas exigem a mesma chave Bearer do chat.
+
+| Rota | Entrada | Resposta |
+|---|---|---|
+| `GET /voz/estado` | — | `{ stt, tts }` com a disponibilidade dos motores, sem carregar modelos nem consultar o Edge |
+| `POST /voz/transcrever` | `{ audio_base64 }` com WAV PCM, 16 kHz, mono, 16 bits, pelo menos 0,3 s e até 2 MiB decodificados (2.796.204 caracteres em base64) | `{ texto }`, com `""` para silêncio |
+| `POST /voz/falar` | `{ texto }` com até 5000 caracteres e conteúdo após a limpeza de Markdown e emojis | `{ audio_base64, mime }`, em MP3 (`audio/mpeg`) ou WAV (`audio/wav`) |
+
+As entradas inválidas retornam `422`. Motor desligado, indisponível ou fora do
+prazo retorna `503`. O Node espera até 120 s pela transcrição e 60 s pela fala.
+O Edge tem 25 s antes de acionar o Piper.
+
+Use `NEXOS_VOZ_ATIVA=0` para desligar a transcrição e a síntese. Em instalações
+com outros modelos locais, defina `NEXOS_STT_MODELO`, `NEXOS_STT_DIR` e
+`NEXOS_TTS_PIPER_MODELO` conforme a tabela de ambiente. `NEXOS_TTS_VOZ`
+escolhe a voz do Edge. Os motores `fake` e `NEXOS_STT_FAKE_TEXTO` servem à
+suíte isolada, com os seletores definidos em `docker-compose.test.yml`.
+
+O modelo do Whisper assado na imagem é o `small` (medido nesta VPS: 4,4 s numa
+fala de 3,2 s, contra 22 s do `large-v3-turbo`); a dica de transcrição grafa "Nexos".
+
 ### `POST /decay` — rodar o "esquecimento" agora
 
 > No painel, a ação aparece como **"arquivar esquecidos"** (nome de tela).
@@ -808,6 +885,15 @@ O nexos roda em qualquer ambiente com Docker. Segue um exemplo prático
 | `NEXOS_OCR_PAGINAS_MAX` | `6` | máximo de páginas de PDF escaneado lidas por arquivo |
 | `NEXOS_OCR_DPI` | `150` | resolução da rasterização do PDF escaneado (mais dpi = mais lento) |
 | `NEXOS_OCR_LARGURA_MIN` | `900` | imagem mais estreita que isso é ampliada 2× antes do OCR |
+| `NEXOS_VOZ_ATIVA` | `1` | `0` desliga STT e TTS |
+| `NEXOS_STT_MODELO` | `small` | nome do subdiretório do modelo Whisper local (o que está assado na imagem; medido: `small` 4,3 s × `large-v3-turbo` 22 s numa fala de 3,2 s) |
+| `NEXOS_STT_DIR` | `/app/models-whisper` | diretório que contém o modelo Whisper |
+| `NEXOS_STT_MOTOR` | `whisper` | `fake` só para testes, com validação real do WAV |
+| `NEXOS_STT_FAKE_TEXTO` | `Nexos, oi teste.` | transcrição fixa do motor de teste |
+| `NEXOS_TTS_MOTOR` | `edge` | Edge com fallback Piper. `fake` gera uma senoide em WAV para testes |
+| `NEXOS_TTS_VOZ` | `pt-BR-FranciscaNeural` | voz principal no Edge TTS |
+| `NEXOS_TTS_PIPER_MODELO` | `/app/models-piper/pt_BR-cadu-medium.onnx` | modelo local do Piper, com o `.onnx.json` ao lado |
+| `HF_HUB_OFFLINE` | `1` na imagem de runtime | usa os modelos assados sem acessar o Hugging Face no boot |
 | `NEXOS_EMBEDDER_URL` | `http://127.0.0.1:8001` | URL usada pelo Node |
 | `NEXOS_PYTHON` | `python3` | binário do Python no container |
 | `NEXOS_WORKER_ATIVO` | `1` | liga o worker da fila (desligue em réplica só-API) |

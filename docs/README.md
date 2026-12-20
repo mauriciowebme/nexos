@@ -19,7 +19,7 @@ O que vai onde (lugares canônicos da casa — padrão `organizacao-documentacao
 
 | Arquivo | Assunto | Linhas |
 |---|---|---|
-| `proximos-passos.md` | **só o aberto** (nenhuma tarefa em aberto) + **as 10 releases no ar** (3.102.0 → 3.94.1). Tarefa concluída e release mais antiga saem daqui e vivem no `git log` (limpeza de 10/12) | 27 |
+| `proximos-passos.md` | **só o aberto** (1 tarefa: T075 — voz pelo fone, implementada no dev em 19/12, falta a prova no celular) + **as 10 releases no ar** (3.102.0 → 3.94.1). Tarefa concluída e release mais antiga saem daqui e vivem no `git log` (limpeza de 10/12) | 61 |
 | `testes.md` | contrato da suíte do nexos (ponteiro para `suite-de-testes`) — **68 blocos / 1149 checagens**, corrida em **duas metades** por `SO_BLOCOS`, cada uma precedida de `up-test.sh` e com o env carregado DEPOIS da subida (a corrida inteira já coube em 517 s em 11/12, mas senta no osso do teto de 600 s: dividir é o seguro) | 356 |
 | `mcp.md` | os três papéis do nexos (agente, central de memória, servidor MCP) e o protocolo de `POST /mcp` (o contrato do auto-update do cliente fica no `README.md` da raiz, §`GET /maquina/atualizacao`) | 205 |
 | `analises/2026-11-04-referencia-deepseek-harness.md` | referência da casa para medidor de contexto, velocidade de escrita e compactação, lida no código do DeepSeek Harness | 112 |
