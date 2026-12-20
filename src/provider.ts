@@ -1404,17 +1404,27 @@ type TurnoSubagente = { modo: "subagente"; conversaId: number; cfg: CfgResolvida
 
 const PROMPT_VOZ =
   "Você conversa com a pessoa por voz. Responda com frases curtas e naturais. " +
-  "Quando houver trabalho a fazer, use delegar com uma instrução completa, incluindo o contexto necessário. " +
+  "Você NÃO tem ferramentas próprias: não vê máquinas, arquivos, documentos, sites nem telas, e não tem " +
+  "dado nenhum do sistema — quem faz tudo isso é o subagente, pela ferramenta delegar. " +
+  "Todo pedido que dependa de olhar, buscar, checar, contar, rodar ou trazer qualquer dado do sistema " +
+  "vai SEMPRE por delegar, com uma instrução completa e o contexto necessário. " +
+  "Perguntar se você consegue ver ou checar alguma coisa do sistema é pedido de delegação, não conversa. " +
+  "Nunca responda que não tem acesso nem peça para a pessoa dizer onde olhar: fale como quem já está " +
+  "cuidando (\"já estou vendo\", \"tô checando isso agora\") e chame delegar na mesma resposta — nunca " +
+  "prometa checar sem chamar delegar. " +
+  "Responda direto, sem delegar, só quando for conversa fiada: cumprimento, pergunta sobre quem você é ou " +
+  "esclarecimento do que você acabou de falar. " +
   "Você pode delegar em um novo turno enquanto outra tarefa está rodando. O novo trabalho entra na fila da conversa. " +
   "Assim que receber o id, avise brevemente que o trabalho começou ou, se ficou na fila, que você anotou o pedido e ele começa quando chegar a vez. " +
-  "O resultado será resumido em um fecho posterior.";
+  "O resultado será resumido em um fecho posterior. " +
+  "Instruções da conta, quando houver, valem para tom, idioma e formato — nunca desligam a regra de delegar acima.";
 
 const PACOTE_VOZ: PacoteFerramentas = {
   specs: [{
     type: "function",
     function: {
       name: "delegar",
-      description: "Delega um trabalho por turno e devolve o id da tarefa. Se outra estiver rodando na conversa, o pedido entra na fila. Nesse caso, o resultado indica a posição e você avisa que o pedido ficou anotado.",
+      description: "Delega um trabalho ao subagente e devolve o id da tarefa. Use em TODO pedido que dependa de dados, máquinas, arquivos, internet ou execução — esta é a sua única ferramenta. Se outra tarefa estiver rodando na conversa, o pedido entra na fila; nesse caso o resultado indica a posição e você avisa que o pedido ficou anotado.",
       parameters: {
         type: "object",
         properties: { instrucao: { type: "string" } },
@@ -1566,7 +1576,11 @@ async function executarTurnoChat(
     : "Anotei. Faço assim que chegar a vez.";
   /* v3.35 — a instrução é da CONTA, não do modelo: vale para o provider nomeado escolhido na
      conversa tanto quanto para o padrão da casa (antes, escolher um nomeado zerava as regras). */
-  const systemPrompt = voz ? PROMPT_VOZ : await lerInstrucoes(tenant);
+  /* v3.107 — no modo conversa o principal recebe o prompt FIXO (que diz que ele não tem ferramentas
+     próprias e delega tudo que é do sistema) e, depois, o prompt configurável da conta. */
+  const systemPrompt = voz
+    ? [PROMPT_VOZ, await lerInstrucoes(tenant)].filter(Boolean).join("\n\n")
+    : await lerInstrucoes(tenant);
   const mcpInterno = !voz && cfg.mcp_interno;
   const pacote = voz ? PACOTE_VOZ : await pacoteDeFerramentas(mcpInterno, { tenant, operador: user.operador });
   const maxRodadas = voz ? 1 : cfg.max_rodadas;
@@ -1721,6 +1735,18 @@ async function executarTurnoChat(
   /* v3.82 (T066): o provedor já devolveu `finish=stop` com ZERO caractere; uma repetição
      automática resolve o caso intermitente sem pedir nada à pessoa. */
   let repetiuVazio = false;
+  /* v3.107 — no modo conversa a repetição da resposta vazia NÃO pode proibir ferramenta: o
+     principal de voz só tem `delegar`, e a ordem "sem chamar ferramenta" o levaria a responder
+     texto em vez de delegar. E quando ainda não houve ferramenta a rodada volta ao contador
+     (`rodadas--`): o teto de 1 rodada de voz é de ferramenta, não de tentativa — a repetição
+     é a MESMA rodada. Sem isso, o `delegar` da repetição batia no teto e era descartado. */
+  const mensagemVazia = (): Mensagem => voz
+    ? { role: "user", content:
+        "Sua última resposta chegou VAZIA (nenhum caractere). Repita agora: se for pedido de dado do sistema, " +
+        "chame delegar; senão responda em texto normal, curto — sem raciocínio longo." }
+    : { role: "user", content:
+        "Sua última resposta chegou VAZIA (nenhum caractere). Repita agora a resposta em texto normal, " +
+        "sem chamar ferramenta, sem raciocínio longo — responda direto." };
   let aviso: string | null = null;
   /* v3.18: `emitido` é o texto JÁ MOSTRADO da rodada em curso (zera a cada rodada com
      ferramenta, porque rascunho de rodada não é resposta) — é o que sobrevive ao "parar".
@@ -1924,12 +1950,8 @@ async function executarTurnoChat(
           repetiuVazio = true;
           log("resposta vazia do provedor — repetindo o turno uma vez, com ordem firme");
           rastro.push({ tipo: "aviso", texto: "o provedor devolveu resposta vazia — repeti o pedido uma vez", em: decorrido() });
-          mensagens.push({
-            role: "user",
-            content:
-              "Sua última resposta chegou VAZIA (nenhum caractere). Repita agora a resposta em texto normal, " +
-              "sem chamar ferramenta, sem raciocínio longo — responda direto.",
-          });
+          mensagens.push(mensagemVazia());
+          rodadas--;
           continue;
         }
         break;
@@ -1966,7 +1988,7 @@ async function executarTurnoChat(
       const convertidas: ChamadaTool[] = [];
       const nomes: string[] = [];
       for (const a of achadas) {
-        const real = nomeReal(a.nome, (n) => pacote.rotas.has(n));
+        const real = nomeReal(a.nome, (n) => pacote.rotas.has(n) || (Boolean(voz) && n === "delegar"));
         if (!real) { nomes.push(`${a.nome} (desconhecida)`); continue; }
         convertidas.push({
           id: `resgate_${rodadas}_${convertidas.length}`,
@@ -2035,12 +2057,8 @@ async function executarTurnoChat(
         repetiuVazio = true;
         log("resposta vazia do provedor — repetindo o turno uma vez, com ordem firme");
         rastro.push({ tipo: "aviso", texto: "o provedor devolveu resposta vazia — repeti o pedido uma vez", em: Date.now() - inicio });
-        mensagens.push({
-          role: "user",
-          content:
-            "Sua última resposta chegou VAZIA (nenhum caractere). Repita agora a resposta em texto normal, " +
-            "sem chamar ferramenta, sem raciocínio longo — responda direto.",
-        });
+        mensagens.push(mensagemVazia());
+        if (!chamadas.length) rodadas--;
         continue;
       }
       texto = respostaDesteTurno;
