@@ -2426,12 +2426,12 @@ test("nexos v2 — suíte completa", async (t) => {
     f.check("números batem: o que saiu do payload foi contado", (c.resumidas ?? 0) + (c.pares ?? 0) + (c.descartadas ?? 0) >= 1 && c.janela === 300 && c.origem_janela === "configurada", c);
     f.check("histórico gravado na tela permanece íntegro (compactação não reescreve o banco)", (antes.json?.mensagens ?? []).length >= 6, (antes.json?.mensagens ?? []).length);
 
-    /* ---------------------------------------------- 4. quando nem assim cabe, avisa em vez de estourar */
+    /* v3.108 — um pedido que continua fora da janela vira erro antes de chegar ao modelo. */
     await call("PUT", "/config/provider", { key: OPKEY, corpo: { ...base, system_prompt: "PROMPT-DE-INSTRUCAO", memoria_turnos: 12, verbatim_turnos: 4, reserva_tokens: 40, contexto_tokens: 120 } });
-    e = await eco({ pergunta: "pergunta comprida ".repeat(40) });
-    f.check("não coube: enviou instruções + pergunta e avisou", e.p.n === 2 && e.r.status === 200, e.p);
-    const estouro = e.r.json?.compactacao;
-    f.check("o aviso de estouro chegou honesto NA RESPOSTA da pergunta que estourou", estouro?.coube === false && estouro.janela === 120 && estouro.historico_lido >= 1, estouro);
+    const estouro = await call("POST", "/chat", { key: OPKEY, corpo: { memoria: GAV, pergunta: "pergunta comprida ".repeat(40) } });
+    f.check("pedido fora da janela recebe erro 422 com o orçamento", estouro.status === 422 &&
+      String(estouro.json?.detail ?? "").includes("não cabem na janela") &&
+      String(estouro.json?.detail ?? "").includes("de 80 tokens disponíveis"), estouro.texto);
     r = await call("POST", "/chat", { key: OPKEY, corpo: { pergunta: "sexta", memoria: GAV } });
     f.check("a pergunta seguinte volta ao normal (o estouro não quebra a gaveta)", r.status === 200 && r.json?.compactacao?.coube === true, r.json?.compactacao);
 
@@ -8738,11 +8738,21 @@ await bloco(t, "v3.6: máquinas por usuário — hub WS, pareamento, run, escopo
           return responder("Encontrei a gaveta e confirmei no serviço externo.");
         }
         if (nomes.length === 1 && nomes[0] === "delegar") {
+          if (pergunta === "oi, tudo bem?") return responder("Oi! Tudo bem por aqui.");
+          if (pergunta === "Tudo certo por aqui.") return responder("Vou cuidar disso.");
+          if (pergunta === "PROMETE SEMPRE" || pergunta === "PROMETE UMA VEZ") return responder("Já estou checando isso agora.");
+          if (pergunta.includes("prometeu checar sem chamar delegar")) {
+            if (j.messages.some(m => m.role === "user" && m.content === "PROMETE SEMPRE")) return responder("Vou verificar agora.");
+            if (!resultados.length) return responder("", [tool("delegacao", "delegar", { instrucao: "Executar: PROMETE UMA VEZ" })]);
+          }
           if (pergunta === "VAZIA UMA VEZ") return responder("");
           if (pergunta.startsWith("Sua última resposta chegou VAZIA")) {
             return responder("", [tool("delegacao", "delegar", { instrucao: "Executar: VAZIA UMA VEZ" })]);
           }
           if (resultados.length && !pergunta.includes("SEGUNDO")) {
+            if (resultados.at(-1).includes("Não há ferramentas disponíveis")) {
+              return responder("Não dá para consultar com a configuração atual.");
+            }
             return responder(resultados.at(-1).startsWith("Na fila,")
               ? "Anotei. Faço assim que chegar a vez." : "Vou cuidar disso.");
           }
@@ -8803,6 +8813,50 @@ await bloco(t, "v3.6: máquinas por usuário — hub WS, pareamento, run, escopo
 
       const pergunta = "Confira a gaveta e o serviço.";
       const corpoVoz = { pergunta, memoria, provedor, voz: true };
+
+      /* v3.108 — o erro explica o estouro tanto em JSON quanto em SSE, sem chamar o provedor. */
+      psql(`UPDATE provedores SET contexto_tokens=1024, reserva_tokens=64 WHERE escopo='${conta}' AND nome='${provedor}'`);
+      try {
+        const promptGrande = await call("PUT", "/config/instrucoes", {
+          key: OPKEY, corpo: { tenant: conta, texto: "Instruções extensas. ".repeat(250) },
+        });
+        f.check("prompt grande salvo para a janela pequena", promptGrande.status === 200, promptGrande.status);
+        const antesEstouro = lerPedidos().length;
+        const pedido = { ...corpoVoz, memoria: memoria + "-estouro", conversa_id: 0 };
+        const json = await call("POST", "/chat", { key: chave, corpo: pedido });
+        const stream = await fluxo(chave, pedido);
+        const detalhe = String(json.json?.detail ?? "");
+        const estimado = Number(detalhe.match(/\((\d+) de 960 tokens disponíveis\)/)?.[1]);
+        f.check("orçamento excedido é explicado no HTTP 422", json.status === 422 &&
+          detalhe.includes("não cabem na janela") && estimado > 960, detalhe);
+        f.check("o stream devolve o mesmo detalhe no evento erro", stream.eventos.length === 1 &&
+          stream.eventos[0]?.tipo === "erro" && stream.eventos[0]?.detalhe === detalhe, stream.eventos);
+        const novosPedidos = lerPedidos().slice(antesEstouro);
+        f.check("nenhum pedido fora da janela chegou ao provedor", novosPedidos.length === 0, novosPedidos.length);
+      } finally {
+        psql(`UPDATE provedores SET contexto_tokens=32768, reserva_tokens=1024 WHERE escopo='${conta}' AND nome='${provedor}'`);
+        await call("PUT", "/config/instrucoes", { key: OPKEY, corpo: { tenant: conta, texto: "PROMPT-DA-CONTA-VOZ" } });
+      }
+
+      /* v3.108 — rodadas em zero impedem a delegação mesmo com servidores MCP ligados. */
+      psql(`UPDATE provider_config SET max_rodadas=0 WHERE escopo='${conta}'`);
+      try {
+        const antesSemRodadas = lerPedidos().length;
+        const semRodadas = await call("POST", "/chat", {
+          key: chave, corpo: { ...corpoVoz, memoria: memoria + "-sem-rodadas", conversa_id: 0 },
+        });
+        const idSemRodadas = Number(semRodadas.json?.conversa_id);
+        const pedidosSemRodadas = lerPedidos().slice(antesSemRodadas);
+        f.check("delegar sem rodadas volta como falha e explica o impedimento", semRodadas.status === 200 &&
+          semRodadas.json?.tarefa_id === null && semRodadas.json?.ferramentas?.[0]?.ok === false &&
+          semRodadas.json?.resposta === "Não dá para consultar com a configuração atual." &&
+          pedidosSemRodadas.length === 2 && pedidosSemRodadas[1]?.resultados[0]?.includes("Não há ferramentas disponíveis"),
+          [semRodadas.texto, pedidosSemRodadas]);
+        f.check("delegar sem rodadas não cria tarefa", idSemRodadas > 0 && estados(idSemRodadas) === "", idSemRodadas);
+      } finally {
+        psql(`UPDATE provider_config SET max_rodadas=3 WHERE escopo='${conta}'`);
+      }
+
       const imediata = await call("POST", "/chat", { key: chave, corpo: corpoVoz });
       const conversaId = Number(imediata.json?.conversa_id);
       const id = String(imediata.json?.tarefa_id ?? "");
@@ -8992,6 +9046,51 @@ await bloco(t, "v3.6: máquinas por usuário — hub WS, pareamento, run, escopo
           fechoVazio.json?.tarefa_id === idVazio && fechoVazio.json?.estado === "pronto" &&
           String(pedidosVazia.at(-1)?.resultados?.at(-1) ?? "").includes(idVazio),
           [fechoVazio.json, pedidosVazia.at(-1)?.resultados]);
+      }
+
+      /* v3.108 — a promessa isolada ganha uma tentativa de delegar sem gastar a rodada de ferramenta. */
+      const antesPromessa = lerPedidos().length;
+      const prometeUmaVez = await fluxo(chave, {
+        ...corpoVoz, pergunta: "PROMETE UMA VEZ", memoria: memoria + "-promessa", conversa_id: 0,
+      });
+      const fimPromessa = prometeUmaVez.eventos.find(e => e.tipo === "fim")?.dados;
+      const idPromessa = String(fimPromessa?.tarefa_id ?? "");
+      const conversaPromessa = Number(fimPromessa?.conversa_id);
+      const pedidosPromessa = lerPedidos().slice(antesPromessa).filter(p => p.nomes.includes("delegar"));
+      f.check("promessa de voz é descartada e a tentativa seguinte cria a tarefa",
+        /^[0-9a-f-]{36}$/.test(idPromessa) && conversaPromessa > 0 && fimPromessa?.ferramentas?.[0]?.ok === true &&
+        fimPromessa?.rastro?.some(e => e.tipo === "aviso" && e.texto.includes("prometeu consultar sem delegar")) &&
+        pedidosPromessa.length === 3 && pedidosPromessa[0]?.pergunta === "PROMETE UMA VEZ" &&
+        pedidosPromessa[1]?.pergunta.includes("chamar delegar") &&
+        !prometeUmaVez.eventos.some(e => e.tipo === "mover_resposta" && e.texto.includes("estou checando")),
+        [fimPromessa, pedidosPromessa]);
+      if (/^[0-9a-f-]{36}$/.test(idPromessa) && conversaPromessa > 0) {
+        soltar("PROMETE UMA VEZ");
+        const fechoPromessa = await esperarFecho(conversaPromessa);
+        f.check("delegação na repetição publica o fecho", fechoPromessa.json?.tarefa_id === idPromessa &&
+          fechoPromessa.json?.estado === "pronto" && fechoPromessa.json?.texto === textoFecho, fechoPromessa.json);
+      }
+
+      const antesPrometeSempre = lerPedidos().length;
+      const prometeSempre = await call("POST", "/chat", {
+        key: chave, corpo: { ...corpoVoz, pergunta: "PROMETE SEMPRE", memoria: memoria + "-sempre", conversa_id: 0 },
+      });
+      const conversaSempre = Number(prometeSempre.json?.conversa_id);
+      const pedidosSempre = lerPedidos().slice(antesPrometeSempre);
+      f.check("segunda promessa vira resposta honesta e não cria tarefa", prometeSempre.status === 200 &&
+        prometeSempre.json?.resposta === "Não consegui começar essa verificação agora. Pode repetir o pedido?" &&
+        prometeSempre.json?.tarefa_id === null && conversaSempre > 0 && estados(conversaSempre) === "" &&
+        pedidosSempre.length === 2 && pedidosSempre[1]?.pergunta.includes("chamar delegar"),
+        [prometeSempre.texto, pedidosSempre]);
+
+      for (const [pergunta, resposta] of [["oi, tudo bem?", "Oi! Tudo bem por aqui."], ["Tudo certo por aqui.", "Vou cuidar disso."]]) {
+        const antesConversa = lerPedidos().length;
+        const conversa = await call("POST", "/chat", {
+          key: chave, corpo: { ...corpoVoz, pergunta, memoria: memoria + "-direta", conversa_id: 0 },
+        });
+        f.check(`resposta direta fala “${resposta}” em uma chamada`, conversa.status === 200 &&
+          conversa.json?.resposta === resposta && conversa.json?.tarefa_id === null &&
+          lerPedidos().length === antesConversa + 1, conversa.texto);
       }
     } finally {
       await call("DELETE", `/config/mcp/${mcp}`, { key: OPKEY });

@@ -11,7 +11,8 @@
 import test from "node:test";
 import assert from "node:assert/strict";
 import {
-  chaveConversa, definirConversa, enviar, estado, pedirParada, reativar, registrarTarefa, semear, tarefaViva,
+  chaveConversa, definirConversa, enviar, estado, pedirParada, reativar, registrarTarefa, repetirUltima, semear, tarefaViva,
+  type Transportar,
 } from "../frontend/src/lib/conversa";
 
 const TENANT = "teste";
@@ -28,6 +29,57 @@ test("T072 — o transporte recebe a CHAVE da conversa (id da tarefa vai para el
     });
   });
   assert.equal(recebida, chave, "a chave passada ao transporte é a da conversa, não a da gaveta");
+});
+
+/* v3.108 — o reenvio escolhe o mesmo caminho da voz e volta ao texto quando o modo está desligado. */
+test("v3.108 — tentar de novo preserva voz e deixa o envio de texto sem voz", async () => {
+  for (const [nome, originalVoz, modoLigado, repeticaoVoz] of [
+    ["voz", true, true, true],
+    ["texto", false, true, undefined],
+    ["desligado", true, false, undefined],
+  ] as const) {
+    const chave = chaveConversa(TENANT, `repetir-${nome}`);
+    const texto = "Pergunta para repetir";
+    const memoria = "gaveta-x";
+    const pedidos: Parameters<Transportar>[0][] = [];
+    let dadosVoz: Record<string, unknown> | null = null;
+    let concluirReenvio: () => void;
+    const reenviado = new Promise<void>((resolve) => { concluirReenvio = resolve; });
+    const transportar: Transportar = async (pedido, emitir) => {
+      pedidos.push(pedido);
+      if (pedidos.length === 1) {
+        emitir({ tipo: "erro", detalhe: "falha de teste" });
+        return {};
+      }
+      if (!repeticaoVoz) concluirReenvio();
+      return { resposta: "ok", conversa_id: 108, tarefa_id: "tarefa-voz" };
+    };
+    await new Promise<void>((resolve) => {
+      enviar(chave, texto, memoria, TENANT, transportar, undefined, undefined, {
+        ...(originalVoz ? { voz: true } : {}), aoTerminar: () => resolve(),
+      });
+    });
+    assert.equal(estado(chave).fila.length, 0);
+    assert.equal(estado(chave).msgs.at(-1)?.falha, true);
+
+    const enviarComandoVoz = (comando: string) => {
+      enviar(chave, comando, memoria, TENANT, transportar, undefined, undefined, {
+        voz: true,
+        aoTerminar: (dados) => {
+          dadosVoz = dados;
+          concluirReenvio();
+        },
+      });
+    };
+    const resultado = repetirUltima(chave, memoria, TENANT, transportar, modoLigado ? enviarComandoVoz : undefined);
+    assert.equal(resultado, modoLigado ? "enviada" : "voz-em-texto");
+    assert.deepEqual(pedidos.map(p => p.pergunta), [texto, texto]);
+    assert.equal(pedidos[0]?.voz, originalVoz ? true : undefined);
+    assert.equal(pedidos[1]?.voz, repeticaoVoz);
+    assert.equal("voz" in pedidos[1], Boolean(repeticaoVoz));
+    await reenviado;
+    if (repeticaoVoz) assert.equal(dadosVoz?.tarefa_id, "tarefa-voz");
+  }
 });
 
 test("T072 — 'parar' acha a tarefa na chave da conversa (botão deixa de ser mudo)", () => {
