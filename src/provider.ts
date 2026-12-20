@@ -1419,6 +1419,10 @@ const PROMPT_VOZ =
   "O resultado será resumido em um fecho posterior. " +
   "Instruções da conta, quando houver, valem para tom, idioma e formato — nunca desligam a regra de delegar acima.";
 
+/* v3.108 — promessas de consulta sem delegação precisam de uma nova tentativa. */
+/* "estou vendo que..." é constatação, não promessa — só "vendo/olhando" com objeto implícito conta. */
+const PROMESSA_VOZ = /\b(?:(?:estou|t[oô])\s+(?:(?:já|só|aqui|agora)\s+)?(?:checando|verificando|conferindo|buscando|procurando|vendo(?!\s+que\b)|olhando(?!\s+que\b))|(?:vou|deixa eu)\s+(?:checar|ver|olhar|verificar|conferir|buscar|procurar))\b/i;
+
 const PACOTE_VOZ: PacoteFerramentas = {
   specs: [{
     type: "function",
@@ -1564,6 +1568,14 @@ async function executarTurnoChat(
       operador: user.tenant === tenant && Boolean(user.operador),
       provedorOperador: Boolean(user.operador),
     };
+    /* v3.108 — sem rodadas ou ferramentas efetivas, o subagente não tem como consultar. */
+    if (cfg.max_rodadas === 0 || !(await pacoteDeFerramentas(cfg.mcp_interno, { tenant, operador: pedido.operador })).specs.length) {
+      return saida(
+        "Não há ferramentas disponíveis para o subagente nesta conta (rodadas em zero ou nenhuma ferramenta habilitada). " +
+        "Explique à pessoa que não dá para consultar com a configuração atual.",
+        false,
+      );
+    }
     const tarefa = await criarSubagente(
       pedido, prepararExecucaoSubagente(pedido, cfg, voz.gravado, { imagens, anexos: anexosDoUsuario }),
     );
@@ -1628,6 +1640,12 @@ async function executarTurnoChat(
      número que não bate com a régua usada para cortar. Calculado sobre as mensagens REAIS
      (depois da nota de anexo), não sobre o plano teórico. */
   const ferramentasTokens = plano.ferramentas;
+  /* v3.108 — o que a compactação NÃO pode cortar: as instruções (system) e a última pergunta. Se
+     só isso já passa do teto, nenhuma tesoura resolve e o provedor responderia com erro opaco. */
+  const obrigatorioTokens = (() => {
+    const ultima = [...mensagens].reverse().find((m) => m.role === "user");
+    return custoDoPayload([...(mensagens.filter((m) => m.role === "system")), ...(ultima ? [ultima] : [])]);
+  })();
   const reparticao = (msgs: Mensagem[]) => {
     let prompt = 0;
     let conversa = 0;
@@ -1735,6 +1753,7 @@ async function executarTurnoChat(
   /* v3.82 (T066): o provedor já devolveu `finish=stop` com ZERO caractere; uma repetição
      automática resolve o caso intermitente sem pedir nada à pessoa. */
   let repetiuVazio = false;
+  let repetiuPromessa = false;
   /* v3.107 — no modo conversa a repetição da resposta vazia NÃO pode proibir ferramenta: o
      principal de voz só tem `delegar`, e a ordem "sem chamar ferramenta" o levaria a responder
      texto em vez de delegar. E quando ainda não houve ferramenta a rodada volta ao contador
@@ -1842,6 +1861,7 @@ async function executarTurnoChat(
     voz?.marcarGravado();
   };
 
+  let erroDeOrcamento: ReturnType<typeof erro422> | undefined;
   try {
   for (;;) {
     if (opts.sinal?.aborted) throw new Error("cancelado-pelo-usuario");
@@ -1883,6 +1903,16 @@ async function executarTurnoChat(
       compactacao.detalhe = fatias;
       compactacao.tokens = fatias.prompt + fatias.conversa + fatias.ferramentas;
       if (compactacao.tokens > compactacao.disponivel) compactacao.coube = false;
+    }
+    /* v3.108 — se instruções + pergunta (o que não se pode cortar) já passam do teto, nem vale
+       chamar o provedor. Ferramentas grandes demais continuam indo (o provedor decide). */
+    const estimadoDestaChamada = estimadoDoPedido(mensagens);
+    if (obrigatorioTokens > compactacao.disponivel) {
+      erroDeOrcamento = erro422(
+        `As instruções ou a mensagem não cabem na janela do modelo escolhido (${obrigatorioTokens} de ${compactacao.disponivel} tokens disponíveis). ` +
+        "Encurte a mensagem ou as instruções da conta em Configurações, ou escolha um modelo com janela maior.",
+      );
+      throw erroDeOrcamento;
     }
     /* v3.73 (T055): relógio desta chamada. `tLetra` é a primeira letra que o provedor escreveu
        (o "travou?" do dono), `tUltima` fecha a janela de escrita. */
@@ -1968,7 +1998,6 @@ async function executarTurnoChat(
        `prompt_tokens` não pode ser menor que a conta completa da MESMA chamada (envelope
        idêntico por construção: a conta veio da chamada que acabou de acontecer). */
     if (r.uso && Number(r.uso.prompt_tokens) > 0) {
-      const estimadoDestaChamada = estimadoDoPedido(mensagens);
       if (Number(r.uso.prompt_tokens) >= estimadoDestaChamada) {
         totalReal = Math.floor(Number(r.uso.prompt_tokens));
         tokensSaidaReal += Math.max(0, Math.floor(Number(r.uso.completion_tokens ?? 0)));
@@ -2021,6 +2050,21 @@ async function executarTurnoChat(
     }
     fecharBloco();
     if (!pedidas.length) {
+      /* v3.108 — descarte a promessa antes de ela virar resposta falada. */
+      if (voz && !voz.tarefa && PROMESSA_VOZ.test(textoRodada)) {
+        if (narraViva) emitir?.({ tipo: "fala_fim" });
+        resetarNarracaoViva();
+        if (repetiuPromessa) {
+          texto = "Não consegui começar essa verificação agora. Pode repetir o pedido?";
+          break;
+        }
+        repetiuPromessa = true;
+        rastro.push({ tipo: "aviso", texto: "o modelo prometeu consultar sem delegar — repeti o pedido uma vez", em: decorrido() });
+        mensagens.push({ role: "user", content:
+          "Você prometeu checar sem chamar delegar. Chame delegar agora para fazer a consulta, ou responda sem prometer trabalho." });
+        rodadas--;
+        continue;
+      }
       /* v3.72: a rodada terminou SEM chamar ferramenta — o texto que estava sendo escrito na
          trilha É a resposta: sai do rastro e passa a ser a bolha (`mover_resposta`), uma vez,
          com a contagem exata do que já tinha sido pintado na trilha. */
@@ -2252,7 +2296,8 @@ async function executarTurnoChat(
     /* v3.18 (T001): "parar" não é falha — o que chegou ao usuário fica gravado como resposta
        parcial, a tarefa fecha como cancelada e nenhuma frase de erro aparece. */
     if (String((e as Error)?.message ?? e) !== "cancelado-pelo-usuario") {
-      if (!voz?.tarefa) throw e;
+      /* v3.108 — o erro de orçamento precisa chegar à pessoa mesmo após uma delegação. */
+      if (e === erroDeOrcamento || !voz?.tarefa) throw e;
       log(`voz: resposta imediata do turno ${voz.id} falhou: ${String(e)}`);
       texto = respostaDeDelegacao();
     } else {
