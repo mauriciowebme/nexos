@@ -175,6 +175,12 @@ export async function initDb(dim: number): Promise<void> {
   /* v3.44: prints/arquivos que a máquina mandou durante o turno */
   await q(`ALTER TABLE chat_tarefas ADD COLUMN IF NOT EXISTS anexos JSONB`);
 
+  /* v3.103: tarefas privadas do agente de voz. */
+  await q(`ALTER TABLE chat_tarefas ADD COLUMN IF NOT EXISTS tipo TEXT NOT NULL DEFAULT 'chat'`);
+  await q(`ALTER TABLE chat_tarefas ADD COLUMN IF NOT EXISTS turno_id UUID`);
+  await q(`ALTER TABLE chat_tarefas ADD COLUMN IF NOT EXISTS subagente_operador BOOLEAN NOT NULL DEFAULT false`);
+  await q(`ALTER TABLE chat_tarefas ADD COLUMN IF NOT EXISTS subagente_provedor_operador BOOLEAN NOT NULL DEFAULT false`);
+
   // container pode ter morrido no meio de um job: devolve pra fila
   await q(`UPDATE ingest_jobs SET status = 'na_fila', chunks_feitos = 0 WHERE status = 'processando'`);
 
@@ -197,6 +203,9 @@ export { n };
 
 /** Boot: processo reiniciou = tarefa rodando virou falha; terminadas antigas saem. */
 export async function limparTarefas(): Promise<void> {
-  await q(`UPDATE chat_tarefas SET status = 'falhou', aviso = 'processo reiniciou' WHERE status = 'rodando'`);
-  await q(`DELETE FROM chat_tarefas WHERE status <> 'rodando' AND atualizado_em < now() - interval '10 minutes'`);
+  await q(`UPDATE chat_tarefas SET status = 'falhou', aviso = 'processo reiniciou',
+    atualizado_em = CASE WHEN tipo = 'subagente' THEN now() ELSE atualizado_em END
+    WHERE status = 'rodando'`);
+  await q(`DELETE FROM chat_tarefas WHERE status NOT IN ('rodando', 'na_fila')
+    AND atualizado_em < now() - interval '10 minutes'`);
 }

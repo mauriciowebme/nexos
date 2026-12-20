@@ -5,6 +5,7 @@ import { CONFIG, log } from "./config";
 import { initDb, limparTarefas, pool, waitDb } from "./db";
 import { embedderDim, esperarEmbedder, marcarEmbedder } from "./embed";
 import { detectarOcr } from "./ocr";
+import { detectarVoz } from "./voz_audio";
 import { pararWorker, workerLoop } from "./ingest";
 import { iniciarDecayLoop, pararDecayLoop } from "./decay";
 import { iniciarAnexos } from "./anexos";
@@ -20,6 +21,7 @@ import { initMetricas } from "./dashboard";
 import { anexarHubMaquinas, initMaquinas } from "./maquinas";
 import { aquecerMetadadosCliente } from "./cliente_binario";
 import { initMcpAcesso } from "./mcp_acesso";
+import { retomarFilaSubagentes } from "./tarefa";
 
 let filho: ChildProcess | null = null;
 let encerrando = false;
@@ -71,7 +73,7 @@ async function main(): Promise<void> {
   subirEmbedder();
   const ok = await esperarEmbedder();
   if (!ok) log("AVISO: embedder nao respondeu no boot; fila pausada ate ele subir");
-  await detectarOcr();
+  await Promise.all([detectarOcr(), detectarVoz()]);
 
   await waitDb();
   if (!embedderDim()) {
@@ -117,6 +119,7 @@ async function main(): Promise<void> {
   const app = criarApp();
   anexarHubMaquinas(app.server as unknown as import("node:http").Server); // v3.6: /maquina/ws no MESMO servidor/porta
   await app.listen({ port: CONFIG.port, host: CONFIG.host });
+  await retomarFilaSubagentes();
   log(`servindo em http://${CONFIG.host}:${CONFIG.port} (v${CONFIG.versao})`);
   aquecerMetadadosCliente(); // v3.100: o sha256 dos binários é lido em segundo plano no boot (a primeira máquina não paga a leitura de ~250 MB)
 

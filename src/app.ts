@@ -42,6 +42,7 @@ import { HttpError, iso , erro422, erro404 } from "./errors";
 import { authenticate, ipCliente } from "./auth";
 import { embedderDim, embedderDisponivel } from "./embed";
 import { detectarOcr, ocrDisponivel } from "./ocr";
+import { detectarVoz, falarTexto, LIMITE_AUDIO_VOZ, LIMITE_BASE64_VOZ, LIMITE_TEXTO_VOZ, transcreverAudio } from "./voz_audio";
 import { enqueueIngest, IngestBody } from "./ingest";
 import { runDecay } from "./decay";
 import { faxina } from "./faxina";
@@ -111,7 +112,7 @@ import {
   apagarProvedor,
   provarModelos,
 } from "./provedores";
-import { assinarTarefa, criarTarefa, cancelarTarefa, enfileirarFala, listarTarefas, notificarTarefa, rodarTarefa, verTarefa } from "./tarefa";
+import { assinarTarefa, consultarFechoVoz, criarTarefa, cancelarTarefa, enfileirarFala, listarTarefas, notificarTarefa, rodarTarefa, verTarefa } from "./tarefa";
 import multipart from "@fastify/multipart";
 import { LIMITE_BYTES } from "./conversor";
 import {
@@ -205,6 +206,9 @@ export function criarApp(): FastifyInstance {
     }
     const status = (err as any).statusCode;
     if (status === 413) {
+      if (req.routeOptions?.url === "/voz/transcrever" || req.routeOptions?.url === "/voz/falar") {
+        return reply.code(422).send({ detail: "corpo maior que o limite da rota de voz" });
+      }
       if (req.routeOptions?.url === "/mcp") {
         return reply.code(413).send({ detail: `corpo JSON do MCP maior que ${LIMITE_CORPO_MCP} bytes; para arquivos grandes, use o envio binário por anexo` });
       }
@@ -247,6 +251,9 @@ export function criarApp(): FastifyInstance {
     "/chat": "chat",
     "/chat/stream": "chat_stream",
     "/chat/tarefa": "chat_tarefa",
+    "/voz/transcrever": "voz_transcrever",
+    "/voz/falar": "voz_falar",
+    "/voz/estado": "voz_estado",
     "/search": "search",
     "/ingest": "ingest",
     "/arquivos": "arquivos",
@@ -254,9 +261,11 @@ export function criarApp(): FastifyInstance {
   app.addHook("onResponse", async (req, reply) => {
     try {
       const rota = ROTAS_PAINEL[String(req.routeOptions?.url ?? "")];
-      if (!rota || req.method !== "POST") return;
+      if (!rota || (req.method !== "POST" && req.routeOptions.url !== "/voz/estado")) return;
+      const voz = rota.startsWith("voz_");
+      if (voz && (reply.statusCode === 401 || reply.statusCode === 429)) return;
       const u = usuario(req);
-      const corpo = (req.body ?? {}) as Record<string, unknown>;
+      const corpo = (voz ? {} : req.body ?? {}) as Record<string, unknown>;
       const chaves = Object.entries(corpo)
         .map(([k, v]) =>
           `${k}=${typeof v === "string" ? `${v.length}ch` : Array.isArray(v) ? `${v.length}it` : v === null ? "vazio" : typeof v}`,
@@ -1377,9 +1386,56 @@ function escopo(u: Usuario, req: { query?: unknown; body?: unknown }): Usuario {
       anexos: (b.anexos as { id: string; nome?: string; bytes?: number }[] | undefined) ?? [],
       /* v3.81: em qual conversa o turno entra (sem id, nasce uma nova) */
       conversa_id: b.conversa_id ?? null,
+      voz: b.voz === true,
     });
     void contarUso("chats");
     return r;
+  });
+
+  app.get("/chat/voz/fecho", async (req, reply) => {
+    const u = usuario(req);
+    const s = req.query as Record<string, string>;
+    const conversaId = Number(s.conversa_id);
+    if (typeof s.conversa_id !== "string" || !Number.isSafeInteger(conversaId) || conversaId <= 0) {
+      throw erro422("conversa_id precisa ser um id numérico");
+    }
+    if (s.depois_de !== undefined && typeof s.depois_de !== "string") {
+      throw erro422("depois_de precisa ser um UUID de tarefa");
+    }
+    reply.header("cache-control", "no-store");
+    return consultarFechoVoz(u, { conversaId, depoisDe: s.depois_de ?? null, tenant: s.tenant ?? null });
+  });
+
+  app.get("/voz/estado", async (req, reply) => {
+    usuario(req);
+    reply.header("cache-control", "no-store");
+    return detectarVoz();
+  });
+
+  // Reserva espaço para o envelope JSON além do campo base64.
+  app.post("/voz/transcrever", {
+    bodyLimit: LIMITE_BASE64_VOZ + 1024,
+    onRequest: async (req) => { usuario(req); },
+  }, async (req) => {
+    const b64 = vString(corpo(req).audio_base64, "audio_base64", { obrigatorio: true, min: 1, max: LIMITE_BASE64_VOZ });
+    const audio = Buffer.from(b64, "base64");
+    if (audio.toString("base64") !== b64) throw erro422("audio_base64 inválido");
+    if (audio.length > LIMITE_AUDIO_VOZ) throw erro422("áudio excede 2 MiB");
+    return { texto: await transcreverAudio(audio) };
+  });
+
+  app.post("/voz/falar", {
+    // O JSON pode representar caracteres suplementares com dois escapes Unicode.
+    bodyLimit: LIMITE_TEXTO_VOZ * 12 + 1024,
+    onRequest: async (req) => { usuario(req); },
+  }, async (req) => {
+    const texto = vString(corpo(req).texto, "texto", { obrigatorio: true, min: 1 });
+    if (texto.length > LIMITE_TEXTO_VOZ && [...texto].length > LIMITE_TEXTO_VOZ) {
+      throw erro422(`texto: máximo de ${LIMITE_TEXTO_VOZ} caracteres`);
+    }
+    if (!texto.trim()) throw erro422("envie um texto para falar");
+    const { audio, mime } = await falarTexto(texto);
+    return { audio_base64: audio.toString("base64"), mime };
   });
 
   /** v3.3: tarefa de chat que roda no servidor — grava a linha `rodando`, dispara o
@@ -1574,7 +1630,8 @@ function escopo(u: Usuario, req: { query?: unknown; body?: unknown }): Usuario {
       const dados = await responderChat(
         u,
         { pergunta, memoria, tenant, provedor, modelo, imagens: b.imagens as { mime: string; base64: string }[] | undefined,
-          anexos: (b.anexos as { id: string; nome?: string; bytes?: number }[] | undefined) ?? [] },
+          anexos: (b.anexos as { id: string; nome?: string; bytes?: number }[] | undefined) ?? [],
+          ...(b.voz === true ? { voz: true, conversa_id: b.conversa_id ?? null } : {}) },
         enviar,
       );
       enviar({ tipo: "fim", dados });
