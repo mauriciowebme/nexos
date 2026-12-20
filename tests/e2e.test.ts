@@ -8718,7 +8718,7 @@ await bloco(t, "v3.6: máquinas por usuário — hub WS, pareamento, run, escopo
         const nomes = (j.tools || []).map(t => t.function.name);
         const pergunta = j.messages.filter(m => m.role === "user").at(-1)?.content || "";
         const resultados = j.messages.filter(m => m.role === "tool").map(m => m.content);
-        pedidos.push({ nomes, pergunta, resultados, stream: j.stream });
+        pedidos.push({ nomes, pergunta, resultados, stream: j.stream, sistema: j.messages.find(m => m.role === "system")?.content || "" });
         const responder = (texto, chamadas = []) => {
           const message = { role: "assistant", content: texto };
           if (chamadas.length) message.tool_calls = chamadas;
@@ -8738,6 +8738,10 @@ await bloco(t, "v3.6: máquinas por usuário — hub WS, pareamento, run, escopo
           return responder("Encontrei a gaveta e confirmei no serviço externo.");
         }
         if (nomes.length === 1 && nomes[0] === "delegar") {
+          if (pergunta === "VAZIA UMA VEZ") return responder("");
+          if (pergunta.startsWith("Sua última resposta chegou VAZIA")) {
+            return responder("", [tool("delegacao", "delegar", { instrucao: "Executar: VAZIA UMA VEZ" })]);
+          }
           if (resultados.length && !pergunta.includes("SEGUNDO")) {
             return responder(resultados.at(-1).startsWith("Na fila,")
               ? "Anotei. Faço assim que chegar a vez." : "Vou cuidar disso.");
@@ -8777,7 +8781,7 @@ await bloco(t, "v3.6: máquinas por usuário — hub WS, pareamento, run, escopo
       return r;
     };
     const soltar = (pergunta: string) => noFalso("/soltar?instrucao=" + encodeURIComponent("Executar: " + pergunta));
-    const lerPedidos = () => noFalso("/pedidos") as { pergunta: string; nomes: string[]; resultados: string[]; stream: boolean }[];
+    const lerPedidos = () => noFalso("/pedidos") as { pergunta: string; nomes: string[]; resultados: string[]; stream: boolean; sistema: string }[];
     const estados = (conversaId: number) => psql(`SELECT id||'|'||status FROM chat_tarefas
       WHERE conversa_id=${conversaId} AND tipo='subagente' ORDER BY criado_em, id`);
 
@@ -8792,6 +8796,8 @@ await bloco(t, "v3.6: máquinas por usuário — hub WS, pareamento, run, escopo
         VALUES ('${conta}', '${provedor}', 'openai', '${endereco}/v1', 'voz-falso', true, true, 32768)`);
       const servidor = await call("POST", "/config/mcp", { key: OPKEY, corpo: { nome: mcp, url: endereco + "/mcp" } });
       f.check("MCP externo ligado no chat", servidor.status === 200 && servidor.json?.nomes?.includes(mcp + "__eco"), servidor.texto);
+      const promptConta = await call("PUT", "/config/instrucoes", { key: OPKEY, corpo: { tenant: conta, texto: "PROMPT-DA-CONTA-VOZ" } });
+      f.check("prompt configurável da conta salvo", promptConta.status === 200 && promptConta.json?.system_prompt === "PROMPT-DA-CONTA-VOZ", promptConta.texto);
       const gaveta = await call("POST", "/gavetas", { key: chave, corpo: { memoria } });
       f.check("gaveta exclusiva da conta de voz", gaveta.status === 201, gaveta.texto);
 
@@ -8939,6 +8945,13 @@ await bloco(t, "v3.6: máquinas por usuário — hub WS, pareamento, run, escopo
       f.check("principal oferece exclusivamente delegar em JSON e SSE", principais.length >= 2 &&
         principais.some(p => p.stream) && principais.every(p => JSON.stringify(p.nomes) === '["delegar"]'),
         principais.map(p => p.nomes));
+      f.check("principal de voz recebe o prompt fixo (delega sempre) e depois o da conta, em toda chamada",
+        principais.length >= 2 && principais.every(p => {
+          const s = String(p.sistema ?? "");
+          return s.includes("NÃO tem ferramentas próprias") && s.includes("vai SEMPRE por delegar") &&
+            s.includes("PROMPT-DA-CONTA-VOZ") &&
+            s.indexOf("NÃO tem ferramentas próprias") < s.indexOf("PROMPT-DA-CONTA-VOZ");
+        }), principais.map(p => String(p.sistema ?? "").slice(0, 160)));
       f.check("delegar informa ao modelo o novo id e a posição de cada tarefa na fila",
         principais.some(p => p.resultados.includes(`Na fila, id ${idSegunda}, posição 1.`)) &&
         principais.some(p => p.resultados.includes(`Na fila, id ${idFalha}, posição 2.`)), [idSegunda, idFalha]);
@@ -8952,6 +8965,34 @@ await bloco(t, "v3.6: máquinas por usuário — hub WS, pareamento, run, escopo
       const pacoteTexto = pedidos.find(p => p.pergunta === "Chat de texto.")?.nomes;
       f.check("chat de texto mantém o pacote completo", texto.status === 200 && texto.json?.resposta === "Resposta de texto." &&
         texto.json?.tarefa_id === undefined && Boolean(executor) && JSON.stringify(pacoteTexto) === JSON.stringify(executor?.nomes), pacoteTexto ?? []);
+      const sistemaTexto = String(pedidos.find(p => p.pergunta === "Chat de texto.")?.sistema ?? "");
+      f.check("chat de texto recebe o prompt da conta e não o fixo da voz",
+        sistemaTexto.includes("PROMPT-DA-CONTA-VOZ") && !sistemaTexto.includes("NÃO tem ferramentas próprias"),
+        sistemaTexto.slice(0, 200));
+
+      /* v3.107 — a repetição da resposta VAZIA no modo conversa não pode proibir ferramenta
+         nem gastar a única rodada de voz: o segundo pedido delega e cria a tarefa. */
+      const antesVazia = lerPedidos().length;
+      const vazia = await call("POST", "/chat", {
+        key: chave, corpo: { pergunta: "VAZIA UMA VEZ", memoria: memoria + "-vazia", provedor, voz: true },
+      });
+      const idVazio = String(vazia.json?.tarefa_id ?? "");
+      const conversaVazia = Number(vazia.json?.conversa_id);
+      const pedidosVazia = lerPedidos().slice(antesVazia).filter(p => JSON.stringify(p.nomes) === '["delegar"]');
+      f.check("voz repete a resposta vazia e ainda delega na repetição",
+        vazia.status === 200 && /^[0-9a-f-]{36}$/.test(idVazio) && pedidosVazia.length === 3 &&
+        pedidosVazia[0]?.pergunta === "VAZIA UMA VEZ" &&
+        String(pedidosVazia[1]?.pergunta ?? "").startsWith("Sua última resposta chegou VAZIA") &&
+        !String(pedidosVazia[1]?.pergunta ?? "").includes("sem chamar ferramenta"),
+        [vazia.texto, pedidosVazia.map(p => p.pergunta)]);
+      if (/^[0-9a-f-]{36}$/.test(idVazio) && conversaVazia > 0) {
+        soltar("VAZIA UMA VEZ");
+        const fechoVazio = await esperarFecho(conversaVazia);
+        f.check("tarefa criada na repetição recebe o id e publica o fecho",
+          fechoVazio.json?.tarefa_id === idVazio && fechoVazio.json?.estado === "pronto" &&
+          String(pedidosVazia.at(-1)?.resultados?.at(-1) ?? "").includes(idVazio),
+          [fechoVazio.json, pedidosVazia.at(-1)?.resultados]);
+      }
     } finally {
       await call("DELETE", `/config/mcp/${mcp}`, { key: OPKEY });
       if (chave) await call("DELETE", `/usuarios/${conta}`, { key: OPKEY });
