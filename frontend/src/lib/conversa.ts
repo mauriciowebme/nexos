@@ -49,7 +49,7 @@ export type EventoTransporte =
 
 /** quem sabe falar com o servidor (o Chat injeta; o teste injeta um falso) */
 export type Transportar = (
-  pedido: { pergunta: string; memoria: string; tenant?: string; provedor?: string; modelo?: string; imagens?: AnexoImagem[]; anexos?: AnexoEnviado[] },
+  pedido: { pergunta: string; memoria: string; tenant?: string; conversa_id?: number; provedor?: string; modelo?: string; imagens?: AnexoImagem[]; anexos?: AnexoEnviado[]; voz?: true },
   onEvent: (e: EventoTransporte) => void,
   /** v3.97 (T072): a CHAVE da conversa que pediu o turno — o id da tarefa vai para ela, não
    *  para a chave da gaveta (era o que deixava o "parar" mudo e o steering inerte). */
@@ -192,9 +192,22 @@ export function velocidadeDoCusto(custo: unknown): MedicaoEscrita | null {
   return { ateLetraMs: Math.max(0, Number(c.ms_ate_primeira_letra ?? 0)), escritaMs, tokEscrita, tokS };
 }
 
+type OpcoesTurno = {
+  voz?: true;
+  aoTerminar?: (dados: Record<string, unknown> | null, erro?: string) => void;
+};
+
+type TurnoNaFila = {
+  id: string;
+  texto: string;
+  imagens?: AnexoImagem[];
+  arquivos?: AnexoEnviado[];
+  opcoes?: OpcoesTurno;
+};
+
 export type Estado = {
   msgs: Linha[];
-  fila: { id: string; texto: string; imagens?: AnexoImagem[]; arquivos?: AnexoEnviado[] }[];
+  fila: TurnoNaFila[];
   rodando: boolean;
   /** v3.18 (T001): id da tarefa no servidor do turno em curso ("" = nada para parar) */
   tarefaId: string;
@@ -439,6 +452,7 @@ export function enviar(
   imagens?: AnexoImagem[],
   /** v3.46: arquivos grandes já no servidor (id) — a bolha mostra nome e tamanho */
   arquivos?: AnexoEnviado[],
+  opcoes?: OpcoesTurno,
 ): string {
   const c = pega(chave);
   const id = proximoId();
@@ -447,7 +461,7 @@ export function enviar(
     ...(imagens?.length ? { imagens } : {}),
     ...(arquivos?.length ? { arquivos } : {}),
   });
-  c.fila.push({ id, texto, ...(imagens?.length ? { imagens } : {}), ...(arquivos?.length ? { arquivos } : {}) });
+  c.fila.push({ id, texto, ...(imagens?.length ? { imagens } : {}), ...(arquivos?.length ? { arquivos } : {}), opcoes });
   notifica(chave);
   void bombeia(chave, memoria, tenant, transportar);
   return id;
@@ -482,10 +496,16 @@ export function falarNoTurno(chave: string, texto: string): string {
   return alvo.id;
 }
 
+function filtrarFila(c: Conversa, manter: (turno: TurnoNaFila) => boolean): void {
+  const removidos = c.fila.filter((turno) => !manter(turno));
+  c.fila = c.fila.filter(manter);
+  for (const turno of removidos) turno.opcoes?.aoTerminar?.(null, "O comando foi cancelado.");
+}
+
 /** cancela antes de sair (se já estiver escrevendo, cancela a próxima, não a viva) */
 export function cancelar(chave: string, id: string): void {
   const c = pega(chave);
-  c.fila = c.fila.filter((x) => x.id !== id);
+  filtrarFila(c, (x) => x.id !== id);
   c.msgs = c.msgs.filter((m) => m.id !== id);
   notifica(chave);
 }
@@ -512,7 +532,7 @@ export function pedirParada(chave: string): string {
 export function descartarUltimos(chave: string, n: number): void {
   const c = pega(chave);
   c.msgs = c.msgs.slice(0, Math.max(0, c.msgs.length - n));
-  c.fila = c.fila.filter((f) => c.msgs.some((m) => m.id === f.id && m.naFila));
+  filtrarFila(c, (f) => c.msgs.some((m) => m.id === f.id && m.naFila));
   notifica(chave);
 }
 
@@ -523,7 +543,7 @@ export function apararAteSid(chave: string, sid: number): void {
   const i = c.msgs.findIndex((m) => m.sid === sid);
   if (i < 0) return;
   c.msgs = c.msgs.slice(0, i);
-  c.fila = c.fila.filter((f) => c.msgs.some((m) => m.id === f.id && m.naFila));
+  filtrarFila(c, (f) => c.msgs.some((m) => m.id === f.id && m.naFila));
   notifica(chave);
 }
 
@@ -531,7 +551,7 @@ export function apararAteSid(chave: string, sid: number): void {
 export function limpar(chave: string): void {
   const c = pega(chave);
   c.msgs = c.msgs.filter((m) => m.escrevendo);
-  c.fila = [];
+  filtrarFila(c, () => false);
   notifica(chave);
 }
 
@@ -762,11 +782,13 @@ async function bombeia(chave: string, memoria: string, tenant: string | undefine
   let falou = false; // se os balões chegaram pelo stream, o `fim` nao re-insere (nem duplica)
   /* caixa mutável: o evento `fim` escreve aqui por dentro do closure */
   const caixa: { dados: Record<string, unknown> | null } = { dados: null };
+  let final: Record<string, unknown> | null = null;
   let erro = "";
   try {
     const saida = await transportar(
       { pergunta: item.texto, memoria, ...(tenant ? { tenant } : {}), ...(item.imagens?.length ? { imagens: item.imagens } : {}),
         ...(item.arquivos?.length ? { anexos: item.arquivos } : {}), ...(c.conversaId ? { conversa_id: c.conversaId } : {}),
+        ...(item.opcoes?.voz ? { voz: true } : {}),
         ...getSelecao(chave) },
       (e) => {
       const bolha = c.msgs.find((m) => m.id === vivoId);
@@ -853,9 +875,11 @@ async function bombeia(chave: string, memoria: string, tenant: string | undefine
       },
       chave,
     );
+    final = caixa.dados ?? saida;
+    if (!erro && typeof final?.conversa_id === "number") c.conversaId ??= final.conversa_id;
     const bolha = c.msgs.find((m) => m.id === vivoId);
     if (bolha) {
-      const r = caixa.dados ?? saida ?? { resposta: bruto, ferramentas: [] };
+      const r = final ?? { resposta: bruto, ferramentas: [] };
       bolha.texto = erro ? "não consegui responder: " + erro : String(r.resposta ?? bruto);
       if (!bolha.raciocinio && r.raciocinio) bolha.raciocinio = String(r.raciocinio);
       /* v3.34: o tempo do cabeçalho é o do TURNO medido pelo servidor, não a soma dos trechos */
@@ -895,11 +919,12 @@ async function bombeia(chave: string, memoria: string, tenant: string | undefine
       bolha.falha = Boolean(erro);
     }
   } catch (e) {
+    erro = e instanceof Error ? e.message || "o chat falhou" : String(e);
     const bolha = c.msgs.find((m) => m.id === vivoId);
     if (bolha) {
       bolha.escrevendo = false;
       bolha.falha = true;
-      bolha.texto = "não consegui responder: " + (e as Error).message;
+      bolha.texto = "não consegui responder: " + erro;
     }
   } finally {
     const pergunta = c.msgs.find((m) => m.id === item.id);
@@ -911,5 +936,6 @@ async function bombeia(chave: string, memoria: string, tenant: string | undefine
     c.parando = false;
     notifica(chave);
     if (c.fila.length) void bombeia(chave, memoria, tenant, transportar);
+    item.opcoes?.aoTerminar?.(erro ? null : final, erro || undefined);
   }
 }

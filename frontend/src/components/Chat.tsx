@@ -4,6 +4,7 @@ import { useToast } from "./Toast";
 import { mdParaHtml } from "../lib/md";
 import { TelaGerada } from "./TelaGerada";
 import { abrirConversa } from "../lib/conversas";
+import { useModoConversa } from "../hooks/useModoConversa";
 import {
   apararAteSid,
   assinar,
@@ -173,7 +174,7 @@ async function bombearTarefa(
         /* servidor inacessível também: tratar como rodando e tentar de novo */
       }
       if (t && t.status !== "rodando") {
-        if (t.status === "terminou") return { resposta: t.parcial, ferramentas: t.ferramentas ?? [], telas: t.telas ?? [], aviso: t.aviso ?? null };
+        if (t.status === "terminou") return { resposta: t.parcial, ferramentas: t.ferramentas ?? [], telas: t.telas ?? [], aviso: t.aviso ?? null, conversa_id: t.conversa_id };
         throw new ApiErro(0, t.aviso || "a tarefa falhou");
       }
       /* servidor respondeu o status (ou o stream entregou vida) = conexão saudável:
@@ -592,6 +593,7 @@ export function Chat({
   onAbrirConversas,
   conversaId,
   onTurnoFim,
+  onRascunhoGravado,
   gavetas,
   onTrocarGaveta,
   resetSinal,
@@ -602,6 +604,7 @@ export function Chat({
   conversaId: number | null;
   /** um turno terminou de gravar: a lista lateral recarrega (título, data, prévia) */
   onTurnoFim: () => void;
+  onRascunhoGravado: (id: number) => void;
   gavetas: { memoria: string; rotulo: string; fixada: boolean }[];
   onTrocarGaveta: (memoria: string) => void;
   /** v3.81: "+ nova conversa" no painel lateral — o chat limpa a tela, o servidor não apaga nada */
@@ -712,9 +715,9 @@ export function Chat({
   }, []);
 
   const tenantParam = operador && escopo.tenant ? escopo.tenant : undefined;
-  /* v3.81: a chave do estado vivo é a CONVERSA (id). Sem id ainda, é o rascunho da gaveta —
-     quando o turno cria a conversa, o App seleciona o id e a chave muda (histórico reabre). */
-  const chave = conversaId ? chaveConversa(escopo.tenant, `c${conversaId}`) : chaveConversa(escopo.tenant, memoria);
+  /* Cada rascunho mantém sua fila até a conversa ser aberta pelo id retornado no turno. */
+  const chaveRascunho = `${chaveConversa(escopo.tenant, escopo.memoria)}|rascunho:${resetSinal}`;
+  const chave = conversaId ? chaveConversa(escopo.tenant, `c${conversaId}`) : chaveRascunho;
   /* até onde o resumo da compactação cobriu (id da mensagem) — desenha a marca na conversa */
   const [compactadoAte, setCompactadoAte] = useState<number | null>(null);
   /* o painel pediu "nova conversa": limpa a tela (sem tocar no histórico guardado) */
@@ -728,7 +731,7 @@ export function Chat({
 
   /* o estado vivo aprende a qual conversa pertence (todo turno leva conversa_id) */
   useEffect(() => {
-    definirConversa(chave, conversaId ?? null);
+    if (conversaId) definirConversa(chave, conversaId);
   }, [chave, conversaId]);
   /* o App é avisado quando um turno termina de gravar (a lista lateral recarrega) */
   const fimRef = useRef<() => void>(() => {});
@@ -790,10 +793,24 @@ export function Chat({
     return assinar(chave, gritar);
   }, [chave]);
 
+  useEffect(() => {
+    if (conversaId !== null || !snap.conversaId || snap.rodando || snap.fila.length) return;
+    const atual = estado(chave);
+    if (!atual.conversaId || atual.rodando || atual.fila.length) return;
+    if (perguntaRef.current.trim()) {
+      rascunhos.current.set(chaveConversa(escopo.tenant, `c${atual.conversaId}`), perguntaRef.current);
+    }
+    onRascunhoGravado(atual.conversaId);
+  }, [chave, conversaId, escopo.tenant, onRascunhoGravado, snap.conversaId, snap.rodando, snap.fila.length]);
+
   /* v3.16: a busca de gavetas e provider saiu daqui — vive no App (dono da lateral,
      onde o contexto da conversa passou a ser mostrado). O Chat recebe provider por props. */
 
-  const carregarHistorico = useCallback(async () => {
+  const [fechoPendente, setFechoPendente] = useState<{ id: number; escopo: string } | null>(null);
+  const consultaHistorico = useRef(0);
+  const carregarHistorico = useCallback(async (vigente: () => boolean, aposFecho?: () => void) => {
+    const consulta = ++consultaHistorico.current;
+    const ativa = () => consultaHistorico.current === consulta && vigente();
     try {
       /* v3.81: a conversa é um objeto — abrir pelo id. Sem id (rascunho) a tela começa vazia;
          servidor antigo (404) cai no histórico por gaveta. */
@@ -801,15 +818,20 @@ export function Chat({
       if (conversaId) {
         try {
           const r = await abrirConversa(conversaId, { tenant: tenantParam, limit: 200 });
-          h = { tenant: r.conversa.memoria ? escopo.tenant : escopo.tenant, memoria, mensagens: r.mensagens as unknown as ChatHistorico["mensagens"] };
+          if (!ativa()) return;
+          h = { tenant: escopo.tenant, memoria, mensagens: r.mensagens as unknown as ChatHistorico["mensagens"] };
           setCompactadoAte(r.conversa.compactado_ate ?? null);
         } catch (e) {
+          if (!ativa()) return;
           /* v3.97 (T072): falhar ao abrir a conversa NÃO semeia a gaveta inteira (a rota
              antiga /chat devolve mensagens de todas as conversas — a tela mostrava conversa
              misturada como se fosse desta). Erro na cara + tela vazia de histórico. */
           toast("não consegui abrir a conversa: " + (e as Error).message, "erro");
-          semear(chave, []);
-          setCompactadoAte(null);
+          if (aposFecho) aposFecho();
+          else {
+            semear(chave, []);
+            setCompactadoAte(null);
+          }
           return;
         }
       } else {
@@ -850,6 +872,10 @@ export function Chat({
     } catch (e) {
       toast("histórico: " + (e as Error).message, "erro");
     }
+    if (aposFecho) {
+      aposFecho();
+      return;
+    }
     /* v3.3: fechou a aba no meio e voltou? A tarefa viva do servidor entra na tela
        (pergunta empurrada + bolha escrevendo desde o parcial, religando sozinha).
        Em servidor antigo a rota não existe: silencia, o histórico acima já valeu. */
@@ -863,7 +889,7 @@ export function Chat({
         "/chat/tarefas?" + qs({ memoria, conversa_id: String(conversaId), ...(tenantParam ? { tenant: tenantParam } : {}) }),
       );
       const viva = (tv.tarefas ?? []).find((t) => Number(t.conversa_id ?? 0) === conversaId);
-      if (viva) {
+      if (ativa() && viva) {
         void reativar(
           chave,
           { id: String(viva.id), pergunta: String(viva.pergunta ?? ""), parcial: String(viva.parcial ?? ""), conversaId },
@@ -873,12 +899,28 @@ export function Chat({
     } catch {
       /* servidor antigo ou rede caída agora: nada a readotar */
     }
-    // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [chave, memoria, tenantParam, conversaId, toast]);
+  }, [chave, memoria, tenantParam, conversaId, escopo.tenant, toast]);
 
   useEffect(() => {
-    void carregarHistorico();
+    let vigente = true;
+    void carregarHistorico(() => vigente);
+    return () => { vigente = false; };
   }, [carregarHistorico]);
+
+  useEffect(() => {
+    if (!fechoPendente || fechoPendente.id !== conversaId || fechoPendente.escopo !== chaveRascunho) return;
+    const antes = estado(chave);
+    if (antes.rodando || antes.fila.length) return;
+    let vigente = true;
+    /* A resposta do histórico pode cruzar um turno novo. Deixe a fila terminar e
+       refaça a leitura para aplicar apenas uma fotografia estável da conversa. */
+    void carregarHistorico(() => {
+      const atual = estado(chave);
+      return vigente && !atual.rodando && !atual.fila.length && atual.msgs.length === antes.msgs.length
+        && atual.msgs.every((m, i) => m === antes.msgs[i]);
+    }, () => setFechoPendente((atual) => atual === fechoPendente ? null : atual));
+    return () => { vigente = false; };
+  }, [carregarHistorico, chave, chaveRascunho, conversaId, fechoPendente, snap]);
 
   /* trocar de gaveta/conversa: começa no fim da lista, sem puxar a página inteira */
   useEffect(() => {
@@ -1096,11 +1138,16 @@ export function Chat({
          de visão na própria requisição. */
       const temImagem =
         Array.isArray(pedido.imagens) && (pedido.imagens as unknown[]).length > 0;
-      if (temImagem) {
+      if (pedido.voz || temImagem) {
+        let erroDoStream = false;
         await postStream("/chat/stream", pedido, (ev) => {
           if (ev.tipo === "fim") dados = ev.dados as Record<string, unknown>;
-          else onEvent(ev as EventoTransporte);
+          else {
+            erroDoStream ||= ev.tipo === "erro";
+            onEvent(ev as EventoTransporte);
+          }
         });
+        if (pedido.voz && !dados && !erroDoStream) throw new Error("O chat encerrou sem devolver a resposta.");
       } else {
         try {
           idTarefa = String((await post<{ id: string }>("/chat/tarefa", pedido)).id);
@@ -1130,6 +1177,19 @@ export function Chat({
     },
     [],
   );
+
+  const modoConversa = useModoConversa({
+    conversaId,
+    escopo: chaveRascunho,
+    tenant: tenantParam,
+    enviar: (comando, aoTerminar) => {
+      enviarNaConversa(chave, comando, memoria, tenantParam, transportar, undefined, undefined, { voz: true, aoTerminar });
+    },
+    aoFechar: (id) => {
+      setFechoPendente({ id, escopo: chaveRascunho });
+      fimRef.current();
+    },
+  });
 
   /* a pílula de escrita acompanha o texto digitado (até ~5 linhas) em vez de esconder o
      restante atrás de um campo de altura fixa */
@@ -2023,6 +2083,7 @@ export function Chat({
                 className={"chat-acao-icone" + (ditando ? " chat-mic-vivo" : "")}
                 title={ditando ? "parar de ditar" : "ditar a pergunta (voz)"}
                 aria-label="ditar"
+                disabled={modoConversa.ligado}
                 onClick={alternarDitado}
               >
                 <svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="1.8" strokeLinecap="round" aria-hidden="true">
@@ -2030,12 +2091,40 @@ export function Chat({
                   <path d="M5 11a7 7 0 0 0 14 0M12 18v3" />
                 </svg>
               </button>
+              <button
+                type="button"
+                id="chatModoConversa"
+                className={`chat-acao-icone !flex !w-auto gap-1.5 px-2 text-xs disabled:cursor-default disabled:opacity-50 ${modoConversa.ligado ? "!bg-sup2 !text-verde" : ""}`}
+                title={modoConversa.aviso || (modoConversa.ligado ? "Desligar modo conversa" : "Ligar modo conversa")}
+                aria-pressed={modoConversa.ligado}
+                disabled={ditando || (!modoConversa.disponivel && !modoConversa.ligado)}
+                onClick={modoConversa.alternar}
+              >
+                <svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor"
+                  strokeWidth="1.8" strokeLinecap="round" strokeLinejoin="round" aria-hidden="true">
+                  <rect x="9" y="3" width="6" height="12" rx="3" />
+                  <path d="M5 10v2a7 7 0 0 0 14 0v-2M12 19v3" />
+                </svg>
+                Modo conversa
+              </button>
               {editando !== null && (
                 <button className="btn btn-mini" title="cancelar a edição (Esc)" onClick={cancelarEdicao}>
                   ✕<span className="chat-editar-rotulo"> editar</span>
                 </button>
               )}
               </div>
+              <div aria-live="polite" className={modoConversa.ligado ? "space-y-1 px-2 text-xs text-txt2" : "sr-only"}>
+                {modoConversa.ligado && (
+                  <>
+                    <p>{modoConversa.estado} · Comece com 'Nexos'</p>
+                    {modoConversa.aguardando && <p>Aguardando resultado…</p>}
+                    {modoConversa.semSintese && <p>A síntese de voz está indisponível.</p>}
+                  </>
+                )}
+              </div>
+              {modoConversa.erros.map((erro, i) => erro && (
+                <p key={i} role="alert" className="px-2 text-xs text-vermelho [overflow-wrap:anywhere]">{erro}</p>
+              ))}
             </div>
           </div>
           {/* v3.73 (T054): medidor de contexto DO ÚLTIMO ENVIO, colado abaixo do campo — o dono
