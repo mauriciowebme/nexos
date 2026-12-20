@@ -1,6 +1,6 @@
 # Mapa da documentação — Nexos
 
-> **Última atualização:** 2026-12-20 · **Versão:** 3.107.0 (no ar; 20/12) · **Dono:** Mauricio
+> **Última atualização:** 2026-12-20 · **Versão:** 3.108.0 (em publicação; no ar 3.107.0) · **Dono:** Mauricio
 
 O que vai onde (lugares canônicos da casa — padrão `organizacao-documentacao`; a tabela da skill é a dona, este mapa só registra o estado do repo):
 
@@ -19,8 +19,8 @@ O que vai onde (lugares canônicos da casa — padrão `organizacao-documentacao
 
 | Arquivo | Assunto | Linhas |
 |---|---|---|
-| `proximos-passos.md` | **só o aberto** (1 tarefa: T075 — voz pelo fone, publicada na 3.104.0 em 20/12 e ajustada na 3.105.0, falta a prova no celular) + **as 10 releases no ar** (3.107.0 → 3.97.0). Tarefa concluída e release mais antiga saem daqui e vivem no `git log` (limpeza de 10/12) | 64 |
-| `testes.md` | contrato da suíte do nexos (ponteiro para `suite-de-testes`) — **72 blocos / 1218 checagens**, corrida em **duas metades** por `SO_BLOCOS`, cada uma precedida de `up-test.sh` e com o env carregado DEPOIS da subida (a corrida inteira já coube em 517 s em 11/12, mas senta no osso do teto de 600 s: dividir é o seguro) | 368 |
+| `proximos-passos.md` | **só o aberto** (1 tarefa: T075 — voz pelo fone, publicada na 3.104.0 em 20/12 e ajustada na 3.105.0, falta a prova no celular) + **as 10 releases no ar** (3.108.0 → 3.98.0). Tarefa concluída e release mais antiga saem daqui e vivem no `git log` (limpeza de 10/12) | 64 |
+| `testes.md` | contrato da suíte do nexos (ponteiro para `suite-de-testes`) — **71 blocos / 1218 checagens**, corrida em **duas metades** por `SO_BLOCOS`, cada uma precedida de `up-test.sh` e com o env carregado DEPOIS da subida (a corrida inteira já coube em 517 s em 11/12, mas senta no osso do teto de 600 s: dividir é o seguro) | 370 |
 | `mcp.md` | os três papéis do nexos (agente, central de memória, servidor MCP) e o protocolo de `POST /mcp` (o contrato do auto-update do cliente fica no `README.md` da raiz, §`GET /maquina/atualizacao`) | 205 |
 | `analises/2026-11-04-referencia-deepseek-harness.md` | referência da casa para medidor de contexto, velocidade de escrita e compactação, lida no código do DeepSeek Harness | 112 |
 
