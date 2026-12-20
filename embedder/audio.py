@@ -3,9 +3,12 @@
 import asyncio
 import importlib.util
 import io
+import json
 import os
 import re
 import threading
+import urllib.parse
+import urllib.request
 import wave
 from pathlib import Path
 
@@ -18,6 +21,14 @@ LIMITE_TEXTO = 5000
 
 ATIVA = os.environ.get("NEXOS_VOZ_ATIVA", "1") != "0"
 STT_MOTOR = os.environ.get("NEXOS_STT_MOTOR", "whisper")
+# Online primeiro (endpoint de fala do Chrome: ~0,5 s numa fala de 4 s, contra 5-9 s do
+# whisper local na CPU); falhou, veio vazio ou estourou o prazo, cai no whisper local.
+# NEXOS_STT_ONLINE=0 desliga o online. O motor "fake" (suíte) nunca toca a rede.
+STT_ONLINE = os.environ.get("NEXOS_STT_ONLINE", "1") != "0"
+GOOGLE_URL = os.environ.get("NEXOS_STT_GOOGLE_URL", "https://www.google.com/speech-api/v2/recognize")
+# Chave pública embutida no Chromium (a mesma do ditado do Chrome) — não é segredo da casa.
+GOOGLE_CHAVE = os.environ.get("NEXOS_STT_GOOGLE_KEY", "AIzaSyBOti4mM-6x9WDnZIjIeyEU21OpBXqWBgw")
+GOOGLE_PRAZO = float(os.environ.get("NEXOS_STT_GOOGLE_PRAZO", "3"))
 STT_MODELO = Path(os.environ.get("NEXOS_STT_DIR", "/app/models-whisper")) / os.environ.get(
     "NEXOS_STT_MODELO", "small"
 )
@@ -98,6 +109,56 @@ def _modelo_whisper():
     return _whisper
 
 
+def _flac(amostras: np.ndarray) -> bytes:
+    """FLAC 16 kHz mono, o formato que o endpoint de fala aceita.
+
+    A imagem não tem ffmpeg; o PyAV que já vem com o faster-whisper codifica o FLAC.
+    """
+    import av
+
+    saida = io.BytesIO()
+    with av.open(saida, mode="w", format="flac") as cont:
+        trilha = cont.add_stream("flac", rate=TAXA)
+        trilha.layout = "mono"
+        pcm = (np.clip(amostras, -1.0, 1.0) * 32767).astype("<i2")
+        quadro = av.AudioFrame.from_ndarray(pcm.reshape(1, -1), format="s16", layout="mono")
+        quadro.rate = TAXA
+        for pacote in trilha.encode(quadro):
+            cont.mux(pacote)
+    return saida.getvalue()
+
+
+def _transcrever_google(amostras: np.ndarray) -> str:
+    """Endpoint de fala do Chrome (online, sem chave própria). Vazio = nada reconhecido."""
+    flac = _flac(amostras)
+    consulta = urllib.parse.urlencode(
+        {"output": "json", "lang": "pt-BR", "key": GOOGLE_CHAVE, "client": "chromium"}
+    )
+    pedido = urllib.request.Request(
+        f"{GOOGLE_URL}?{consulta}",
+        data=flac,
+        headers={"Content-Type": "audio/x-flac; rate=16000"},
+        method="POST",
+    )
+    with urllib.request.urlopen(pedido, timeout=GOOGLE_PRAZO) as resposta:
+        corpo = resposta.read().decode("utf-8", "replace")
+    # A resposta é NDJSON: uma linha por bloco; os blocos sem fala vêm como {"result":[]}.
+    partes = []
+    for linha in corpo.splitlines():
+        linha = linha.strip()
+        if not linha:
+            continue
+        try:
+            bloco = json.loads(linha)
+        except json.JSONDecodeError:
+            continue
+        for resultado in bloco.get("result") or []:
+            alternativas = resultado.get("alternative") or []
+            if alternativas and alternativas[0].get("transcript"):
+                partes.append(alternativas[0]["transcript"].strip())
+    return " ".join(p for p in partes if p).strip()
+
+
 def transcrever(wav: bytes) -> str:
     if not stt_disponivel():
         raise VozIndisponivel("voz do servidor desligada" if not ATIVA else "transcrição indisponível no servidor")
@@ -107,6 +168,14 @@ def transcrever(wav: bytes) -> str:
         return os.environ.get("NEXOS_STT_FAKE_TEXTO", "Nexos, oi teste.")
     if not audio.any():
         return ""
+    # Online primeiro; qualquer falha (rede, HTTP, prazo, vazio) cai na reserva local.
+    if STT_ONLINE:
+        try:
+            texto = _transcrever_google(audio)
+            if texto:
+                return texto
+        except Exception:
+            pass
     try:
         # `initial_prompt` só com a palavra de ativação: medido no small, ele grafa "Nexos"
         # (sem a dica o reconhecimento devolvia "Nexus").
