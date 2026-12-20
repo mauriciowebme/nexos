@@ -22,6 +22,7 @@ import {
   type AnexoImagem,
   limpar as limparConversa,
   reativar,
+  repetirUltima as repetirUltimaNaConversa,
   semear,
   type Estado,
   type EventoTransporte,
@@ -1365,12 +1366,11 @@ export function Chat({
 
   /** T013: erro com botão visível de repetir a última pergunta */
   function repetirUltima() {
-    const alvo = [...msgs].reverse().find((m) => m.papel === "user");
-    if (!alvo) {
-      toast("nenhuma pergunta para repetir", "erro");
-      return;
-    }
-    enviarNaConversa(chave, alvo.texto, memoria, tenantParam, transportar);
+    const resultado = repetirUltimaNaConversa(
+      chave, memoria, tenantParam, transportar, modoConversa.ligado ? modoConversa.enviarComando : undefined,
+    );
+    if (resultado === "sem-pergunta") toast("nenhuma pergunta para repetir", "erro");
+    if (resultado === "voz-em-texto") toast("Repeti a mensagem em texto porque o modo conversa está desligado.", "sucesso");
   }
 
   /** T017: exportar a conversa visível como markdown (balões na ordem, com hora) */

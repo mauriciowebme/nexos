@@ -86,6 +86,7 @@ export type Linha = {
   papel: "user" | "assistant";
   texto: string;
   ferramentas: FerramentaLinha[];
+  voz?: true;
   /** ainda não saiu para o modelo */
   naFila?: boolean;
   /** v3.97 (T072): pergunta que JÁ saiu para o modelo e cujo turno ainda roda — o servidor só
@@ -458,6 +459,7 @@ export function enviar(
   const id = proximoId();
   c.msgs.push({
     id, papel: "user", texto, ferramentas: [], naFila: true, enviando: true, when: new Date().toISOString(),
+    ...(opcoes?.voz ? { voz: true } : {}),
     ...(imagens?.length ? { imagens } : {}),
     ...(arquivos?.length ? { arquivos } : {}),
   });
@@ -465,6 +467,21 @@ export function enviar(
   notifica(chave);
   void bombeia(chave, memoria, tenant, transportar);
   return id;
+}
+
+/* v3.108 — a pergunta guarda o modo de envio mesmo depois de sair da fila. */
+export function repetirUltima(
+  chave: string, memoria: string, tenant: string | undefined, transportar: Transportar,
+  enviarComandoVoz?: (texto: string) => void,
+): "sem-pergunta" | "voz-em-texto" | "enviada" {
+  const alvo = [...pega(chave).msgs].reverse().find((m) => m.papel === "user");
+  if (!alvo) return "sem-pergunta";
+  if (alvo.voz && enviarComandoVoz) {
+    enviarComandoVoz(alvo.texto);
+    return "enviada";
+  }
+  enviar(chave, alvo.texto, memoria, tenant, transportar);
+  return alvo.voz ? "voz-em-texto" : "enviada";
 }
 
 /** v3.42 — a tarefa viva desta conversa (para encaixar fala no MEIO do turno) */

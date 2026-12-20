@@ -63,6 +63,7 @@ export function useModoConversa({ conversaId, escopo, tenant, enviar, aoFechar }
     alternar: () => void;
     selecionar: (id: number | null, escopo: string) => void;
     pararFala: () => void;
+    enviarComando: (comando: string) => void;
   } | null>(null);
 
   useLayoutEffect(() => {
@@ -489,7 +490,7 @@ export function useModoConversa({ conversaId, escopo, tenant, enviar, aoFechar }
 
     setLigado(false);
     limparEstados();
-    controles.current = { alternar, selecionar, pararFala };
+    controles.current = { alternar, selecionar, pararFala, enviarComando };
     return () => {
       controles.current = null;
       pararEscuta();
@@ -539,6 +540,8 @@ export function useModoConversa({ conversaId, escopo, tenant, enviar, aoFechar }
     /* v3.106: botão "Parar fala" da tela — corta o áudio e a fila, sem desligar o modo */
     falando,
     pararFala: () => controles.current?.pararFala(),
+    /* v3.108 — o reenvio de voz também fala a resposta e acompanha o fecho. */
+    enviarComando: (comando: string) => controles.current?.enviarComando(comando),
     estado: falando ? "Falando…" : transcrevendo ? "Transcrevendo…" : pensando ? "Pensando…" : "Ouvindo…",
     janelaAberta,
     aguardando,
