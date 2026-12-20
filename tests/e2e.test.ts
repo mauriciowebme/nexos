@@ -9021,6 +9021,57 @@ await bloco(t, "v3.6: máquinas por usuário — hub WS, pareamento, run, escopo
     f.fechar(blocoVozServidor);
   });
 
+  /* v3.106 (dono, 20/12): "+ nova conversa" depois de uma conversa existente virava continuação
+     da anterior — o rascunho mandava o turno SEM conversa_id e o servidor caía na conversa mais
+     recente da gaveta. Agora a tela manda `conversa_id: 0` (= nova) e o caminho antigo, sem o
+     campo, continua igual (curl, script, bloco velho da suíte). */
+  await bloco(t, "v3.106: conversa_id 0 abre a conversa nova (o + nova conversa não herda a anterior)", async () => {
+    const f = fiscal();
+    const GAV = "suite-v3106";
+    const c1 = await call("POST", "/conversas", { key: TESTKEY, corpo: { memoria: GAV, titulo: "antiga A" } });
+    const idA = Number(c1.json?.id);
+    f.check("conversa antiga criada na gaveta", c1.status === 201 && idA > 0, c1.texto.slice(0, 140));
+
+    /* 1) sem conversa_id (curl, script, chamada legada): continua indo na mais recente da gaveta */
+    const semCampo = await call("POST", "/chat/tarefa", { key: TESTKEY, corpo: { pergunta: "pergunta sem conversa", memoria: GAV } });
+    f.check("sem conversa_id: tarefa criada (contrato antigo)", semCampo.status === 201, semCampo.texto.slice(0, 140));
+    let lista = await call("GET", `/conversas?memoria=${GAV}`, { key: TESTKEY });
+    let convs = (lista.json?.conversas ?? []) as any[];
+    f.check("sem conversa_id: nenhuma conversa nova nasce", convs.length === 1 && Number(convs[0]?.id) === idA,
+      JSON.stringify(convs.map((c) => [c.id, c.titulo])));
+
+    /* 2) conversa_id 0 = conversa NOVA: é o que o "+ nova conversa" manda (texto, imagem e voz) */
+    const nova = await call("POST", "/chat/tarefa", { key: TESTKEY, corpo: { pergunta: "pergunta da conversa nova", memoria: GAV, conversa_id: 0 } });
+    f.check("conversa_id 0: tarefa criada", nova.status === 201, nova.texto.slice(0, 140));
+    lista = await call("GET", `/conversas?memoria=${GAV}`, { key: TESTKEY });
+    convs = (lista.json?.conversas ?? []) as any[];
+    const criada = convs.find((c) => Number(c.id) !== idA);
+    f.check("conversa_id 0: nasce uma conversa NOVA com o título da pergunta",
+      convs.length === 2 && Boolean(criada) && String(criada?.titulo) === "pergunta da conversa nova",
+      JSON.stringify(convs.map((c) => [c.id, c.titulo])));
+    f.check("conversa_id 0: id diferente da conversa antiga", Boolean(criada) && Number(criada?.id) !== idA, `${criada?.id} × ${idA}`);
+
+    /* 3) /chat/stream leva o conversa_id (caminho da voz e da imagem) — zero abre outra nova */
+    const stream = await call("POST", "/chat/stream", { key: TESTKEY, corpo: { pergunta: "pergunta pelo stream", memoria: GAV, conversa_id: 0 } });
+    f.check("/chat/stream aceita conversa_id 0", stream.status === 200, stream.texto.slice(0, 140));
+    lista = await call("GET", `/conversas?memoria=${GAV}`, { key: TESTKEY });
+    convs = (lista.json?.conversas ?? []) as any[];
+    f.check("/chat/stream com zero: terceira conversa com o título da pergunta",
+      convs.length === 3 && convs.some((c) => String(c.titulo) === "pergunta pelo stream"),
+      JSON.stringify(convs.map((c) => [c.id, c.titulo])));
+
+    /* 4) conversa informada NÃO cria outra (o turno entra na conversa que a tela abriu) */
+    const naCriada = await call("POST", "/chat/stream", { key: TESTKEY, corpo: { pergunta: "segunda da nova", memoria: GAV, conversa_id: Number(criada?.id) } });
+    f.check("conversa informada: stream responde 200", naCriada.status === 200, naCriada.texto.slice(0, 140));
+    lista = await call("GET", `/conversas?memoria=${GAV}`, { key: TESTKEY });
+    convs = (lista.json?.conversas ?? []) as any[];
+    f.check("conversa informada: continuam sendo 3 conversas", convs.length === 3, JSON.stringify(convs.map((c) => c.id)));
+
+    /* faxina: as conversas saem da lista (arquivar, nada é apagado) */
+    for (const c of convs) await call("DELETE", `/conversas/${c.id}`, { key: TESTKEY });
+    f.fechar("v3.106");
+  });
+
   await bloco(t, "freio de força bruta (último: bloqueia o IP)", async () => {
     const f = fiscal();
     for (let i = 0; i < 10; i++) {

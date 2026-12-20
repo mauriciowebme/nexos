@@ -107,3 +107,19 @@ test("T072 — reativar da PRÓPRIA conversa adota, e o segundo leitor não abre
   assert.equal(estado(chave).rodando, false);
   assert.equal(tarefaViva(chave), "");
 });
+
+test("v3.106 — rascunho (conversa nova) manda conversa_id 0 e adota o id que o servidor cria", async () => {
+  /* a chave do rascunho não tem conversa definida: é o estado de quem clicou "+ nova conversa" */
+  const chave = chaveConversa(TENANT, "rascunho:106");
+  let pedida: unknown = "nao-mandou";
+  await new Promise<void>((resolve) => {
+    void enviar(chave, "pergunta da conversa nova", "gaveta-x", TENANT, async (pedido) => {
+      pedida = (pedido as { conversa_id?: unknown }).conversa_id;
+      resolve();
+      return { resposta: "ok", conversa_id: 106 };
+    });
+  });
+  assert.equal(pedida, 0, "rascunho pede conversa NOVA (zero) — nunca a mais recente da gaveta");
+  await new Promise((r) => setTimeout(r, 10));
+  assert.equal(estado(chave).conversaId, 106, "a conversa adota o id criado pelo servidor");
+});
