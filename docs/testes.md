@@ -1,6 +1,6 @@
 # Testes do nexos — lacunas preenchidas pela skill canônica `suite-de-testes`
 
-> **Última atualização:** 2026-12-18 · **Dono:** Mauricio
+> **Última atualização:** 2026-12-20 · **Dono:** Mauricio
 
 Este arquivo é o que a canônica exige em cada repo (`docs/testes.md`): **qual modo, qual alvo,
 onde entra o escopo de isolamento, papéis reais, onde a versão aparece na prova de release e qual
@@ -117,7 +117,7 @@ que o segredo some da tela, não que a escrita é idempotente.
 
 ## 9. Estado da suíte hoje
 
-**Rodada mais recente (18/12/2026, v3.102.0 com a revisão das ferramentas de máquina): 68 blocos, 69 testes, 1149 checagens, `fail 0`** — em **uma chamada só** (514 s de runner, log `suite_completa.log` no cache de scratch), volume novo depois de `scripts/up-test.sh`; `npm run test:unit` 22/22 e `npm run test:conversa` 5/5 na mesma árvore. Três blocos novos: `v3.102: correções da revisão de 18/12 (graves)` (39 checagens, 20 s), `v3.102: revisao 18/12 — leitura, execucao e limites` (30 checagens, 6 s) e `v3.102: revisao 18/12 — uso e ajustes` (25 checagens, 5 s). Antes dela, na mesma data (v3.101.0, 390 s + 132 s = 522 s): 65 blocos / 66 testes / 1055 checagens; o bloco novo era `v3.101: fila do download do cliente — no máximo 2 por vez` (7 checagens, ~1 s). Da rodada anterior (11/12) vem
+**Rodada mais recente (20/12/2026, v3.104.0 com modo conversa, voz do servidor e fila do subagente): 70 blocos, 71 testes, 1193 checagens, `fail 0`** — em **duas metades** (35 + 35 blocos: 381 s + 199 s = 580 s de runner, logs `suite_h1.log`/`suite_h2.log`), cada metade em volume novo depois de `scripts/up-test.sh`; `npm run build` ok, `npx tsc -p tsconfig.tests.json --noEmit` ok, `npm run test:unit` 22/22 e `npm run test:conversa` 5/5 na mesma árvore. Dois blocos novos: `v3.103` (voz: principal só delega, subagente executa e o fecho volta em ordem de fila; 35 checagens) e `v3.104` (voz pelo servidor, motores falsos; 9 checagens). Antes dela, **rodada (18/12/2026, v3.102.0 com a revisão das ferramentas de máquina): 68 blocos, 69 testes, 1149 checagens, `fail 0`** — em **uma chamada só** (514 s de runner, log `suite_completa.log` no cache de scratch), volume novo depois de `scripts/up-test.sh`; `npm run test:unit` 22/22 e `npm run test:conversa` 5/5 na mesma árvore. Três blocos novos: `v3.102: correções da revisão de 18/12 (graves)` (39 checagens, 20 s), `v3.102: revisao 18/12 — leitura, execucao e limites` (30 checagens, 6 s) e `v3.102: revisao 18/12 — uso e ajustes` (25 checagens, 5 s). Antes dela, na mesma data (v3.101.0, 390 s + 132 s = 522 s): 65 blocos / 66 testes / 1055 checagens; o bloco novo era `v3.101: fila do download do cliente — no máximo 2 por vez` (7 checagens, ~1 s). Da rodada anterior (11/12) vem
 `v3.100: auto-update pela versão do cliente e pelo hash do binário` (7 checagens, ~18 s) e o `v3.99:
 cliente copiado` caiu de 124 s para ~11 s (a recolagem da chave deixou de baixar 119 MB). Rodada
 anterior (08/12/2026, v3.99.0): 63 blocos, 65 testes, 1040 checagens, `fail 0`, em
