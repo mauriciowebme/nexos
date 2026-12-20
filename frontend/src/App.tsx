@@ -634,6 +634,7 @@ export default function App() {
               onProviderConfirmado={() => setProvider((p) => (p ? { ...p, configurado: true } : p))}
               onIrConfig={() => navegar("config")}
               onAbrirConversas={() => setListaAberta(true)}
+              onNova={novaConversa}
               conversaId={conversaSel}
               onTurnoFim={turnoGravado}
               onRascunhoGravado={abrirRascunhoGravado}

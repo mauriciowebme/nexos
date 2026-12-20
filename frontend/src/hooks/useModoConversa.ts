@@ -20,16 +20,37 @@ type Opcoes = {
 };
 
 /* O Whisper medido no servidor escreveu "Nexus" onde foi dito "Nexos".
-   A ativação aceita nexos, nexus, nexo e necos. */
-const ATIVACAO = /^n[ée][ckx]s?[ou]s?(?=$|[\s\p{P}])[\s\p{P}]*/iu;
+   A ativação aceita nexos, nexus, nexo e necos, com um chamado curto na frente
+   ("ei", "oi", "olha", "escuta", "fala") — como o "Okay Nabu" do Home Assistant. */
+const ATIVACAO = /^(?:(?:ei|hei|oi|ol[áa]|olha|escuta|fala)[\s\p{P}]+)?n[ée][ckx]s?[ou]s?(?=$|[\s\p{P}])[\s\p{P}]*/iu;
 const INTERVALO_FECHO = 1500;
 const LIMITE_FECHO = 5 * 60 * 1000;
+/* Depois de uma fala aceita (ou de uma resposta dele), a janela segue aberta por
+   este tempo: as falas seguintes entram sem repetir "Nexos". Parou de falar e a
+   janela fechou = a palavra de ativação volta a ser exigida. */
+const JANELA_CONVERSA = 45_000;
+/* Fala que termina num conector ("qual é a previsão de") fica retida este tempo
+   esperando a continuação, em vez de virar dois comandos. */
+const JUNTA_ESPERA = 1500;
+const CONECTORES_FINAIS = new Set([
+  "de", "da", "do", "das", "dos", "em", "no", "na", "nos", "nas", "para", "pra", "pro",
+  "que", "qual", "quais", "quando", "onde", "como", "quem", "por", "com", "sem", "ao",
+  "aos", "um", "uma", "uns", "umas", "meu", "minha", "meus", "minhas", "seu", "sua",
+  "seus", "suas", "e", "ou", "mas", "se",
+]);
+
+export function pareceIncompleta(texto: string): boolean {
+  const palavras = texto.trim().replace(/\p{P}+$/u, "").trim().split(/\s+/u);
+  if (!palavras.length || palavras[0] === "") return false;
+  return CONECTORES_FINAIS.has(palavras[palavras.length - 1].toLowerCase());
+}
 
 export function useModoConversa({ conversaId, escopo, tenant, enviar, aoFechar }: Opcoes) {
   const temMicrofone = typeof navigator.mediaDevices?.getUserMedia === "function"
     && typeof window.AudioWorkletNode === "function";
   const [vozServidor, setVozServidor] = useState<EstadoVoz | null>(null);
   const [ligado, setLigado] = useState(false);
+  const [janelaAberta, setJanelaAberta] = useState(false);
   const [transcrevendo, setTranscrevendo] = useState(false);
   const [pensando, setPensando] = useState(false);
   const [falando, setFalando] = useState(false);
@@ -80,6 +101,10 @@ export function useModoConversa({ conversaId, escopo, tenant, enviar, aoFechar }
     let pedidoFecho: AbortController | undefined;
     let proximaConsulta: number | undefined;
     const tarefas = new Map<string, number>();
+    let janelaConversa = 0;
+    let prazoJanela: number | undefined;
+    let retida: { texto: string; ate: number; prazo: number } | undefined;
+    const filaStt: string[] = [];
 
     function pausarMicrofone() {
       window.clearTimeout(reinicio);
@@ -101,8 +126,63 @@ export function useModoConversa({ conversaId, escopo, tenant, enviar, aoFechar }
       }
     }
 
+    function abrirJanela() {
+      janelaConversa = Date.now() + JANELA_CONVERSA;
+      window.clearTimeout(prazoJanela);
+      setJanelaAberta(true);
+      prazoJanela = window.setTimeout(() => {
+        prazoJanela = undefined;
+        janelaConversa = 0;
+        setJanelaAberta(false);
+      }, JANELA_CONVERSA);
+    }
+
+    function limparRetida() {
+      window.clearTimeout(retida?.prazo);
+      retida = undefined;
+    }
+
+    function enviarRetida() {
+      const texto = retida?.texto;
+      limparRetida();
+      if (texto && escutaAtiva) enviarComando(texto);
+    }
+
+    function aplicarTexto(texto: string) {
+      const limpo = texto.trim();
+      if (!limpo) return;
+      const ativou = ATIVACAO.test(limpo);
+      if (!ativou && Date.now() >= janelaConversa) return;
+      abrirJanela();
+      if (ativou) limparRetida();
+      const comando = ativou ? limpo.replace(ATIVACAO, "").trim() : limpo;
+      if (!comando) return;
+
+      if (retida && Date.now() >= retida.ate) enviarRetida();
+      const combinado = retida ? `${retida.texto} ${comando}` : comando;
+      limparRetida();
+      if (pareceIncompleta(combinado)) {
+        retida = {
+          texto: combinado,
+          ate: Date.now() + JUNTA_ESPERA,
+          prazo: window.setTimeout(enviarRetida, JUNTA_ESPERA),
+        };
+      } else {
+        enviarComando(combinado);
+      }
+    }
+
+    /* O microfone segue ligado durante a transcrição: a fala que terminar nesse meio
+       entra na fila e é transcrita em seguida, sem se perder. */
+    function receberFala(wav: string) {
+      if (pedidoStt) {
+        if (filaStt.length < 4) filaStt.push(wav);
+        return;
+      }
+      void transcrever(wav);
+    }
+
     async function transcrever(audio_base64: string) {
-      pausarMicrofone();
       const pedido = new AbortController();
       pedidoStt = pedido;
       setTranscrevendo(true);
@@ -114,18 +194,21 @@ export function useModoConversa({ conversaId, escopo, tenant, enviar, aoFechar }
         });
         if (pedidoStt !== pedido) return;
         setErroMicrofone("");
-        if (ATIVACAO.test(texto)) {
-          const comando = texto.replace(ATIVACAO, "").trim();
-          if (comando) enviarComando(comando);
-        }
+        aplicarTexto(texto);
       } catch (erro) {
         if (pedidoStt !== pedido) return;
         setErroMicrofone(erro instanceof Error ? erro.message : "Não foi possível transcrever o áudio.");
       } finally {
         if (pedidoStt === pedido) {
           pedidoStt = undefined;
-          setTranscrevendo(false);
-          agendarEscuta();
+          const proximo = filaStt.shift();
+          if (proximo && escutaAtiva && !falaAtual && !filaFalas.length) {
+            void transcrever(proximo);
+          } else {
+            filaStt.length = 0;
+            setTranscrevendo(false);
+            agendarEscuta();
+          }
         }
       }
     }
@@ -135,6 +218,7 @@ export function useModoConversa({ conversaId, escopo, tenant, enviar, aoFechar }
       const texto = filaFalas.shift();
       if (texto === undefined) {
         setFalando(false);
+        if (escutaAtiva) abrirJanela();
         agendarEscuta();
         return;
       }
@@ -172,11 +256,20 @@ export function useModoConversa({ conversaId, escopo, tenant, enviar, aoFechar }
     }
 
     function falar(texto: string) {
+      limparRetida();
       const partes = texto.trim().match(/[\s\S]{1,5000}(?=\s|$)|[\s\S]{1,5000}/gu);
       if (!partes) return;
       filaFalas.push(...partes);
       setErroFala("");
       setFalando(true);
+      // A resposta dele interrompe a escuta: descarta transcrição em curso e a fila.
+      filaStt.length = 0;
+      if (pedidoStt) {
+        const pendente = pedidoStt;
+        pedidoStt = undefined;
+        pendente.abort();
+        setTranscrevendo(false);
+      }
       pausarMicrofone();
       void tocarProxima();
     }
@@ -293,6 +386,11 @@ export function useModoConversa({ conversaId, escopo, tenant, enviar, aoFechar }
       geracao++;
       pendentes = 0;
       cursor = null;
+      janelaConversa = 0;
+      window.clearTimeout(prazoJanela);
+      prazoJanela = undefined;
+      limparRetida();
+      filaStt.length = 0;
       pausarMicrofone();
       pedidoStt?.abort();
       pedidoStt = undefined;
@@ -301,6 +399,7 @@ export function useModoConversa({ conversaId, escopo, tenant, enviar, aoFechar }
     }
 
     function limparEstados() {
+      setJanelaAberta(false);
       setTranscrevendo(false);
       setPensando(false);
       setFalando(false);
@@ -339,9 +438,9 @@ export function useModoConversa({ conversaId, escopo, tenant, enviar, aoFechar }
         const audio = new AudioContext();
         contexto = audio;
         if (audio.state !== "running") void audio.resume().catch(() => undefined);
-        const separador = separarFalas(audio.sampleRate, (wav) => void transcrever(wav));
+        const separador = separarFalas(audio.sampleRate, receberFala);
         const captura = await abrirMicrofone(audio, (amostras) => {
-          if (capturando && !pedidoStt) separador.receber(amostras);
+          if (capturando) separador.receber(amostras);
         }, pedido.signal);
         if (abertura !== pedido) {
           captura.parar();
@@ -427,6 +526,7 @@ export function useModoConversa({ conversaId, escopo, tenant, enviar, aoFechar }
       if (ligado || disponivel) controles.current?.alternar();
     },
     estado: falando ? "Falando…" : transcrevendo ? "Transcrevendo…" : pensando ? "Pensando…" : "Ouvindo…",
+    janelaAberta,
     aguardando,
     aviso: !temMicrofone ? "Abra o painel por HTTPS para usar o microfone."
       : vozServidor === null ? "Consultando a voz do servidor…"

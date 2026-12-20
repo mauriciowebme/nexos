@@ -3,7 +3,9 @@ import moduloCaptura from "./voz-captura.js?worker&url";
 const TAXA_WAV = 16_000;
 const LIMITE_TRECHO_S = 60;
 const QUADROS_ANTES_DA_FALA = 10; // 200 ms
-const QUADROS_DE_SILENCIO = 30; // 600 ms
+/* 700 ms: uma pausa natural no meio da frase ("qual é a previsão… de amanhã") não pode
+   virar dois comandos; a OpenAI usa 500 ms e os frameworks de voz vão até 3 s. */
+const QUADROS_DE_SILENCIO = 35; // 700 ms
 
 export async function abrirMicrofone(
   contexto: AudioContext,

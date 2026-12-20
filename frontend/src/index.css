@@ -1152,6 +1152,23 @@
   }
   /* v3.81.1: o "nova conversa" da linha do campo saiu — o botão vive na coluna de
      conversas (.conv-nova). */
+  /* v3.105: no celular a coluna de conversas vive na gaveta, então "nova conversa"
+     fica fora dela também — mesmo verde do .conv-nova, só que compacto na linha do topo.
+     Vale enquanto a coluna estiver escondida (abaixo de lg, onde ela é hidden lg:block). */
+  .chat-nova {
+    @apply hidden h-9 w-9 cursor-pointer items-center justify-center rounded-[11px] px-0
+      text-verde transition-colors;
+    background: color-mix(in srgb, var(--verde, #4ccd60) 12%, transparent);
+    border: 1px solid color-mix(in srgb, var(--verde, #4ccd60) 35%, transparent);
+  }
+  .chat-nova:hover {
+    background: color-mix(in srgb, var(--verde, #4ccd60) 20%, transparent);
+  }
+  @media (max-width: 1023px) {
+    .chat-nova {
+      display: inline-flex;
+    }
+  }
   .chat-acao {
     @apply inline-flex h-9 cursor-pointer items-center gap-1.5 rounded-[11px] border
       border-borda bg-transparent px-3 text-[13px] text-txt2 hover:bg-sup2 hover:text-txt;

@@ -591,6 +591,7 @@ export function Chat({
   onProviderConfirmado,
   onIrConfig,
   onAbrirConversas,
+  onNova,
   conversaId,
   onTurnoFim,
   onRascunhoGravado,
@@ -618,6 +619,8 @@ export function Chat({
   onIrConfig: () => void;
   /** v3.81: abre a coluna de conversas no celular (a lista vive em gaveta) */
   onAbrirConversas: () => void;
+  /** v3.105: "nova conversa" fora da gaveta — o botão do topo no celular usa o mesmo caminho */
+  onNova: () => void;
 }) {
   const { toast } = useToast();
   const [memoria, setMemoria] = useState(escopo.memoria);
@@ -1489,6 +1492,20 @@ export function Chat({
           <span className="chat-ctx-rot">modelo</span> {provider?.modelo ?? "—"}
         </span>
         <span className="flex-1" />
+        {/* v3.105 (dono, 20/12): no celular a coluna de conversas está na gaveta, então
+            "nova conversa" fica na linha do topo, fora dela. No desktop a coluna está
+            à vista e este botão some (CSS .chat-nova), para não haver dois iguais. */}
+        <button
+          id="chatNovaConversa"
+          className="chat-nova"
+          title="nova conversa (nada é apagado)"
+          aria-label="nova conversa"
+          onClick={onNova}
+        >
+          <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round" aria-hidden="true">
+            <path d="M12 5v14M5 12h14" />
+          </svg>
+        </button>
         <div className="chat-ajustes" ref={ajustesRef}>
           <button
             id="chatAjustes"
@@ -2116,7 +2133,7 @@ export function Chat({
               <div aria-live="polite" className={modoConversa.ligado ? "space-y-1 px-2 text-xs text-txt2" : "sr-only"}>
                 {modoConversa.ligado && (
                   <>
-                    <p>{modoConversa.estado} · Comece com 'Nexos'</p>
+                    <p>{modoConversa.estado} · {modoConversa.janelaAberta ? "Pode falar sem dizer 'Nexos'" : "Comece com 'Nexos'"}</p>
                     {modoConversa.aguardando && <p>Aguardando resultado…</p>}
                     {modoConversa.semSintese && <p>A síntese de voz está indisponível.</p>}
                   </>
