@@ -45,13 +45,18 @@ export async function criarConversa(tenant: string, memoria: string, titulo = ""
   return Number(r.rows[0]?.id);
 }
 
-/** a conversa do turno: a informada (validando dono) ou uma nova, já com título da pergunta. */
+/** a conversa do turno: a informada (validando dono) ou uma nova, já com título da pergunta.
+ *  v3.106: `conversa_id: 0` = conversa NOVA pedida pela tela (o "+ nova conversa" manda zero);
+ *  sem o campo continua o fallback antigo da gaveta (curl, script, bloco antigo da suíte). */
 export async function conversaDoTurno(
   tenant: string,
   memoria: string,
   idInformado: unknown,
   pergunta: string,
 ): Promise<number> {
+  if (idInformado === 0 || idInformado === "0") {
+    return criarConversa(tenant, memoria, tituloDe(pergunta));
+  }
   const n = Number(idInformado ?? 0);
   if (Number.isFinite(n) && n > 0) {
     const r = await q(`SELECT id FROM conversas WHERE id = $1 AND tenant = $2`, [n, tenant]);

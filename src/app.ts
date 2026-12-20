@@ -1631,7 +1631,10 @@ function escopo(u: Usuario, req: { query?: unknown; body?: unknown }): Usuario {
         u,
         { pergunta, memoria, tenant, provedor, modelo, imagens: b.imagens as { mime: string; base64: string }[] | undefined,
           anexos: (b.anexos as { id: string; nome?: string; bytes?: number }[] | undefined) ?? [],
-          ...(b.voz === true ? { voz: true, conversa_id: b.conversa_id ?? null } : {}) },
+          /* v3.106: conversa_id vai SEMPRE (antes só no modo voz — o turno com imagem caía
+             na conversa mais recente da gaveta). 0 = conversa nova. */
+          conversa_id: b.conversa_id ?? null,
+          ...(b.voz === true ? { voz: true } : {}) },
         enviar,
       );
       enviar({ tipo: "fim", dados });

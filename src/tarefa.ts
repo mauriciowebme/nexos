@@ -7,6 +7,7 @@ import { responderChat, gerarTituloAutomatico, reconstruirExecucaoSubagente } fr
 import { tenantFor, type Usuario, log } from "./config";
 import { erro404, erro422 } from "./errors";
 import { mascararTexto } from "./ferramentas";
+import { conversaDoTurno } from "./conversas";
 
 /* ---- barril de eventos (nasce aqui; Task 4 consome no SSE reanexável) ----
    Eventos ao vivo não dependem do banco: notificar é síncrono e por fora da
@@ -93,10 +94,18 @@ export async function criarTarefa(
   rodar: (id: string, u: Usuario) => Promise<void>,
 ): Promise<string> {
   const id = randomUUID();
+  const tenant = tenantFor(u, b.tenant ?? null);
+  /* v3.106: `conversa_id: 0` = conversa NOVA (o "+ nova conversa" da tela). A conversa nasce
+     AQUI, antes da linha da tarefa, para a tarefa já guardar o id de verdade — antes o zero
+     virava null e o turno caía na conversa mais recente da gaveta (a nova virava continuação). */
+  const pediuNova = b.conversa_id === 0 || b.conversa_id === "0";
+  const conversaId = pediuNova
+    ? await conversaDoTurno(tenant, b.memoria, 0, b.pergunta)
+    : b.conversa_id ? Number(b.conversa_id) : null;
   await q(
     `INSERT INTO chat_tarefas (id, tenant, memoria, pergunta, provedor, modelo, anexos, conversa_id) VALUES ($1, $2, $3, $4, $5, $6, $7::jsonb, $8)`,
-    [id, tenantFor(u, b.tenant ?? null), b.memoria, b.pergunta, b.provedor ?? "", b.modelo ?? "",
-     JSON.stringify(b.anexos ?? []), b.conversa_id ? Number(b.conversa_id) : null],
+    [id, tenant, b.memoria, b.pergunta, b.provedor ?? "", b.modelo ?? "",
+     JSON.stringify(b.anexos ?? []), conversaId],
   );
   queueMicrotask(() => {
     void rodar(id, u).catch((e) => log(`tarefa ${id}: disparo falhou: ${String(e)}`));
