@@ -328,7 +328,12 @@ export function Gavetas({ operador, tenant, usuario, onAbrirUsuario, onVoltar, o
         <div className="barra">
           <div>
             <h1>Usuários</h1>
-            <div className="mt-1 text-[12.8px] text-txt3">cada pessoa tem a própria pasta de memória</div>
+            <div id="gavetasInfo" className="mt-1 text-[12.8px] text-txt3">
+              {dados
+                ? `${pl(grupos.length, "usuário", "usuários")} · ${pl(totalDocs, "documento", "documentos")}` +
+                  (filtro ? ` · filtro: ${grupos.length} de ${(dados?.usuarios ?? []).length}` : "")
+                : ""}
+            </div>
           </div>
           <span className="flex-1" />
           <button
@@ -358,16 +363,19 @@ export function Gavetas({ operador, tenant, usuario, onAbrirUsuario, onVoltar, o
         </div>
 
         <div className="faixa">
-          <input
-            id="gavFiltro"
-            className="campo max-w-[260px]"
-            placeholder="filtrar por usuário…"
-            value={filtro}
-            onChange={(e) => setFiltro(e.target.value)}
-          />
-          <label className="flex items-center gap-2 text-[13px] text-txt2">
-            ordenar por
-            <select id="gavOrdem" className="campo max-w-[190px]" value={ordem} onChange={(e) => setOrdem(e.target.value as Ordem)}>
+          <label className="flex flex-col gap-1">
+            <span className="text-[12px] text-txt3">usuário</span>
+            <input
+              id="gavFiltro"
+              className="campo w-[240px]"
+              placeholder="filtrar por nome…"
+              value={filtro}
+              onChange={(e) => setFiltro(e.target.value)}
+            />
+          </label>
+          <label className="flex flex-col gap-1">
+            <span className="text-[12px] text-txt3">ordenar por</span>
+            <select id="gavOrdem" className="campo w-[190px]" value={ordem} onChange={(e) => setOrdem(e.target.value as Ordem)}>
               <option value="nome">nome (A-Z)</option>
               <option value="docs">mais documentos</option>
               <option value="recente">mais recente</option>
@@ -380,103 +388,107 @@ export function Gavetas({ operador, tenant, usuario, onAbrirUsuario, onVoltar, o
           )}
         </div>
 
-        <div id="gavetasInfo" className="dica">
-          {dados
-            ? `${pl(grupos.length, "usuário", "usuários")} · ${pl(totalDocs, "documento", "documentos")}` +
-              (filtro ? ` · filtro: ${grupos.length} de ${(dados?.usuarios ?? []).length}` : "") +
-              " · clique num usuário para ver as gavetas dele"
-            : ""}
-        </div>
+        <table className="tabela" id="gavetasGrid">
+          <thead>
+            <tr>
+              <th>usuário</th>
+              <th className="num">gavetas</th>
+              <th className="num">documentos</th>
+              <th>último documento</th>
+              <th className="text-right">ações</th>
+            </tr>
+          </thead>
+          <tbody>
+            {carregando && (
+              <tr>
+                <td colSpan={5} className="py-3 text-center text-txt3">
+                  carregando…
+                </td>
+              </tr>
+            )}
+            {!carregando && grupos.length === 0 && (
+              <tr>
+                <td colSpan={5} className="py-3 text-center text-txt3">
+                  {filtro
+                    ? `nenhum usuário contém “${filtro.trim()}” — limpe o filtro para ver todos`
+                    : "nenhum usuário ainda — use “+ novo usuário”"}
+                </td>
+              </tr>
+            )}
+            {!carregando &&
+              visiveis.map(({ tenant: t, docs, qtdGavetas, vazio, ultimo }) => (
+                <tr key={t} id={`usuario-${slug(t)}`}>
+                  <td data-rot="usuário">
+                    <span className="font-medium">{t}</span>
+                  </td>
+                  <td className="num" data-rot="gavetas">
+                    {vazio ? "—" : qtdGavetas}
+                  </td>
+                  <td className="num" data-rot="documentos">
+                    {docs}
+                  </td>
+                  <td data-rot="último documento">{vazio ? "—" : fmtData(ultimo)}</td>
+                  <td data-rot="ações">
+                    <div className="acoes-linha">
+                      <button
+                        id={`btnAbrirUsuario-${slug(t)}`}
+                        className="btn btn-mini btn-sutil"
+                        onClick={() => onAbrirUsuario(t)}
+                      >
+                        abrir
+                      </button>
+                      {contas[t]?.agendado_exclusao_em ? (
+                        <span className="chip text-[11px]" title="login desligado; os dados serão apagados nesta data — recriar o nome desfaz">
+                          ⏳ some em {new Date(String(contas[t]?.agendado_exclusao_em)).toLocaleDateString("pt-BR")} — recriar desfaz
+                        </span>
+                      ) : (
+                        <>
+                          <button
+                            id={`btnChaveUsuario-${slug(t)}`}
+                            className="btn btn-mini btn-sutil"
+                            title="gera uma chave nova e invalida a atual na hora"
+                            onClick={() => {
+                              setConfirmarApagar(null);
+                              if (confirmarChave !== t) {
+                                setConfirmarChave(t);
+                                return;
+                              }
+                              setConfirmarChave(null);
+                              void trocarChaveConta(t);
+                            }}
+                          >
+                            {confirmarChave === t ? "trocar a chave?" : "gerar chave nova"}
+                          </button>
+                          <button
+                            id={`btnApagarUsuario-${slug(t)}`}
+                            className="btn btn-mini btn-perigo"
+                            onClick={() => {
+                              if (confirmarApagar !== t) {
+                                setConfirmarApagar(t);
+                                return;
+                              }
+                              setConfirmarApagar(null);
+                              void apagarConta(t);
+                            }}
+                          >
+                            {confirmarApagar === t ? "apagar de verdade?" : "apagar"}
+                          </button>
+                        </>
+                      )}
+                    </div>
+                  </td>
+                </tr>
+              ))}
+          </tbody>
+        </table>
 
-        <div id="gavetasGrid" className="grid gap-3 [grid-template-columns:repeat(auto-fill,minmax(260px,1fr))]">
-          {carregando && <p className="dica">carregando…</p>}
-          {!carregando && grupos.length === 0 && (
-            <div className="vazio col-span-full">
-              <div className="tit">Nenhum usuário ainda</div>
-              Crie uma nota ou envie um arquivo na aba Arquivos.
-            </div>
-          )}
-          {!carregando &&
-            visiveis.map(({ tenant: t, docs, qtdGavetas, vazio, ultimo }) => (
-              <div
-                key={t}
-                id={`usuario-${slug(t)}`}
-                role="button"
-                tabIndex={0}
-                className="cursor-pointer rounded-cartao border border-borda bg-sup px-3.5 py-3 transition-colors hover:bg-sup2 focus-visible:bg-sup2 focus-visible:outline-none"
-                onClick={() => onAbrirUsuario(t)}
-                onKeyDown={(e) => (e.key === "Enter" || e.key === " ") && onAbrirUsuario(t)}
-              >
-                <div className="flex items-baseline gap-2">
-                  <h3 className="truncate text-[14px] font-semibold">👤 {t}</h3>
-                  <span className="ml-auto text-[16px] text-txt3" aria-hidden="true">
-                    ›
-                  </span>
-                </div>
-                <div className="mt-1 text-[12px] text-txt3">
-                  {vazio ? (
-                    "nenhuma gaveta ainda"
-                  ) : (
-                    <>
-                      <b className="text-txt2">{pl(qtdGavetas, "gaveta", "gavetas")}</b> ·{" "}
-                      {pl(docs, "documento", "documentos")}
-                    </>
-                  )}
-                </div>
-                <div className="mt-0.5 text-[12px] text-txt3">
-                  {vazio ? "clique para abrir e enviar o primeiro documento" : `último documento ${fmtData(ultimo)}`}
-                </div>
-                {/* v3.5: apagar a conta (duas fases) e o aviso de exclusão agendada */}
-                <div className="mt-1.5 flex min-h-[28px] items-center gap-2" onClick={(ev) => ev.stopPropagation()}>
-                  {contas[t]?.agendado_exclusao_em ? (
-                    <span className="chip text-[11px]" title="login desligado; os dados serão apagados nesta data — recriar o nome desfaz">
-                      ⏳ some em {new Date(String(contas[t]?.agendado_exclusao_em)).toLocaleDateString("pt-BR")} — recriar desfaz
-                    </span>
-                  ) : (
-                    <>
-                    <button
-                      id={`btnChaveUsuario-${slug(t)}`}
-                      className="btn btn-mini btn-sutil"
-                      title="gera uma chave nova e invalida a atual na hora"
-                      onClick={() => {
-                        setConfirmarApagar(null);
-                        if (confirmarChave !== t) {
-                          setConfirmarChave(t);
-                          return;
-                        }
-                        setConfirmarChave(null);
-                        void trocarChaveConta(t);
-                      }}
-                    >
-                      {confirmarChave === t ? "trocar a chave?" : "gerar chave nova"}
-                    </button>
-                    <button
-                      id={`btnApagarUsuario-${slug(t)}`}
-                      className={"btn btn-mini btn-sutil" + (confirmarApagar === t ? " btn-perigo" : "")}
-                      onClick={() => {
-                        if (confirmarApagar !== t) {
-                          setConfirmarApagar(t);
-                          return;
-                        }
-                        setConfirmarApagar(null);
-                        void apagarConta(t);
-                      }}
-                    >
-                      {confirmarApagar === t ? "apagar de verdade?" : "apagar"}
-                    </button>
-                    </>
-                  )}
-                </div>
-              </div>
-            ))}
-          {!carregando && restantesUsuarios > 0 && (
-            <div className="col-span-full flex justify-center pt-1">
-              <button id="gavMais" className="btn" onClick={() => setTodos(true)}>
-                mostrar mais {restantesUsuarios} usuário(s)
-              </button>
-            </div>
-          )}
-        </div>
+        {!carregando && restantesUsuarios > 0 && (
+          <div className="flex justify-center pt-3">
+            <button id="gavMais" className="btn" onClick={() => setTodos(true)}>
+              mostrar mais {pl(restantesUsuarios, "usuário", "usuários")}
+            </button>
+          </div>
+        )}
 
         {chaveTrocada && (
           <div className="veu" role="dialog" aria-modal="true" aria-label="chave nova" onClick={() => setChaveTrocada(null)}>
