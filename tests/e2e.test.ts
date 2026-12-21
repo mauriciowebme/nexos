@@ -144,7 +144,7 @@ const roteiroDelegacao = String.raw`
   const nomesTools = (j.tools || []).map(t => t.function.name);
   const principal = nomesTools.includes('delegar');
   const pergunta = String(mensagens.filter(m => m.role === 'user').at(-1)?.content || '');
-  const fecho = String(mensagens[0]?.content || '').startsWith('Dê o fecho em uma ou duas frases')
+  const fecho = String(mensagens[0]?.content || '').startsWith('Dê o fecho para ser falado em voz alta')
     ? JSON.parse(pergunta) : null;
   const delegar = (instrucao = pergunta) => ({id:'delegacao',type:'function',
     function:{name:'delegar',arguments:JSON.stringify({instrucao})}});
@@ -8853,7 +8853,12 @@ await bloco(t, "v3.6: máquinas por usuário — hub WS, pareamento, run, escopo
         const nomes = (j.tools || []).map(t => t.function.name);
         const pergunta = j.messages.filter(m => m.role === "user").at(-1)?.content || "";
         const resultados = j.messages.filter(m => m.role === "tool").map(m => m.content);
-        pedidos.push({ nomes, pergunta, resultados, stream: j.stream, sistema: j.messages.find(m => m.role === "system")?.content || "" });
+        const sistema0 = j.messages.find(m => m.role === "system")?.content || "";
+        /* v3.116: o resumo que acompanha a resposta final é uma chamada à parte — não é turno do agente */
+        if (sistema0.startsWith("Resuma para ser falado em voz alta")) {
+          return json(res, { choices: [{ message: { role: "assistant", content: "Resumo do turno." } }] });
+        }
+        pedidos.push({ nomes, pergunta, resultados, stream: j.stream, sistema: sistema0 });
         const responder = (texto, chamadas = []) => {
           const message = { role: "assistant", content: texto };
           if (chamadas.length) message.tool_calls = chamadas;
@@ -9407,6 +9412,9 @@ await bloco(t, "v3.6: máquinas por usuário — hub WS, pareamento, run, escopo
         const j = JSON.parse(corpo || "{}");
         ${roteiroDelegacao}
         if (fecho) return responder("Fecho: " + fecho.resultado);
+        /* v3.116: o resumo que acompanha a resposta final é uma chamada à parte — não é turno do agente */
+        const sistemaV3116 = String((mensagens[0] && mensagens[0].content) || "");
+        if (sistemaV3116.startsWith("Resuma para ser falado em voz alta")) return responder("Resumo do turno.");
         const resultados = mensagens.filter(m => m.role === "tool").map(m => m.content);
         pedidos.push({ nomes: nomesTools, mensagens, tools: j.tools, pergunta, resultados });
         if (principal) {
@@ -10441,7 +10449,7 @@ await bloco(t, "v3.6: máquinas por usuário — hub WS, pareamento, run, escopo
         const sistema = String((mensagens[0] && mensagens[0].content) || "");
         const pergunta = String((mensagens.filter(m => m.role === "user").at(-1) || {}).content || "");
         const temFerramentas = (j.tools || []).length > 0;
-        if (sistema.startsWith("Resuma em uma ou duas frases")) {
+        if (sistema.startsWith("Resuma para ser falado em voz alta")) {
           pedidos.push({ tipo: "resumo", ferramentas: temFerramentas, pergunta });
           return responder(res, ${JSON.stringify(resumo)});
         }
@@ -10501,17 +10509,17 @@ await bloco(t, "v3.6: máquinas por usuário — hub WS, pareamento, run, escopo
         Boolean(pedidoResumo?.pergunta?.includes(pedidoLongo)) && Boolean(pedidoResumo?.pergunta?.includes("três pontos")),
         String(pedidoResumo?.pergunta ?? "").slice(0, 200));
 
-      /* 3) texto (sem voz) não paga a chamada do resumo */
+      /* 3) v3.116: o turno de TEXTO também ganha o resumo (a chave vale para toda resposta final) */
       const texto1 = await call("POST", "/chat", { key: chave, corpo: { pergunta: pedidoLongo, memoria, provedor } });
-      f.check("v3.114 texto: sem `voz` não gera resumo nem campo `resumo_voz`",
-        texto1.status === 200 && texto1.json?.resposta === respostaLonga && texto1.json?.resumo_voz === undefined &&
-        contarResumos() === 1, [texto1.json?.resumo_voz, contarResumos()]);
+      f.check("v3.114/v3.116 texto: resposta direta ganha `resumo_voz` como na voz",
+        texto1.status === 200 && texto1.json?.resposta === respostaLonga && texto1.json?.resumo_voz === resumo &&
+        contarResumos() === 2, [texto1.json?.resumo_voz, contarResumos()]);
 
-      /* 4) resposta curta não vira resumo: a voz lê direto */
+      /* 4) v3.116: sem corte de tamanho — resposta curta também ganha resumo */
       const vozCurta = await enviarResumo(pedidoCurto);
-      f.check("v3.114 voz: resposta curta não chama o resumo",
-        vozCurta.status === 200 && vozCurta.json?.resposta === respostaCurta && vozCurta.json?.resumo_voz === undefined &&
-        contarResumos() === 1, [vozCurta.json?.resposta, vozCurta.json?.resumo_voz]);
+      f.check("v3.114/v3.116 voz: resposta curta também ganha `resumo_voz` (sem corte de tamanho)",
+        vozCurta.status === 200 && vozCurta.json?.resposta === respostaCurta && vozCurta.json?.resumo_voz === resumo &&
+        contarResumos() === 3, [vozCurta.json?.resposta, vozCurta.json?.resumo_voz]);
 
       /* 5) desligar em Configurações (operador, por conta) e o PUT sem o campo preserva o valor */
       const desligado = await call("PUT", "/config/instrucoes", { key: OPKEY, corpo: { tenant: conta, resumo_voz: false } });
@@ -10524,7 +10532,7 @@ await bloco(t, "v3.6: máquinas por usuário — hub WS, pareamento, run, escopo
       const vozDesligada = await enviarResumo(pedidoLongo);
       f.check("v3.114 desligado: a voz recebe a resposta inteira (sem `resumo_voz`) e nenhuma chamada nova de resumo",
         vozDesligada.status === 200 && vozDesligada.json?.resposta === respostaLonga &&
-        vozDesligada.json?.resumo_voz === undefined && contarResumos() === 1,
+        vozDesligada.json?.resumo_voz === undefined && contarResumos() === 3,
         [vozDesligada.json?.resumo_voz, contarResumos()]);
       const preserva = await call("PUT", "/config/instrucoes", { key: OPKEY, corpo: { tenant: conta, max_rodadas: 3 } });
       f.check("v3.114 PUT sem `resumo_voz` preserva o desligado",
@@ -10535,7 +10543,7 @@ await bloco(t, "v3.6: máquinas por usuário — hub WS, pareamento, run, escopo
       f.check("v3.114 religar devolve true", religado.status === 200 && religado.json?.resumo_voz === true, religado.json?.resumo_voz);
       const vozReligada = await enviarResumo(pedidoLongo);
       f.check("v3.114 religado: `resumo_voz` volta na resposta da voz",
-        vozReligada.status === 200 && vozReligada.json?.resumo_voz === resumo && contarResumos() === 2,
+        vozReligada.status === 200 && vozReligada.json?.resumo_voz === resumo && contarResumos() === 4,
         [vozReligada.json?.resumo_voz, contarResumos()]);
 
       /* 7) conta comum não mexe na chave (só operador salva configurações) */
@@ -10554,6 +10562,131 @@ await bloco(t, "v3.6: máquinas por usuário — hub WS, pareamento, run, escopo
       } catch { /* falso já expirado */ }
     }
     f.fechar(blocoV3114);
+  });
+
+  /* v3.116 (dono, 21/12): o resumo acompanha toda resposta final do principal (texto ou voz),
+     sem corte de tamanho — o tamanho é decisão do modelo (sugestão ~30 s de fala). Fica
+     gravado em chat_mensagens.resumo_voz e volta ao abrir a conversa (linha "Resumo:"). */
+  const blocoV3116 = "v3.116: resumo em toda resposta final (texto), sugestão de tamanho e gravado na conversa";
+  await bloco(t, blocoV3116, async () => {
+    const f = fiscal();
+    const container = process.env.CONTAINER ?? "";
+    const db = process.env.DBCONTAINER ?? container.replace("-api-", "-db-");
+    const porta = 9963;
+    const endereco = `http://127.0.0.1:${porta}`;
+    const conta = `chat116-${randomBytes(4).toString("hex")}`;
+    const provedor = "suite-v3116";
+    const memoria = "suite-v3116";
+    const pedidoLongo = "Explique o relatório do mês.";
+    const pedidoCurto = "oi";
+    const respostaLonga = ("O relatório do mês tem três pontos: receita, despesa e saldo. " +
+      "Receita ficou acima do previsto e a despesa ficou dentro da faixa. " +
+      "Saldo positivo de doze mil reais. ").repeat(2).trim();
+    const respostaCurta = "Oi! Tudo bem por aqui.";
+    const resumo = "O relatório do mês tem três pontos principais: receita acima do previsto, despesa dentro da faixa e saldo positivo.";
+    const codigo = String.raw`
+      const http = require("node:http");
+      const pedidos = [];
+      const json = (res, dado) => { res.setHeader("content-type", "application/json"); res.end(JSON.stringify(dado)); };
+      const responder = (res, content) => json(res, { choices: [{ message: { role: "assistant", content } }] });
+      http.createServer(async (req, res) => {
+        const url = new URL(req.url, "http://localhost");
+        if (url.pathname === "/pedidos") return json(res, pedidos);
+        let corpo = "";
+        for await (const parte of req) corpo += parte;
+        const j = JSON.parse(corpo || "{}");
+        const mensagens = j.messages || [];
+        const sistema = String((mensagens[0] && mensagens[0].content) || "");
+        const pergunta = String((mensagens.filter(m => m.role === "user").at(-1) || {}).content || "");
+        const temFerramentas = (j.tools || []).length > 0;
+        if (sistema.startsWith("Resuma para ser falado em voz alta")) {
+          pedidos.push({ tipo: "resumo", ferramentas: temFerramentas, pergunta, sistema });
+          return responder(res, ${JSON.stringify(resumo)});
+        }
+        pedidos.push({ tipo: "chat", ferramentas: temFerramentas, pergunta });
+        if (pergunta === ${JSON.stringify(pedidoCurto)}) return responder(res, ${JSON.stringify(respostaCurta)});
+        return responder(res, ${JSON.stringify(respostaLonga)});
+      }).listen(${porta}, "127.0.0.1");
+      setTimeout(() => process.exit(0), 120000);
+    `;
+    const psql = (sql: string) => execFileSync("docker", [
+      "exec", db, "sh", "-c", 'psql -v ON_ERROR_STOP=1 -U "$POSTGRES_USER" -d "$POSTGRES_DB" -tAc "$1"', "sh", sql,
+    ], { encoding: "utf8" }).trim();
+    const noFalso = (caminho: string) => JSON.parse(execFileSync("docker", [
+      "exec", container, "node", "-e",
+      "fetch(process.argv[1]).then(r=>r.text()).then(t=>process.stdout.write(t)).catch(e=>{console.error(e);process.exitCode=1;})",
+      endereco + caminho,
+    ], { encoding: "utf8", timeout: 5000 }));
+    type PedidoV3116 = { tipo: string; ferramentas: boolean; pergunta?: string; sistema?: string };
+    const lerPedidos = () => noFalso("/pedidos") as PedidoV3116[];
+    const contarResumos = () => lerPedidos().filter((p) => p.tipo === "resumo").length;
+    let chave = "";
+    const subiu = Boolean(container && db && subirFalso(codigo, porta));
+    f.check("v3.116 provedor falso no ar com banco de teste configurado", subiu, { porta, container, db });
+    if (!subiu) return f.fechar(blocoV3116);
+    try {
+      const criada = await call("POST", "/usuarios", { key: OPKEY, corpo: { nome: conta, papel: "usuario" } });
+      chave = String(criada.json?.chave ?? "");
+      f.check("v3.116 conta isolada criada", criada.status === 201 && Boolean(chave), criada.status);
+      if (!chave) return f.fechar(blocoV3116);
+      psql(`INSERT INTO provider_config (escopo, base_url, modelo, max_rodadas, memoria_turnos, ferramentas_internas)
+        VALUES ('${conta}', '', '', 3, 0, true)`);
+      psql(`INSERT INTO provedores (escopo, nome, tipo, base_url, modelo, mcp_interno, ativo, contexto_tokens)
+        VALUES ('${conta}', '${provedor}', 'openai', '${endereco}/v1', 'v3116-falso', true, true, 32768)`);
+      const gaveta = await call("POST", "/gavetas", { key: chave, corpo: { memoria } });
+      f.check("v3.116 gaveta de teste criada", gaveta.status === 201, gaveta.texto);
+
+      /* 1) TEXTO (sem `voz`) + resposta longa: ganha resumo_voz e a chamada é uma à parte */
+      const longo = await call("POST", "/chat", { key: chave, corpo: { pergunta: pedidoLongo, memoria, provedor } });
+      f.check("v3.116 texto: resposta longa devolve `resumo_voz`", longo.status === 200 &&
+        longo.json?.resposta === respostaLonga && longo.json?.resumo_voz === resumo, [longo.status, longo.json?.resumo_voz]);
+      f.check("v3.116 o resumo é UMA chamada à parte, sem ferramentas", contarResumos() === 1 &&
+        lerPedidos().find((p) => p.tipo === "resumo")?.ferramentas === false, lerPedidos());
+      const pedidoResumo = lerPedidos().find((p) => p.tipo === "resumo");
+      f.check("v3.116 o pedido do resumo sugere ~30 s de fala (o tamanho é do modelo)",
+        Boolean(pedidoResumo?.sistema?.includes("30 segundos")), String(pedidoResumo?.sistema ?? "").slice(0, 160));
+
+      /* 2) TEXTO + resposta curta: sem corte de tamanho — também ganha resumo */
+      const curto = await call("POST", "/chat", { key: chave, corpo: { pergunta: pedidoCurto, memoria, provedor } });
+      f.check("v3.116 texto: resposta curta também ganha `resumo_voz` (não há corte de 200)",
+        curto.status === 200 && curto.json?.resposta === respostaCurta && curto.json?.resumo_voz === resumo &&
+        contarResumos() === 2, [curto.json?.resposta, curto.json?.resumo_voz, contarResumos()]);
+
+      /* 3) o resumo fica GRAVADO na mensagem e volta ao abrir a conversa */
+      const conv = Number(longo.json?.conversa_id ?? 0);
+      const hist = await call("GET", `/conversas/${conv}`, { key: chave });
+      const msgs = (hist.json?.mensagens ?? []) as { papel: string; texto: string; resumo_voz?: string | null }[];
+      const daLonga = msgs.filter((m) => m.papel === "assistant");
+      f.check("v3.116 a resposta gravada volta com `resumo_voz` no GET /conversas/:id",
+        hist.status === 200 && daLonga.length === 2 && daLonga[0]?.resumo_voz === resumo && daLonga[1]?.resumo_voz === resumo,
+        daLonga.map((m) => m.resumo_voz));
+      f.check("v3.116 a pergunta e o texto completo seguem inteiros na conversa",
+        daLonga[0]?.texto === respostaLonga && daLonga[1]?.texto === respostaCurta, daLonga.map((m) => m.texto.slice(0, 40)));
+
+      /* 4) desligado: nada de resumo no turno de texto, nem grava */
+      const desligado = await call("PUT", "/config/instrucoes", { key: OPKEY, corpo: { tenant: conta, resumo_voz: false } });
+      f.check("v3.116 PUT desliga o resumo", desligado.status === 200 && desligado.json?.resumo_voz === false, desligado.json?.resumo_voz);
+      const textoDesligado = await call("POST", "/chat", { key: chave, corpo: { pergunta: pedidoLongo, memoria, provedor } });
+      f.check("v3.116 desligado: o turno de texto não chama o resumo nem manda `resumo_voz`",
+        textoDesligado.status === 200 && textoDesligado.json?.resposta === respostaLonga &&
+        textoDesligado.json?.resumo_voz === undefined && contarResumos() === 2, [textoDesligado.json?.resumo_voz, contarResumos()]);
+      const hist2 = await call("GET", `/conversas/${conv}`, { key: chave });
+      const daDesligada = ((hist2.json?.mensagens ?? []) as { papel: string; resumo_voz?: string | null }[]).filter((m) => m.papel === "assistant");
+      f.check("v3.116 desligado: a mensagem gravada fica sem `resumo_voz`",
+        daDesligada.length === 3 && (daDesligada[2]?.resumo_voz ?? null) === null, daDesligada.map((m) => m.resumo_voz));
+    } finally {
+      if (chave) await call("DELETE", `/usuarios/${conta}`, { key: OPKEY });
+      psql(`DELETE FROM chat_mensagens WHERE tenant='${conta}';
+        DELETE FROM chat_tarefas WHERE tenant='${conta}';
+        DELETE FROM conversas WHERE tenant='${conta}';
+        DELETE FROM gavetas WHERE tenant='${conta}';
+        DELETE FROM provider_config WHERE escopo='${conta}';
+        DELETE FROM provedores WHERE escopo='${conta}'`);
+      try {
+        execFileSync("docker", ["exec", container, "sh", "-c", pkill(porta)], { stdio: "ignore" });
+      } catch { /* falso já expirado */ }
+    }
+    f.fechar(blocoV3116);
   });
 
   await bloco(t, "freio de força bruta (último: bloqueia o IP)", async () => {
