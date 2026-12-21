@@ -535,8 +535,14 @@ async function rodarSubagente(
  *  24 caracteres e tem cara de segredo — mascarado, nem o dono nem o principal leem o arquivo. */
 function textoDoFecho(resultado: ResultadoSubagente, resumo: string): string {
   const entrega = linhaEntregaFecho(resultado.detalhes?.anexos, resultado.detalhes?.telas);
-  const completa = resultado.status === "terminou" ? String(resultado.resposta ?? "").trim() : "";
-  const base = mascararTexto(completa || resumo);
+  const completa = String(resultado.resposta ?? "").trim();
+  /* v3.115 — quando o turno falhou DEPOIS de ferramenta, a conversa recebe o que o subagente
+     já tinha achado (o texto parcial é o mesmo que o principal antigo mostrava) + o resumo do
+     motivo. Antes o fecho escondia o achado e mostrava só a frase de falha. */
+  const achado = resultado.status !== "terminou" && (resultado.detalhes?.ferramentas?.length ?? 0) > 0 ? completa : "";
+  const base = mascararTexto(
+    resultado.status === "terminou" ? (completa || resumo) : achado ? `${achado}\n\n${resumo}` : resumo,
+  );
   return entrega ? `${base}\n\n${entrega}` : base;
 }
 

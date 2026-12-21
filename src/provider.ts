@@ -42,9 +42,15 @@ import { chamadasNoTexto, nomeReal, semBlocos, temBloco } from "./resgate";
 /** v3.67 — o provedor respondeu 200 sem texto e sem ferramenta: é resposta vazia, não erro de rota.
  * Vira aviso na tela (o chat do admin ficou com bolha em branco em 02/11 por causa disto). */
 export class RespostaVazia extends Error {
-  constructor() {
+  /** v3.115 — o `finish_reason` da escolha que veio vazia (stop, length, ...), quando veio */
+  readonly finish: string | null;
+  /** quantos caracteres de raciocínio vieram sem texto */
+  readonly raciocinio: number;
+  constructor(finish: string | null = null, raciocinio = 0) {
     super("o provedor respondeu sem texto e sem chamada de ferramenta");
     this.name = "RespostaVazia";
+    this.finish = finish;
+    this.raciocinio = raciocinio;
   }
 }
 
@@ -1030,6 +1036,9 @@ export async function chamarModelo(
   /** v3.73: a contagem que o PRÓPRIO provedor devolveu (`usage`), se ele devolveu.
    *  `prompt_tokens` é o contexto REAL daquela chamada — é o número honesto do medidor. */
   uso: { prompt_tokens?: number; completion_tokens?: number; total_tokens?: number } | null;
+  /** v3.115: o `finish_reason` que o provedor mandou (stop, length, tool_calls...) — diagnóstico
+   *  da resposta vazia: diz se o modelo parou sozinho, se bateu o teto de saída, etc. */
+  finish: string | null;
 }> {
   /* v3.2: `timeoutMs` deixou de ser "tempo total da resposta" e virou ORÇAMENTO DE SILÊNCIO.
      O valor da tela (provider_config.silencio_s) manda em cima do padrão do código. */
@@ -1078,6 +1087,7 @@ export async function chamarModelo(
     const pensado: string[] = [];
     const chamadas: Record<number, { id: string; nome: string; args: string }> = {};
     let uso: { prompt_tokens?: number; completion_tokens?: number; total_tokens?: number } | null = null;
+    let finish: string | null = null;
     const leitor = r.body.getReader();
     const dec = new TextDecoder();
     let sobra = "";
@@ -1099,6 +1109,10 @@ export async function chamarModelo(
         /* v3.73: o chunk final do stream traz `usage` com `choices` vazio — é a contagem
            real do provedor, e é ele que passa a valer no medidor quando for plausível */
         if (j?.usage && typeof j.usage === "object") uso = j.usage;
+        /* v3.115: o motivo de o provedor ter parado (stop, length, tool_calls...) — o chunk final
+           do stream é onde ele vem. Guardado para explicar a resposta vazia na trilha. */
+        const fim = j?.choices?.[0]?.finish_reason;
+        if (fim) finish = String(fim);
         const delta = j?.choices?.[0]?.delta ?? {};
         /* raciocínio do modelo (v3.13): os três nomes que os providers usam para o mesmo campo */
         const pens =
@@ -1132,13 +1146,14 @@ export async function chamarModelo(
     const toolCalls: ChamadaTool[] = Object.values(chamadas)
       .filter((c) => c.nome)
       .map((c, n) => ({ id: c.id || `call_${Date.now()}_${n}`, type: "function", function: { name: c.nome, arguments: c.args || "{}" } }));
-    if (!texto && !toolCalls.length) throw new RespostaVazia();
+    if (!texto && !toolCalls.length) throw new RespostaVazia(finish, pensado.join("").length);
     return {
       message: { role: "assistant", content: texto, ...(toolCalls.length ? { tool_calls: toolCalls } : {}) },
       texto: texto.trim(),
       pensamento: pensado.join("").trim(),
       ms: Date.now() - inicio,
       uso,
+      finish,
     };
   }
 
@@ -1161,13 +1176,16 @@ export async function chamarModelo(
   const mensagem = json?.choices?.[0]?.message ?? json?.message ?? {};
   const conteudo = typeof mensagem.content === "string" ? mensagem.content : "";
   const toolCalls = Array.isArray(mensagem.tool_calls) ? (mensagem.tool_calls as ChamadaTool[]) : undefined;
-  if (!conteudo && !toolCalls?.length) throw new RespostaVazia();
+  const pensamento = String(mensagem.reasoning_content ?? mensagem.reasoning ?? mensagem.thinking ?? "");
+  const finish = json?.choices?.[0]?.finish_reason ? String(json.choices[0].finish_reason) : null;
+  if (!conteudo && !toolCalls?.length) throw new RespostaVazia(finish, pensamento.length);
   return {
     message: { role: "assistant", content: conteudo, ...(toolCalls ? { tool_calls: toolCalls } : {}) },
     texto: conteudo.trim(),
-    pensamento: String(mensagem.reasoning_content ?? mensagem.reasoning ?? mensagem.thinking ?? "").trim(),
+    pensamento: pensamento.trim(),
     ms: Date.now() - inicio,
     uso: json?.usage && typeof json.usage === "object" ? json.usage : null,
+    finish,
   };
 }
 
@@ -1966,9 +1984,14 @@ async function executarTurnoChat(
   /** v3.42: trechos já fechados quando uma fala no meio obrigou mais uma rodada */
   const partes: string[] = [];
   let rodadas = 0;
-  /* v3.82 (T066): o provedor já devolveu `finish=stop` com ZERO caractere; uma repetição
-     automática resolve o caso intermitente sem pedir nada à pessoa. */
-  let repetiuVazio = false;
+  /* v3.115 — resposta vazia do provedor: até CINCO repetições (6 tentativas). A partir da 2ª
+     repetição o subagente chama o modelo SEM ferramentas, para ele ser obrigado a escrever o
+     texto. Em 21/12 um turno de subagente de 41 rodadas perdeu o trabalho porque só repetia
+     uma vez; antes (v3.82) a medição mostrou que repetir resolve o vazio intermitente. */
+  const MAX_REPETICOES_VAZIA = 5;
+  let vazias = 0;
+  let semFerramentasNaRodada = false;
+  let finishUltima: string | null = null;
   let repetiuPromessa = false;
   /* O principal reaproveita a rodada vazia, inclusive ao responder depois de uma ferramenta de gestão. */
   const mensagemVazia = (): Mensagem => principal
@@ -1976,9 +1999,30 @@ async function executarTurnoChat(
         "Sua última resposta chegou VAZIA. Repita agora. Se já tem um resultado de ferramenta, responda com base nele. " +
         "Para gerenciar o subagente, use a ferramenta de gestão apropriada. Para uma consulta ao sistema, use delegar. " +
         "Responda em texto curto e natural." }
-    : { role: "user", content:
-        "Sua última resposta chegou VAZIA (nenhum caractere). Repita agora a resposta em texto normal, " +
-        "sem chamar ferramenta, sem raciocínio longo — responda direto." };
+    : { role: "user", content: semFerramentasNaRodada
+        ? "Sua última resposta chegou VAZIA (nenhum caractere) e as ferramentas estão DESLIGADAS nesta repetição. " +
+          "Responda agora em texto normal, direto, com o que já tem — não peça ferramenta."
+        : "Sua última resposta chegou VAZIA (nenhum caractere). Repita agora a resposta em texto normal, " +
+          "sem chamar ferramenta, sem raciocínio longo — responda direto." };
+  /* v3.115 — devolve true quando ainda dá para repetir; a trilha diz quantas repetições houve
+     e o `finish_reason` que o provedor mandou (é o que explica o vazio: stop? length?). */
+  const repetirVazia = (finish: string | null, raciocinio: number): boolean => {
+    if (vazias >= MAX_REPETICOES_VAZIA) return false;
+    vazias++;
+    if (!principal && vazias >= 2) semFerramentasNaRodada = true;
+    const detalhe = `finish=${finish ?? "?"}, raciocínio ${raciocinio} chars`;
+    log(`resposta vazia do provedor (${detalhe}) — repetindo ${vazias}/${MAX_REPETICOES_VAZIA}`);
+    /* o que importa fica no começo da frase: a trilha da tela corta em 60 caracteres */
+    rastro.push({
+      tipo: "aviso",
+      texto: vazias === 1
+        ? `o provedor devolveu resposta vazia — repeti o pedido uma vez (${detalhe})`
+        : `o provedor devolveu resposta vazia — repeti mais uma vez${semFerramentasNaRodada ? ", sem ferramentas" : ""} (${vazias}/${MAX_REPETICOES_VAZIA}; ${detalhe})`,
+      em: decorrido(),
+    });
+    mensagens.push(mensagemVazia());
+    return true;
+  };
   /* v3.18: `emitido` é o texto JÁ MOSTRADO da rodada em curso (zera a cada rodada com
      ferramenta, porque rascunho de rodada não é resposta) — é o que sobrevive ao "parar".
      `fontes` (T004): nomes de documento que a ferramenta de busca devolveu nesta resposta. */
@@ -2056,6 +2100,9 @@ async function executarTurnoChat(
       tok_in: compactacao.tokens,
       tok_out: custoDoPayload([{ content: respostaTexto }]),
       ...(tokensSaidaReal > 0 ? { tok_out_provedor: tokensSaidaReal } : {}),
+      /* v3.115: como o provedor terminou a última chamada (stop, length, tool_calls...) — o
+         diagnóstico que explica a resposta vazia quando ela acontece */
+      ...(finishUltima ? { finish_reason: finishUltima } : {}),
       ...medicaoEscrita(),
       ctx: {
         tokens: compactacao.tokens,
@@ -2097,7 +2144,8 @@ async function executarTurnoChat(
       emitir?.({ tipo: "steer", texto: fala });
     }
     const podeExecutarFerramentas = principal ? rodadas < maxRodadas : rodadas <= maxRodadas;
-    const usaFerramentas = pacote.specs.length > 0 && maxRodadas > 0 && (!principal || podeExecutarFerramentas);
+    /* v3.115: a partir da 2ª repetição da resposta vazia o subagente chama o modelo SEM ferramentas. */
+    const usaFerramentas = pacote.specs.length > 0 && maxRodadas > 0 && (!principal || podeExecutarFerramentas) && !semFerramentasNaRodada;
     let saiuTexto = false;
     /* cada rodada coloca mais um resultado de ferramenta no payload: aperta ANTES de chamar */
     if (rodadas > 1) {
@@ -2193,12 +2241,10 @@ async function executarTurnoChat(
          de saída e zero caractere, enquanto as 8 chamadas seguintes com o MESMO provedor
          voltaram com texto. Repetir é honesto; pedir para a pessoa tocar não era. */
       if (e instanceof RespostaVazia) {
-        /* v3.113 (T079): a repetição vale também para o subagente que já chamou ferramenta. */
-        if (!repetiuVazio) {
-          repetiuVazio = true;
-          log("resposta vazia do provedor — repetindo o turno uma vez, com ordem firme");
-          rastro.push({ tipo: "aviso", texto: "o provedor devolveu resposta vazia — repeti o pedido uma vez", em: decorrido() });
-          mensagens.push(mensagemVazia());
+        finishUltima = e.finish ?? finishUltima;
+        /* v3.113 (T079): a repetição vale também para o subagente que já chamou ferramenta.
+           v3.115: até CINCO repetições; da 2ª em diante o subagente vai SEM ferramentas. */
+        if (repetirVazia(e.finish ?? null, e.raciocinio ?? 0)) {
           rodadas--;
           continue;
         }
@@ -2206,6 +2252,7 @@ async function executarTurnoChat(
       }
       throw e;
     }
+    finishUltima = r.finish ?? finishUltima;
     /* v3.73 (T055): janela de ESCRITA desta rodada — nunca o turno inteiro. Se a rodada não
        escreveu nada (só chamou ferramenta sem texto), não soma nada: não invento número. */
     if (tLetra) {
@@ -2230,7 +2277,7 @@ async function executarTurnoChat(
        o caminho normal (tool_calls) não muda. */
     let textoRodada = r.texto;
     let resgatou = false;
-    if (!pedidas.length && temBloco(String(r.texto ?? ""))) {
+    if (!pedidas.length && !semFerramentasNaRodada && temBloco(String(r.texto ?? ""))) {
       const achadas = chamadasNoTexto(r.texto);
       const convertidas: ChamadaTool[] = [];
       const nomes: string[] = [];
@@ -2325,11 +2372,7 @@ async function executarTurnoChat(
       /* v3.82 (T066): resposta vazia não vira aviso na cara da pessoa antes de uma segunda
          chance. Medido em 27/11 no chat do admin: 31 tokens de saída, zero caractere,
          `finish=stop`; as 8 chamadas seguintes com o mesmo provedor voltaram com texto. */
-      if (!respostaDesteTurno && !repetiuVazio) {
-        repetiuVazio = true;
-        log("resposta vazia do provedor — repetindo o turno uma vez, com ordem firme");
-        rastro.push({ tipo: "aviso", texto: "o provedor devolveu resposta vazia — repeti o pedido uma vez", em: Date.now() - inicio });
-        mensagens.push(mensagemVazia());
+      if (!respostaDesteTurno && repetirVazia(finishUltima, 0)) {
         if (principal || !chamadas.length) rodadas--;
         continue;
       }
