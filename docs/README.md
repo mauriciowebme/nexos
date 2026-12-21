@@ -1,6 +1,6 @@
 # Mapa da documentação — Nexos
 
-> **Última atualização:** 2026-12-21 · **Versão:** 3.115.0 (no ar) · **Dono:** Mauricio
+> **Última atualização:** 2026-12-21 · **Versão:** 3.116.0 (em publicação; no ar 3.115.0) · **Dono:** Mauricio
 
 O que vai onde (lugares canônicos da casa — padrão `organizacao-documentacao`; a tabela da skill é a dona, este mapa só registra o estado do repo):
 
@@ -19,8 +19,8 @@ O que vai onde (lugares canônicos da casa — padrão `organizacao-documentacao
 
 | Arquivo | Assunto | Linhas |
 |---|---|---|
-| `proximos-passos.md` | **só o aberto** (2 tarefas: T075 — voz pelo fone, publicada na 3.104.0 em 20/12 e ajustada na 3.105.0, falta a prova no celular; T076 — segredo detectado no repo, aguardando a decisão D1) + **as 10 releases no ar** (3.115.0 → 3.105.0). Tarefa concluída e release mais antiga saem daqui e vivem no `git log` (limpeza de 10/12) | 82 |
-| `testes.md` | contrato da suíte do nexos (ponteiro para `suite-de-testes`) — **75 blocos / 78 testes / 1357 checagens / `fail 0`** (rodada completa da 3.115.0 em três pedaços: h1 38 blocos/743 OK, h2 35 blocos/541 OK nos 34 blocos verdes, voz 2 blocos/60 OK; o `ferramentas 3.92` reprovou só no `web_search` real com a busca externa fora do ar em 21/12 e passou isolado depois, 13 OK), cada corrida precedida de `up-test.sh` e com o env carregado DEPOIS da subida (acima de ~500 s, dividir por `SO_BLOCOS` é o seguro) | 382 |
+| `proximos-passos.md` | **só o aberto** (3 tarefas: T075 — voz pelo fone, publicada na 3.104.0 em 20/12 e ajustada na 3.105.0, falta a prova no celular; T076 — segredo detectado no repo, aguardando a decisão D1; T088 — falar com o subagente no meio do trabalho, aguardando OK e a decisão D1) + **as 10 releases no ar** (3.116.0 → 3.106.0). Tarefa concluída e release mais antiga saem daqui e vivem no `git log` (limpeza de 10/12) | 99 |
+| `testes.md` | contrato da suíte do nexos (ponteiro para `suite-de-testes`) — **76 blocos / 79 testes / 1369 checagens / `fail 0`** (rodada completa da 3.116.0 em três pedaços: h1 38 blocos/743 OK, h2 36 blocos/566 OK, voz 2 blocos/60 OK; bloco novo `v3.116` com 12 OK e o `v3.114` ajustado com 17 OK), cada corrida precedida de `up-test.sh` e com o env carregado DEPOIS da subida (acima de ~500 s, dividir por `SO_BLOCOS` é o seguro) | 384 |
 | `mcp.md` | os três papéis do nexos (agente, central de memória, servidor MCP) e o protocolo de `POST /mcp` (o contrato do auto-update do cliente fica no `README.md` da raiz, §`GET /maquina/atualizacao`) | 216 |
 | `analises/2026-11-04-referencia-deepseek-harness.md` | referência da casa para medidor de contexto, velocidade de escrita e compactação, lida no código do DeepSeek Harness | 112 |
 
