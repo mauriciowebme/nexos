@@ -10009,6 +10009,7 @@ await bloco(t, "v3.6: máquinas por usuário — hub WS, pareamento, run, escopo
     const textoVazio = "Vazia sem ferramenta";
     const textoRepete = "Vazia depois da ferramenta";
     const textoDuas = "Duas vazias";
+    const textoRetenta = "Vazia duas vezes e responde";
     const codigo = String.raw`
       const http = require("node:http");
       const pedidos = [];
@@ -10039,6 +10040,7 @@ await bloco(t, "v3.6: máquinas por usuário — hub WS, pareamento, run, escopo
         const usuarios = mensagens.filter(m => m.role === "user").map(m => String(m.content || ""));
         const atual = [...usuarios].reverse().find(c => !c.startsWith("Sua última resposta chegou VAZIA")) || "";
         const repetiu = mensagens.some(m => String(m.content || "").startsWith("Sua última resposta chegou VAZIA"));
+        const vaziasPedidas = mensagens.filter(m => String(m.content || "").startsWith("Sua última resposta chegou VAZIA")).length;
         const resultados = mensagens.filter(m => m.role === "tool").map(m => String(m.content || ""));
         if (fecho) {
           if (fecho.aviso) return responder("Fecho: " + fecho.aviso);
@@ -10071,6 +10073,13 @@ await bloco(t, "v3.6: máquinas por usuário — hub WS, pareamento, run, escopo
         if (atual === ${JSON.stringify(textoDuas)}) {
           if (!resultados.length) return responder("", [tool("t" + (++seq), "list_gavetas", {})]);
           return responder("");
+        }
+        /* v3.115: vazia até 5 repetições seguidas; a 6ª tentativa recebe texto — e da 2ª
+           repetição em diante o pedido chega SEM ferramentas (o subagente desliga as tools). */
+        if (atual === ${JSON.stringify(textoRetenta)}) {
+          if (!resultados.length) return responder("", [tool("t" + (++seq), "list_gavetas", {})]);
+          if (vaziasPedidas < 5) return responder("");
+          return responder(nomesTools.length ? "VEIO COM FERRAMENTAS" : "Resposta na sexta, sem ferramentas.");
         }
         if (atual.startsWith(${JSON.stringify(longa)})) {
           if (!resultados.length) return responder("", [tool("t" + (++seq), "rodar_python", { codigo: "import nexos\nopen('relatorio.txt','w').write('conteudo-relatorio')\nprint(nexos.anexar('relatorio.txt'))" })]);
@@ -10234,20 +10243,27 @@ await bloco(t, "v3.6: máquinas por usuário — hub WS, pareamento, run, escopo
         lerPedidos().filter(p => p.papel === "subagente" && p.pergunta === textoRepete).length === 3,
         lerPedidos().filter(p => p.papel === "subagente" && p.pergunta === textoRepete).length);
 
-      /* ---- T078/T080: duas vazias depois da ferramenta = falhou com aviso honesto ---- */
+      /* ---- T078/T080: seis vazias seguidas (5 repetições) depois da ferramenta = falhou ---- */
       const b2 = await enviar(textoDuas);
       const convC = Number(b2.json?.conversa_id);
       const idDuas = String(b2.json?.tarefa_id ?? "");
       const fDuas = await aguardarFecho(chave, convC);
       const linhaDuas = psql(`SELECT status||'|'||COALESCE(aviso,'') FROM chat_tarefas WHERE id='${idDuas}'`);
       const msgDuas = await mensagemDoFecho(convC, idDuas);
-      f.check("v3.113 T078/T080: duas vazias depois de ferramenta fecham como falhou com o motivo certo",
+      f.check("v3.115 T078/T080: seis vazias seguidas depois de ferramenta fecham como falhou com o motivo certo",
         linhaDuas === "falhou|o modelo parou sem responder depois das ferramentas (1 chamada)" &&
         !/nenhuma ferramenta MCP/.test(linhaDuas), linhaDuas);
       f.check("v3.113 T078: o fecho diz que parou depois das ferramentas e não acusa falta de MCP",
         fDuas.json?.estado === "erro" && /parou sem responder depois das ferramentas \(1 chamada\)/.test(String(msgDuas?.texto ?? "")) &&
         !/nenhuma ferramenta MCP/i.test(String(msgDuas?.texto ?? "") + String(fDuas.json?.texto ?? "")),
         [fDuas.json?.estado, msgDuas?.texto, fDuas.json?.texto]);
+      /* v3.115: o fecho da falha DEPOIS de ferramenta mostra o que o subagente já achou
+         (o mesmo texto parcial que o principal antigo publicava), não só a frase de falha. */
+      f.check("v3.115: fecho de falha depois de ferramenta traz o achado parcial + o motivo",
+        /^busquei, mas o modelo parou sem responder/.test(String(msgDuas?.texto ?? "")) &&
+        /parou sem responder depois das ferramentas/.test(String(msgDuas?.texto ?? "")) &&
+        String(msgDuas?.texto ?? "").length > 80,
+        String(msgDuas?.texto ?? "").slice(0, 240));
 
       /* ---- T080: vazio sem ferramenta fecha falhou ---- */
       const b3 = await enviar(textoVazio);
@@ -10259,6 +10275,28 @@ await bloco(t, "v3.6: máquinas por usuário — hub WS, pareamento, run, escopo
       f.check("v3.113 T080: tarefa que terminou sem resposta fecha falhou com aviso e fecho de falha",
         linhaVazio === "falhou|o modelo não devolveu resposta" && fVazio.json?.estado === "erro" &&
         /não devolveu resposta/.test(String(msgVazio?.texto ?? "")), [linhaVazio, fVazio.json?.estado, msgVazio?.texto]);
+
+      /* ---- v3.115: a resposta vazia é repetida CINCO vezes (6 tentativas); da 2ª repetição
+         em diante o subagente vai SEM ferramentas. Em 21/12 um turno de 41 rodadas perdeu o
+         trabalho porque só havia uma repetição. ---- */
+      const b4 = await enviar(textoRetenta);
+      const convG = Number(b4.json?.conversa_id);
+      const idRetenta = String(b4.json?.tarefa_id ?? "");
+      const fRetenta = await aguardarFecho(chave, convG);
+      const msgRetenta = await mensagemDoFecho(convG, idRetenta);
+      const pedidosRetenta = lerPedidos().filter(p => p.papel === "subagente" && p.pergunta === textoRetenta);
+      f.check("v3.115: a 6ª tentativa (5ª repetição) recebe texto e a tarefa fecha terminou",
+        fRetenta.json?.estado === "pronto" && msgRetenta?.texto === "Resposta na sexta, sem ferramentas." &&
+        (msgRetenta?.rastro ?? []).some((s: any) => s.tipo === "aviso" && /repeti o pedido uma vez/.test(s.texto)) &&
+        (msgRetenta?.rastro ?? []).some((s: any) => s.tipo === "aviso" && /repeti mais uma vez, sem ferramentas/.test(s.texto)),
+        [fRetenta.json?.estado, msgRetenta?.texto, (msgRetenta?.rastro ?? []).map((s: any) => s.texto).slice(0, 4)]);
+      f.check("v3.115: foram 7 idas ao provedor — ferramenta, vazia e 5 repetições; as 4 últimas SEM ferramentas",
+        pedidosRetenta.length === 7 && pedidosRetenta.slice(0, 3).every(p => p.nomes.length > 0) &&
+        pedidosRetenta.slice(3).every(p => p.nomes.length === 0),
+        pedidosRetenta.map(p => p.nomes.length));
+      f.check("v3.115: a trilha diz o finish_reason que o provedor mandou no vazio",
+        (msgRetenta?.rastro ?? []).some((s: any) => s.tipo === "aviso" && /finish=/.test(s.texto)),
+        (msgRetenta?.rastro ?? []).map((s: any) => s.texto).slice(0, 4));
 
       /* ---- T082/T083/T084/T087: arquivo entregue, resposta completa e histórico ---- */
       const csvNotas = "coluna,valor\nx,10\ny,32\n";
@@ -10366,6 +10404,156 @@ await bloco(t, "v3.6: máquinas por usuário — hub WS, pareamento, run, escopo
       } catch { /* falso já expirado */ }
     }
     f.fechar(blocoV3113);
+  });
+
+  /* v3.114 (dono, 21/12): no modo conversa por voz, a resposta DIRETA do principal ganha
+     um resumo curto (1–2 frases) que é o que a voz fala — o texto completo segue na conversa.
+     A chave é por CONTA (Configurações → Comportamento); desligada, a voz lê a resposta inteira. */
+  const blocoV3114 = "v3.114: resumo falado na resposta direta do modo conversa por voz";
+  await bloco(t, blocoV3114, async () => {
+    const f = fiscal();
+    const container = process.env.CONTAINER ?? "";
+    const db = process.env.DBCONTAINER ?? container.replace("-api-", "-db-");
+    const porta = 9962;
+    const endereco = `http://127.0.0.1:${porta}`;
+    const conta = `chat114-${randomBytes(4).toString("hex")}`;
+    const provedor = "suite-v3114";
+    const memoria = "suite-v3114";
+    const pedidoLongo = "Explique o relatório do mês.";
+    const pedidoCurto = "oi";
+    const respostaLonga = ("O relatório do mês tem três pontos: receita, despesa e saldo. " +
+      "Receita ficou acima do previsto e a despesa ficou dentro da faixa. " +
+      "Saldo positivo de doze mil reais. ").repeat(2).trim();
+    const respostaCurta = "Oi! Tudo bem por aqui.";
+    const resumo = "O relatório do mês tem três pontos principais: receita acima do previsto, despesa dentro da faixa e saldo positivo.";
+    const codigo = String.raw`
+      const http = require("node:http");
+      const pedidos = [];
+      const json = (res, dado) => { res.setHeader("content-type", "application/json"); res.end(JSON.stringify(dado)); };
+      const responder = (res, content) => json(res, { choices: [{ message: { role: "assistant", content } }] });
+      http.createServer(async (req, res) => {
+        const url = new URL(req.url, "http://localhost");
+        if (url.pathname === "/pedidos") return json(res, pedidos);
+        let corpo = "";
+        for await (const parte of req) corpo += parte;
+        const j = JSON.parse(corpo || "{}");
+        const mensagens = j.messages || [];
+        const sistema = String((mensagens[0] && mensagens[0].content) || "");
+        const pergunta = String((mensagens.filter(m => m.role === "user").at(-1) || {}).content || "");
+        const temFerramentas = (j.tools || []).length > 0;
+        if (sistema.startsWith("Resuma em uma ou duas frases")) {
+          pedidos.push({ tipo: "resumo", ferramentas: temFerramentas, pergunta });
+          return responder(res, ${JSON.stringify(resumo)});
+        }
+        pedidos.push({ tipo: "chat", ferramentas: temFerramentas, pergunta });
+        if (pergunta === ${JSON.stringify(pedidoCurto)}) return responder(res, ${JSON.stringify(respostaCurta)});
+        return responder(res, ${JSON.stringify(respostaLonga)});
+      }).listen(${porta}, "127.0.0.1");
+      setTimeout(() => process.exit(0), 120000);
+    `;
+    const psql = (sql: string) => execFileSync("docker", [
+      "exec", db, "sh", "-c", 'psql -v ON_ERROR_STOP=1 -U "$POSTGRES_USER" -d "$POSTGRES_DB" -tAc "$1"', "sh", sql,
+    ], { encoding: "utf8" }).trim();
+    const noFalso = (caminho: string) => JSON.parse(execFileSync("docker", [
+      "exec", container, "node", "-e",
+      "fetch(process.argv[1]).then(r=>r.text()).then(t=>process.stdout.write(t)).catch(e=>{console.error(e);process.exitCode=1;})",
+      endereco + caminho,
+    ], { encoding: "utf8", timeout: 5000 }));
+    type PedidoResumoV3114 = { tipo: string; ferramentas: boolean; pergunta?: string };
+    const lerPedidos = () => noFalso("/pedidos") as PedidoResumoV3114[];
+    const contarResumos = () => lerPedidos().filter((p) => p.tipo === "resumo").length;
+    let chave = "";
+    const enviarResumo = (pergunta: string) => call("POST", "/chat", {
+      key: chave, corpo: { pergunta, memoria, provedor, voz: true },
+    });
+
+    const subiu = Boolean(container && db && subirFalso(codigo, porta));
+    f.check("v3.114 provedor falso no ar com banco de teste configurado", subiu, { porta, container, db });
+    if (!subiu) return f.fechar(blocoV3114);
+
+    try {
+      const criada = await call("POST", "/usuarios", { key: OPKEY, corpo: { nome: conta, papel: "usuario" } });
+      chave = String(criada.json?.chave ?? "");
+      f.check("v3.114 conta isolada criada", criada.status === 201 && Boolean(chave), criada.status);
+      if (!chave) return f.fechar(blocoV3114);
+      psql(`INSERT INTO provider_config (escopo, base_url, modelo, max_rodadas, memoria_turnos, ferramentas_internas)
+        VALUES ('${conta}', '', '', 3, 0, true)`);
+      psql(`INSERT INTO provedores (escopo, nome, tipo, base_url, modelo, mcp_interno, ativo, contexto_tokens)
+        VALUES ('${conta}', '${provedor}', 'openai', '${endereco}/v1', 'v3114-falso', true, true, 32768)`);
+      const gaveta = await call("POST", "/gavetas", { key: chave, corpo: { memoria } });
+      f.check("v3.114 gaveta de teste criada", gaveta.status === 201, gaveta.texto);
+
+      /* 1) a chave nasce LIGADA e é o que a tela lê (GET /config/provider) */
+      const verInicial = await call("GET", `/config/provider?tenant=${conta}`, { key: OPKEY });
+      f.check("v3.114 resumo_voz nasce ligado (padrão true) no GET /config/provider",
+        verInicial.status === 200 && verInicial.json?.resumo_voz === true, verInicial.json?.resumo_voz);
+
+      /* 2) voz + resposta longa do principal: texto completo em `resposta`, resumo em `resumo_voz` */
+      const voz1 = await enviarResumo(pedidoLongo);
+      f.check("v3.114 voz: resposta direta longa devolve o texto completo em `resposta`",
+        voz1.status === 200 && voz1.json?.resposta === respostaLonga, [voz1.status, String(voz1.json?.resposta ?? "").slice(0, 80)]);
+      f.check("v3.114 voz: `resumo_voz` traz o resumo curto gerado à parte",
+        voz1.json?.resumo_voz === resumo, voz1.json?.resumo_voz);
+      f.check("v3.114 voz: o resumo é UMA chamada à parte, sem ferramentas",
+        contarResumos() === 1 && lerPedidos().find((p) => p.tipo === "resumo")?.ferramentas === false, lerPedidos());
+      const pedidoResumo = lerPedidos().find((p) => p.tipo === "resumo");
+      f.check("v3.114 voz: o resumo recebeu a pergunta e a resposta como dados",
+        Boolean(pedidoResumo?.pergunta?.includes(pedidoLongo)) && Boolean(pedidoResumo?.pergunta?.includes("três pontos")),
+        String(pedidoResumo?.pergunta ?? "").slice(0, 200));
+
+      /* 3) texto (sem voz) não paga a chamada do resumo */
+      const texto1 = await call("POST", "/chat", { key: chave, corpo: { pergunta: pedidoLongo, memoria, provedor } });
+      f.check("v3.114 texto: sem `voz` não gera resumo nem campo `resumo_voz`",
+        texto1.status === 200 && texto1.json?.resposta === respostaLonga && texto1.json?.resumo_voz === undefined &&
+        contarResumos() === 1, [texto1.json?.resumo_voz, contarResumos()]);
+
+      /* 4) resposta curta não vira resumo: a voz lê direto */
+      const vozCurta = await enviarResumo(pedidoCurto);
+      f.check("v3.114 voz: resposta curta não chama o resumo",
+        vozCurta.status === 200 && vozCurta.json?.resposta === respostaCurta && vozCurta.json?.resumo_voz === undefined &&
+        contarResumos() === 1, [vozCurta.json?.resposta, vozCurta.json?.resumo_voz]);
+
+      /* 5) desligar em Configurações (operador, por conta) e o PUT sem o campo preserva o valor */
+      const desligado = await call("PUT", "/config/instrucoes", { key: OPKEY, corpo: { tenant: conta, resumo_voz: false } });
+      f.check("v3.114 PUT /config/instrucoes desliga o resumo e devolve o valor",
+        desligado.status === 200 && desligado.json?.resumo_voz === false && desligado.json?.max_rodadas === 3,
+        [desligado.status, desligado.json?.resumo_voz, desligado.json?.max_rodadas]);
+      const verDesligado = await call("GET", `/config/provider?tenant=${conta}`, { key: OPKEY });
+      f.check("v3.114 a tela lê o desligado (GET /config/provider resumo_voz false)",
+        verDesligado.status === 200 && verDesligado.json?.resumo_voz === false, verDesligado.json?.resumo_voz);
+      const vozDesligada = await enviarResumo(pedidoLongo);
+      f.check("v3.114 desligado: a voz recebe a resposta inteira (sem `resumo_voz`) e nenhuma chamada nova de resumo",
+        vozDesligada.status === 200 && vozDesligada.json?.resposta === respostaLonga &&
+        vozDesligada.json?.resumo_voz === undefined && contarResumos() === 1,
+        [vozDesligada.json?.resumo_voz, contarResumos()]);
+      const preserva = await call("PUT", "/config/instrucoes", { key: OPKEY, corpo: { tenant: conta, max_rodadas: 3 } });
+      f.check("v3.114 PUT sem `resumo_voz` preserva o desligado",
+        preserva.status === 200 && preserva.json?.resumo_voz === false, preserva.json?.resumo_voz);
+
+      /* 6) religar volta a mandar o resumo */
+      const religado = await call("PUT", "/config/instrucoes", { key: OPKEY, corpo: { tenant: conta, resumo_voz: true } });
+      f.check("v3.114 religar devolve true", religado.status === 200 && religado.json?.resumo_voz === true, religado.json?.resumo_voz);
+      const vozReligada = await enviarResumo(pedidoLongo);
+      f.check("v3.114 religado: `resumo_voz` volta na resposta da voz",
+        vozReligada.status === 200 && vozReligada.json?.resumo_voz === resumo && contarResumos() === 2,
+        [vozReligada.json?.resumo_voz, contarResumos()]);
+
+      /* 7) conta comum não mexe na chave (só operador salva configurações) */
+      const comum = await call("PUT", "/config/instrucoes", { key: chave, corpo: { tenant: conta, resumo_voz: false } });
+      f.check("v3.114 conta comum recebe 403 ao tentar desligar o resumo", comum.status === 403, comum.status);
+    } finally {
+      if (chave) await call("DELETE", `/usuarios/${conta}`, { key: OPKEY });
+      psql(`DELETE FROM chat_mensagens WHERE tenant='${conta}';
+        DELETE FROM chat_tarefas WHERE tenant='${conta}';
+        DELETE FROM conversas WHERE tenant='${conta}';
+        DELETE FROM gavetas WHERE tenant='${conta}';
+        DELETE FROM provider_config WHERE escopo='${conta}';
+        DELETE FROM provedores WHERE escopo='${conta}'`);
+      try {
+        execFileSync("docker", ["exec", container, "sh", "-c", pkill(porta)], { stdio: "ignore" });
+      } catch { /* falso já expirado */ }
+    }
+    f.fechar(blocoV3114);
   });
 
   await bloco(t, "freio de força bruta (último: bloqueia o IP)", async () => {
