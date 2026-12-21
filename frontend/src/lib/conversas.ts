@@ -32,6 +32,8 @@ export type MensagemServidor = {
   modelo?: string;
   telas?: unknown[];
   anexos?: unknown[];
+  /** v3.116: resumo que acompanha a resposta (linha "Resumo:" na tela; na voz, o que é falado) */
+  resumo_voz?: string | null;
   quando: string;
 };
 

@@ -997,6 +997,8 @@ export function Chat({
           /* v3.23: o card da tela gerada volta ao reabrir a conversa */
           ...(Array.isArray(m.telas) && m.telas.length ? { telas: m.telas } : {}),
           ...(Array.isArray(m.anexos) && m.anexos.length ? { anexos: m.anexos } : {}),
+          /* v3.116: o resumo volta junto da resposta ao reabrir a conversa */
+          ...(m.resumo_voz ? { resumoVoz: String(m.resumo_voz) } : {}),
         });
       }
       semear(chave, linhas);
@@ -1870,6 +1872,12 @@ export function Chat({
                     )
                   ) : (
                     <div className={(m.escrevendo ? "md vivo" : "md") + (m.fala ? " fala" : "")} dangerouslySetInnerHTML={{ __html: mdParaHtml(m.texto) }} />
+                  )}
+                  {m.resumoVoz && !m.escrevendo && (
+                    /* v3.116: o resumo que acompanha a resposta (na voz, é o que é falado) */
+                    <div className="chat-resumo" id={`chatResumo-${m.id}`}>
+                      <b>Resumo:</b> {m.resumoVoz}
+                    </div>
                   )}
                 </>
               ) : (

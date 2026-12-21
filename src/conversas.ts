@@ -152,7 +152,7 @@ export async function verConversa(
     : undefined;
   const r = await q(
     `SELECT id, papel, texto, ferramentas, falas, raciocinio, rastro, fontes, custo, provedor, modelo, telas, anexos,
-            tarefa_subagente_id, criado_em
+            tarefa_subagente_id, resumo_voz, criado_em
        FROM chat_mensagens WHERE conversa_id = $1 ORDER BY id DESC LIMIT $2`,
     [id, limite],
   );
@@ -172,6 +172,8 @@ export async function verConversa(
     anexos: m.anexos ?? [],
     /* v3.113: liga o fecho à tarefa do subagente (o teste e a tela acham a mensagem pelo id) */
     tarefa_subagente_id: m.tarefa_subagente_id ?? null,
+    /* v3.116: o resumo que acompanha a resposta (linha "Resumo:" na tela; na voz, o que é falado) */
+    resumo_voz: m.resumo_voz ?? null,
     quando: m.criado_em,
   }));
   return { tenant, conversa: meta, mensagens, ...(fechos ? { fechos } : {}) };

@@ -123,6 +123,8 @@ export type Linha = {
   modelo?: string;
   /** v3.23: telas geradas neste turno (cards com preview funcional) */
   telas?: Tela[];
+  /** v3.116: resumo que acompanha a resposta (linha "Resumo:" na tela; na voz, o que é falado) */
+  resumoVoz?: string;
   /** v3.44: arquivos/prints que as ferramentas trouxeram neste turno */
   anexos?: AnexoArquivo[];
   /** v3.24: o código da tela enquanto o modelo escreve (o HTML nasce à vista) */
@@ -747,6 +749,8 @@ export async function reativar(
       /* v3.19: quem respondeu */
       if (r.provedor) bolha.provedor = String(r.provedor);
       if (r.modelo) bolha.modelo = String(r.modelo);
+      /* v3.116: o resumo que acompanha a resposta final (chega no `fim`) */
+      if (typeof r.resumo_voz === "string" && r.resumo_voz.trim()) bolha.resumoVoz = r.resumo_voz.trim();
       bolha.when = new Date().toISOString();
       bolha.aviso = (r.aviso as string) ?? null;
       bolha.compacto = (r.compacto as string) ?? undefined;
@@ -924,6 +928,8 @@ async function bombeia(chave: string, memoria: string, tenant: string | undefine
       /* v3.19: quem respondeu */
       if (r.provedor) bolha.provedor = String(r.provedor);
       if (r.modelo) bolha.modelo = String(r.modelo);
+      /* v3.116: o resumo que acompanha a resposta final (chega no `fim`) */
+      if (typeof r.resumo_voz === "string" && r.resumo_voz.trim()) bolha.resumoVoz = r.resumo_voz.trim();
       bolha.when = new Date().toISOString();
       bolha.aviso = (r.aviso as string) ?? null;
       /* quem desenha o aviso da compactação é a tela; o transporte entrega a linha pronta */

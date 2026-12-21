@@ -148,6 +148,9 @@ export type ExecucaoSubagente = {
   turnoGravado: Promise<boolean>;
   executar: (sinal: AbortSignal, id: string) => Promise<Pick<ResultadoSubagente, "resposta" | "aviso"> & DetalhesSubagente>;
   resumir: (resultado: ResultadoSubagente) => Promise<string>;
+  /** v3.116: a conta está com o resumo ligado — o resumo do fecho é guardado em `resumo_voz`
+   *  (tela e voz); desligado, o fecho não leva resumo e a voz lê a resposta inteira. */
+  resumoNaVoz: boolean;
 };
 
 export type SubagenteCriada = { id: string; criada: boolean } & (
@@ -525,7 +528,7 @@ async function rodarSubagente(
   /* v3.113 (T087): a conversa (e o histórico do principal) recebe a resposta COMPLETA do
      subagente; o resumo de 1–2 frases fica guardado só para a voz do fone. */
   const texto = preparada ? textoDoFecho(resultado, resumo) : resumo;
-  return fecharSubagente(tarefa, resultado, texto, mascararTexto(resumo));
+  return fecharSubagente(tarefa, resultado, texto, preparada?.resumoNaVoz ? mascararTexto(resumo) : null);
 }
 
 /** v3.113 (T087+T083): texto publicado no fecho — a resposta inteira do subagente (quando

@@ -466,7 +466,7 @@ function Comportamento({ operador, tenant }: { operador: boolean; tenant: string
   const [rodadas, setRodadas] = useState("5");
   const [memoria, setMemoria] = useState("12");
   const [verbatim, setVerbatim] = useState("20");
-  /* v3.114 — resumo falado: resposta direta do principal no modo voz vira 1–2 frases na voz */
+  /* v3.114/v3.116 — resumo que acompanha toda resposta final (na voz, é o que é falado) */
   const [resumoVoz, setResumoVoz] = useState(true);
   /* v3.56 — compactação com a mecânica do mini-compress (gatilho + tetos das partes A/B/C) */
   const [thresholdK, setThresholdK] = useState("200");
@@ -619,8 +619,8 @@ function Comportamento({ operador, tenant }: { operador: boolean; tenant: string
           </label>
         </div>
 
-        {/* v3.114 — "resumo na voz": no modo conversa por voz a resposta direta é falada
-            em 1–2 frases; o texto completo continua na conversa. Desligado, a voz lê tudo. */}
+        {/* v3.114/v3.116 — "resumo": toda resposta final ganha um resumo curto, mostrado
+            embaixo da resposta; no modo conversa por voz é só o resumo que a voz fala. */}
         <label className="check mt-3">
           <input
             id="provResumoVoz"
@@ -629,11 +629,10 @@ function Comportamento({ operador, tenant }: { operador: boolean; tenant: string
             disabled={!operador}
             onChange={(e) => setResumoVoz(e.target.checked)}
           />
-          falar só um resumo no modo conversa por voz
+          mostrar um resumo em toda resposta (na voz, falar só o resumo)
         </label>
         <span className="dica mt-1 block" id="provResumoVozDica">
-          ligado, a resposta direta (fora do subagente) é falada em 1–2 frases; o texto completo continua na conversa.
-          desligado, a voz lê a resposta inteira.
+          ligado, cada resposta final ganha um resumo curto, que aparece embaixo da resposta; no modo conversa por voz, a voz fala só o resumo. desligado, nenhum resumo é gerado e a voz lê a resposta inteira.
         </span>
 
         {/* v3.56 — compactação com a MESMA mecânica do mini-compress do Hermes:
