@@ -202,11 +202,6 @@ function subirFalso(codigo: string, porta: number): boolean {
   return falsoNoAr(porta);
 }
 
-/** Le sem reclamar: o arquivo pode ainda não existir (cliente recém-subido). */
-function tryRead(p: string): string {
-  try { return readFileSync(p, "utf8"); } catch { return ""; }
-}
-
 const blocosRodados: string[] = [];
 const blocosPulados: string[] = [];
 /** Tempo de cada bloco (04/12): o relatório do fim mostra os 10 mais lentos — regressão de
@@ -636,7 +631,6 @@ test("nexos v2 — suíte completa", async (t) => {
 
   await bloco(t, "MCP: JSON-RPC stateless com as 59 tools", async () => {
     const f = fiscal();
-    const H = { key: TESTKEY };
     const rpc = (id: unknown, method: string, params?: unknown, key: string | null = TESTKEY) =>
       call("POST", "/mcp", {
         key,
@@ -933,9 +927,6 @@ test("nexos v2 — suíte completa", async (t) => {
     const psql = (sql: string) =>
       execFileSync("docker", ["exec", process.env.DBCONTAINER ?? CONTAINER.replace("-api-", "-db-"), "sh", "-c",
         `psql -U \"$POSTGRES_USER\" -d \"$POSTGRES_DB\" -tAc \"${sql}\"`], { encoding: "utf8" }).trim();
-    const leArq = (p: string) => {
-      try { return execFileSync("docker", ["exec", CONTAINER, "cat", p], { encoding: "utf8" }); } catch { return ""; }
-    };
     /* máquina falsa que fala o wire do túnel e ANUNCIA o SO que o teste mandar */
     const FAKE = [
       'const WebSocket=require("/app/node_modules/ws");const fs=require("fs");',
@@ -2473,9 +2464,12 @@ test("nexos v2 — suíte completa", async (t) => {
     f.check("histórico gravado na tela permanece íntegro (compactação não reescreve o banco)", (antes.json?.mensagens ?? []).length >= 6, (antes.json?.mensagens ?? []).length);
 
     /* v3.108 — um pedido que continua fora da janela vira erro antes de chegar ao modelo. */
-    const janelaEstouro = 960;
+    /* v3.110 — 960 deixou de caber o prompt fixo (476) + ferramentas (448): o turno normal
+       ("sexta") soma 930 e precisa caber; o estouro é prompt (476) + pergunta de 1998 chars
+       (504) = 980 contra 950 disponíveis. A pergunta tem teto de 2000 caracteres. */
+    const janelaEstouro = 1010;
     await call("PUT", "/config/provider", { key: OPKEY, corpo: { ...base, system_prompt: "PROMPT-DE-INSTRUCAO", memoria_turnos: 12, verbatim_turnos: 0, reserva_tokens: reservaCompactacao, contexto_tokens: janelaEstouro } });
-    const estouro = await call("POST", "/chat", { key: OPKEY, corpo: { memoria: GAV, pergunta: "pergunta comprida ".repeat(110) } });
+    const estouro = await call("POST", "/chat", { key: OPKEY, corpo: { memoria: GAV, pergunta: "pergunta comprida ".repeat(111) } });
     f.check("pedido fora da janela recebe erro 422 com o orçamento", estouro.status === 422 &&
       String(estouro.json?.detail ?? "").includes("não cabem na janela") &&
       String(estouro.json?.detail ?? "").includes(`de ${janelaEstouro - reservaCompactacao} tokens disponíveis`), estouro.texto);
@@ -5610,8 +5604,12 @@ await bloco(t, "v3.6: máquinas por usuário — hub WS, pareamento, run, escopo
     const guardas = (fechoVivo.rastro ?? []).filter((s: any) => s.tipo === "guarda" && /saída de rodar_python aparada/.test(s.texto));
     f.check("v3.77 fecho nomeia a ferramenta e o tamanho original do corte",
       guardas.length === 1 && /saída de rodar_python aparada em 20000 caracteres \(dos \d+\)/.test(guardas[0].texto), guardas);
+    /* o "dos N" é o tamanho do JSON da ferramenta, que carrega `ms` (varia 1 dígito entre
+       execuções): compara o texto do aviso com o tamanho normalizado. */
+    const semTamanho = (t: unknown) => String(t ?? "").replace(/\(dos \d+\)/, "(dos N)");
     f.check("v3.77 delegação via SSE publica o mesmo aviso que o caminho JSON", fim.resposta === TAREFA_INICIADA &&
-      guardas.length === 1 && cortes.length === 1 && guardas[0].texto === cortes[0].texto, guardas);
+      guardas.length === 1 && cortes.length === 1 && semTamanho(guardas[0].texto) === semTamanho(cortes[0].texto),
+      { resposta: fim.resposta, guardas, cortes });
 
     /* limpeza: provedor, fake, conversas e despejos da conta */
     psql(`DELETE FROM provedores WHERE nome='suite-v374'`);
@@ -7663,7 +7661,6 @@ await bloco(t, "v3.6: máquinas por usuário — hub WS, pareamento, run, escopo
     // conf SEM a chave no config: o token vem do rodapé do arquivo, como numa máquina recém-ativada
     mkdirSync(homeC, { recursive: true });
     writeFileSync(join(homeC, ".nexos-maquina.json"), JSON.stringify({ url: BASE }, null, 2));
-    const arqLogC = join(raiz, "nexos-cliente.log"); // o log fica do lado do EXECUTÁVEL (LOG_DIR = pasta do exe), não do HOME; o painel local devolve o rabo dele
     const pC = spawn(exeC, ["--url", BASE, "--host", hostC, "--sem-janela"], {
       /* build-dev = binário SEM a versão do cliente embutida: é assim que um cliente ANTIGO
          (anterior à 3.100) se comporta em campo — compara a versão do produto, não a do cliente. */
@@ -9085,9 +9082,10 @@ await bloco(t, "v3.6: máquinas por usuário — hub WS, pareamento, run, escopo
       f.check("principal de voz recebe o prompt fixo (delega sempre) e depois o da conta, em toda chamada",
         principais.length >= 2 && principais.every(p => {
           const s = String(p.sistema ?? "");
-          return s.includes("NÃO tem ferramentas próprias") && s.includes("vai SEMPRE por delegar") &&
+          return s.includes("faz tudo o que o subagente faz") && s.includes("vai SEMPRE por delegar") &&
+            s.includes("responda pelo que o subagente consegue") &&
             s.includes("PROMPT-DA-CONTA-VOZ") &&
-            s.indexOf("NÃO tem ferramentas próprias") < s.indexOf("PROMPT-DA-CONTA-VOZ");
+            s.indexOf("faz tudo o que o subagente faz") < s.indexOf("PROMPT-DA-CONTA-VOZ");
         }), principais.map(p => String(p.sistema ?? "").slice(0, 160)));
       f.check("o principal encerra com a confirmação da fila; cada delegação aparece no turno com servidor agente",
         segunda.json?.rodadas === 1 && fimFalha?.rodadas === 1 &&

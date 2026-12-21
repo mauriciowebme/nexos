@@ -60,7 +60,7 @@ async function criarConta(nome: string): Promise<string> {
   return String(r.json?.chave ?? "");
 }
 
-test(`T070 — troca de chave sem derrubar GET legítimo (v3.86)`, async (t) => {
+test(`T070 — troca de chave sem derrubar GET legítimo (v3.86)`, async () => {
   const f = (() => {
     const falhas: string[] = [];
     let oks = 0;
