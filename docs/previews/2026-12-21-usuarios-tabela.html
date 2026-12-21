@@ -1,0 +1,172 @@
+<!doctype html>
+<html lang="pt-br">
+<head><meta charset="utf-8"><title>nexos · Usuários — maquete aprovada (2026-12-21)</title>
+<!-- Maquete aprovada pelo dono em 21/12 ("é isso mesmo ficou bem melhor"). Usa as classes do build do painel (index.css): abre dentro de <main> da tela real, como no antes×depois. -->
+</head>
+<body>
+
+<section>
+  <div class="barra">
+    <div>
+      <h1>Usuários</h1>
+      <div class="mt-1 text-[12.8px] text-txt3">11 usuários · 16 documentos</div>
+    </div>
+    <span class="flex-1"></span>
+    <button id="btnNovoUsuario" class="btn btn-primario">+ novo usuário</button>
+    <button id="btnAtualizarGav" class="btn btn-sutil" title="recarregar a lista"><span aria-hidden="true">⟳</span> atualizar</button>
+    <button id="btnDecay" class="btn" title="arquiva (sem apagar) os documentos sem uso; padrão 6 meses, ajustável em Configurações → Esquecimento">arquivar esquecidos</button>
+  </div>
+
+  <div class="faixa" style="align-items:flex-end">
+    <label style="display:flex;flex-direction:column;gap:4px">
+      <span class="text-[12px] text-txt3">usuário</span>
+      <input id="gavFiltro" class="campo" style="width:240px" placeholder="filtrar por nome…">
+    </label>
+    <label style="display:flex;flex-direction:column;gap:4px">
+      <span class="text-[12px] text-txt3">ordenar por</span>
+      <select id="gavOrdem" class="campo" style="width:190px">
+        <option>nome (A-Z)</option>
+        <option>mais documentos</option>
+        <option>mais recente</option>
+      </select>
+    </label>
+  </div>
+
+  <table class="tabela" id="usuariosTabela">
+    <thead>
+      <tr>
+        <th>usuário</th>
+        <th class="num">gavetas</th>
+        <th class="num">documentos</th>
+        <th>último documento</th>
+        <th style="text-align:right">ações</th>
+      </tr>
+    </thead>
+    <tbody>
+      <tr id="usuario-admin">
+        <td data-rot="usuário"><span class="font-medium">admin</span></td>
+        <td class="num" data-rot="gavetas">4</td>
+        <td class="num" data-rot="documentos">9</td>
+        <td data-rot="último documento">02/11/26</td>
+        <td data-rot="ações">
+          <div class="acoes-linha">
+            <button class="btn btn-mini btn-sutil">abrir</button>
+            <button class="btn btn-mini btn-sutil">gerar chave nova</button>
+            <button class="btn btn-mini btn-perigo">apagar</button>
+          </div>
+        </td>
+      </tr>
+      <tr id="usuario-david">
+        <td data-rot="usuário"><span class="font-medium">david</span></td>
+        <td class="num" data-rot="gavetas">—</td>
+        <td class="num" data-rot="documentos">0</td>
+        <td data-rot="último documento">—</td>
+        <td data-rot="ações">
+          <div class="acoes-linha">
+            <button class="btn btn-mini btn-sutil">abrir</button>
+            <button class="btn btn-mini btn-sutil">gerar chave nova</button>
+            <button class="btn btn-mini btn-perigo">apagar</button>
+          </div>
+        </td>
+      </tr>
+      <tr id="usuario-hermes">
+        <td data-rot="usuário"><span class="font-medium">hermes</span></td>
+        <td class="num" data-rot="gavetas">—</td>
+        <td class="num" data-rot="documentos">0</td>
+        <td data-rot="último documento">—</td>
+        <td data-rot="ações">
+          <div class="acoes-linha">
+            <button class="btn btn-mini btn-sutil">abrir</button>
+            <button class="btn btn-mini btn-sutil">gerar chave nova</button>
+            <button class="btn btn-mini btn-perigo">apagar</button>
+          </div>
+        </td>
+      </tr>
+      <tr id="usuario-ia-go">
+        <td data-rot="usuário"><span class="font-medium">ia-go</span></td>
+        <td class="num" data-rot="gavetas">2</td>
+        <td class="num" data-rot="documentos">4</td>
+        <td data-rot="último documento">09/10/26</td>
+        <td data-rot="ações">
+          <div class="acoes-linha">
+            <button class="btn btn-mini btn-sutil">abrir</button>
+            <button class="btn btn-mini btn-sutil">gerar chave nova</button>
+            <button class="btn btn-mini btn-perigo">apagar</button>
+          </div>
+        </td>
+      </tr>
+      <tr id="usuario-isaque">
+        <td data-rot="usuário"><span class="font-medium">isaque</span></td>
+        <td class="num" data-rot="gavetas">—</td>
+        <td class="num" data-rot="documentos">0</td>
+        <td data-rot="último documento">—</td>
+        <td data-rot="ações">
+          <div class="acoes-linha">
+            <button class="btn btn-mini btn-sutil">abrir</button>
+            <button class="btn btn-mini btn-sutil">gerar chave nova</button>
+            <button class="btn btn-mini btn-perigo">apagar</button>
+          </div>
+        </td>
+      </tr>
+      <tr id="usuario-kaua.guia">
+        <td data-rot="usuário"><span class="font-medium">kaua.guia</span></td>
+        <td class="num" data-rot="gavetas">1</td>
+        <td class="num" data-rot="documentos">1</td>
+        <td data-rot="último documento">02/12/26</td>
+        <td data-rot="ações">
+          <div class="acoes-linha">
+            <button class="btn btn-mini btn-sutil">abrir</button>
+            <button class="btn btn-mini btn-sutil">gerar chave nova</button>
+            <button class="btn btn-mini btn-perigo">apagar</button>
+          </div>
+        </td>
+      </tr>
+      <tr id="usuario-larissa.aplusplus">
+        <td data-rot="usuário"><span class="font-medium">larissa.aplusplus</span></td>
+        <td class="num" data-rot="gavetas">—</td>
+        <td class="num" data-rot="documentos">0</td>
+        <td data-rot="último documento">—</td>
+        <td data-rot="ações">
+          <div class="acoes-linha">
+            <button class="btn btn-mini btn-sutil">abrir</button>
+            <button class="btn btn-mini btn-sutil">gerar chave nova</button>
+            <button class="btn btn-mini btn-perigo">apagar</button>
+          </div>
+        </td>
+      </tr>
+      <tr id="usuario-luiz">
+        <td data-rot="usuário"><span class="font-medium">luiz</span></td>
+        <td class="num" data-rot="gavetas">2</td>
+        <td class="num" data-rot="documentos">2</td>
+        <td data-rot="último documento">03/12/26</td>
+        <td data-rot="ações">
+          <div class="acoes-linha">
+            <button class="btn btn-mini btn-sutil">abrir</button>
+            <button class="btn btn-mini btn-sutil">gerar chave nova</button>
+            <button class="btn btn-mini btn-perigo">apagar</button>
+          </div>
+        </td>
+      </tr>
+      <tr id="usuario-renan.silva">
+        <td data-rot="usuário"><span class="font-medium">renan.silva</span></td>
+        <td class="num" data-rot="gavetas">—</td>
+        <td class="num" data-rot="documentos">0</td>
+        <td data-rot="último documento">—</td>
+        <td data-rot="ações">
+          <div class="acoes-linha">
+            <button class="btn btn-mini btn-sutil">abrir</button>
+            <button class="btn btn-mini btn-sutil">gerar chave nova</button>
+            <button class="btn btn-mini btn-perigo">apagar</button>
+          </div>
+        </td>
+      </tr>
+    </tbody>
+  </table>
+
+  <div class="flex justify-center pt-3">
+    <button id="gavMais" class="btn">mostrar mais 2 usuários</button>
+  </div>
+</section>
+
+</body>
+</html>
