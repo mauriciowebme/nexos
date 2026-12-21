@@ -1,6 +1,6 @@
 # Testes do nexos — lacunas preenchidas pela skill canônica `suite-de-testes`
 
-> **Última atualização:** 2026-12-20 · **Dono:** Mauricio
+> **Última atualização:** 2026-12-21 · **Dono:** Mauricio
 
 Este arquivo é o que a canônica exige em cada repo (`docs/testes.md`): **qual modo, qual alvo,
 onde entra o escopo de isolamento, papéis reais, onde a versão aparece na prova de release e qual
@@ -116,6 +116,8 @@ rodada (o modelo chamar `criar_usuario` duas vezes) — hoje a suíte prova que 
 que o segredo some da tela, não que a escrita é idempotente.
 
 ## 9. Estado da suíte hoje
+
+**Rodada completa da v3.113.0 (21/12/2026, na árvore; T077–T087: mover na fila, resposta completa com id, `ler_anexo`, regras do prompt e correções do incidente 94df0419): 74 blocos, 77 testes, 1336 checagens, `fail 0`** — em três pedaços, cada um em volume limpo depois de `scripts/up-test.sh` (os filtros saíram do `scripts/dividir_suite.py` da skill, 38 + 34 + 2): h1 38 blocos (39 testes, 743 checagens, 426 s), h2 34 blocos (35 testes, 533 checagens, 264 s) e voz 2 blocos (3 testes, 60 checagens, 21 s); soma 74 blocos / 77 testes / 1336 checagens. Bloco novo: `v3.113: resposta completa e entrega com id · mover fila · ler_anexo · falha honesta` (38 OK, ~17 s). Uma primeira rodada completa (volume único, 680 s) reprovou **11 blocos** (`v2.8`, `v2.9`, `v3.0`, `v3.23`, `v3.24`, `v3.67`, `v3.69`, `v3.70`, `v3.74`, `v3.103`…): eram checagens que fixavam o contrato anterior do fecho (1–2 frases, aviso de MCP, `terminou` sem resposta, fila por `criado_em`) e o `v3.0`, cuja janela do estouro não servia de turno normal — foram corrigidas nas checagens (a janela do estouro virou 1250 e o turno `sexta` passou a rodar na janela da compactação, 1800). `npx tsc -p tsconfig.tests.json` ok na mesma árvore.
 
 **Rodada completa da v3.112.0 (21/12/2026, na árvore; coluna "último acesso" em Usuários + confirmação de arquivar lendo `dias_arquivar` real): 73 blocos, 74 testes, 1298 checagens — 1297 passando, 1 faltando** — em duas metades no mesmo ambiente (volume limpo depois de `scripts/up-test.sh`): h1 38 blocos (39 testes, 743 checagens, 473 s), h2 35 blocos (36 testes, 542 checagens OK, 287 s; a união dos `✔` dá os 73 títulos). **`ferramentas 3.92` reprovou só na checagem de `web_search` real** ("fallback geral" :: `fonte=(nenhuma) n=0`): brave respondia 429 e duckduckgo 202 tanto do host quanto de dentro do container, e a própria API de produção devolvia `busca indisponivel agora (brave: http 429 | bing-news: sem itens | google-news: sem itens | duckduckgo: http 202)` — busca externa fora do ar no momento, não é do lote (os outros 12 OK do bloco passaram). `v2.7` passou de 57 para 59 OK (as 2 checagens novas: conta autenticada com carimbo ISO recente; campo presente em toda linha, ISO ou null). Prova ao vivo (Playwright, container de teste, operador `op`): tabela de 6 colunas com cabeçalho "último acesso" e linha `teste` = "hoje 11:04", celular 390×844 em cartão (`data-rot="último acesso"`), `scrollWidth == clientWidth` nos dois; confirmar de "arquivar esquecidos" leu "180 dias" e, depois de `PUT /config/esquecimento {dias_arquivar:90}`, "90 dias"; `GET /usuarios` devolveu `op` e `teste` com carimbo ISO recente e `suite-op2` (nunca acessou) com `null`. `tsc` nas 3 configs ok; `npm run build` do frontend ok (bundle `index-ZG5pNw2Y.js`, 377,34 kB).
 

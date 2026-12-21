@@ -1,6 +1,6 @@
 # nexos como servidor MCP
 
-> **Última atualização:** 28/10/2026 · **Versão:** 3.35.1 · **Medido no ambiente de teste**
+> **Última atualização:** 21/12/2026 · **Versão:** 3.113.0 · **Medido no ambiente de teste**
 
 O nexos é **três coisas ao mesmo tempo**, e é bom que isso esteja escrito num lugar só:
 
@@ -73,8 +73,12 @@ curl -X POST https://nexos.techupsistemas.com/mcp \
 
 ## 3. As ferramentas — e o que cada conta recebe
 
-Medido em 30/10/2026 (v3.50.0), conta **operador** com o controle de máquinas ligado:
-**59 ferramentas** no `tools/list`. Conta comum vê **53** (as 6 de operador saem da lista).
+Medido em 21/12/2026 (v3.113.0), conta **operador** com o controle de máquinas ligado:
+**65 ferramentas** no `tools/list`. Conta comum vê **60** (5 de operador — `listar_usuarios`,
+`criar_usuario`, `apagar_usuario`, `esquecimento`, `gerir_mcp` — saem da lista). O quadro
+abaixo é o retrato de 30/10/2026 (v3.50.0, 59 ferramentas) e cresceu depois: entraram, entre
+outras, `buscar_conversas`, `ler_conversa`, `gerir_habilidades`, `ler_habilidade`, `gui`,
+`gui_uia`, `processo_bg`, `navegador` e `ler_anexo`.
 
 | Grupo | Quantas | Ferramentas |
 |---|---|---|
@@ -84,6 +88,13 @@ Medido em 30/10/2026 (v3.50.0), conta **operador** com o controle de máquinas l
 | Usuários e MCP | 6 | `listar_usuarios`, `criar_usuario`, `apagar_usuario`, `esquecimento`, `listar_mcp`, `gerir_mcp` |
 | Pareamento | 1 | `gerar_pareamento` |
 | Máquinas (túnel) | 26 | só existem com o **controle de máquinas** ligado pelo operador |
+
+**`ler_anexo` (T085, v3.113.0)** — lê um anexo do próprio usuário direto no servidor, sem
+máquina online: `anexo_id` obrigatório; `offset` (padrão 0) e `limite` (no texto: padrão
+60.000, teto 200.000 caracteres; com `binario=true`: fatias de até 800.000 bytes em base64).
+Devolve o texto extraído de CSV, TXT, JSON, HTML, MD, DOCX, XLSX e PDF com camada de texto
+(imagem e PDF escaneado vão pelo OCR — `ocr: true` e `paginas`); anexo de outro dono responde
+404; corte parcial vem com `truncado: true` e `proximo_offset`.
 
 **`rodar_python` (T052)** — o modelo escreve um script e roda no servidor. Dentro dele,
 `import nexos` dá as ferramentas como funções (`nexos.web_search(query="...")`,
