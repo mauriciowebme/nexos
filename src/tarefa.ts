@@ -3,7 +3,7 @@
 import { randomUUID } from "node:crypto";
 import type { PoolClient } from "pg";
 import { q, tx } from "./db";
-import { responderChat, gerarTituloAutomatico, reconstruirExecucaoSubagente, type SegmentoRastro } from "./provider";
+import { responderChat, gerarTituloAutomatico, reconstruirExecucaoSubagente, linhaEntregaFecho, type SegmentoRastro } from "./provider";
 import { tenantFor, type Usuario, log } from "./config";
 import { erro404, erro422 } from "./errors";
 import { mascararTexto, type ChamadaFerramenta } from "./ferramentas";
@@ -140,6 +140,8 @@ type DetalhesSubagente = {
   provedor: string | null;
   modelo: string;
   ms: number;
+  /** v3.113 (T080): o turno terminou sem resposta escrita (texto de reserva) */
+  sem_resposta?: boolean;
 };
 
 export type ExecucaoSubagente = {
@@ -222,7 +224,7 @@ async function reservarProximaSubagente(
            SELECT 1 FROM chat_tarefas
            WHERE tenant = $1 AND conversa_id = $2 AND tipo = 'subagente' AND status = 'rodando'
          )
-       ORDER BY criado_em, id LIMIT 1
+       ORDER BY ordem, id LIMIT 1
      )
      RETURNING id, tenant, conversa_id AS "conversaId", turno_id AS "turnoId", memoria,
        pergunta AS instrucao, NULLIF(provedor, '') AS provedor, modelo,
@@ -254,7 +256,7 @@ export async function criarSubagente(
     const { rows: [{ posicao }] } = await c.query<{ posicao: number }>(
       `SELECT count(*)::int AS posicao FROM chat_tarefas
        WHERE tenant = $1 AND conversa_id = $2 AND tipo = 'subagente' AND status = 'na_fila'
-         AND (criado_em, id) <= (SELECT criado_em, id FROM chat_tarefas WHERE id = $3)`,
+         AND (ordem, id) <= (SELECT ordem, id FROM chat_tarefas WHERE id = $3)`,
       [tarefa.tenant, tarefa.conversaId, id],
     );
     return { proxima, criacao: { id, criada: true, situacao: "na_fila", posicao } };
@@ -272,7 +274,7 @@ export async function estadoSubagentes(tenant: string, conversaId: number) {
   }>(
     `SELECT id, status, pergunta AS instrucao, parcial, atualizado_em FROM chat_tarefas
      WHERE tenant = $1 AND conversa_id = $2 AND tipo = 'subagente' AND status IN ('rodando', 'na_fila')
-     ORDER BY criado_em, id`,
+     ORDER BY ordem, id`,
     [tenant, conversaId],
   );
   const ativa = rows.find((t) => t.status === "rodando");
@@ -296,6 +298,83 @@ export function cancelarSubagente(tenant: string, conversaId: number, alvo: unkn
 
 export function removerSubagenteDaFila(tenant: string, conversaId: number, alvo: unknown) {
   return encerrarSubagente({ tenant, conversaId }, alvo, "remover");
+}
+
+/** v3.113 (T077): reordena a fila — o pedido da origem (id ou posição) vai para a posição
+ *  "para" e os demais andam uma casa (5→1 devolve 5, 1, 2, 3, 4; sem buraco nem repetição).
+ *  Só mexe em `na_fila`; a tarefa que já está rodando não se move (use cancelar). Tudo na
+ *  mesma transação/lock da conversa que a fila usa. */
+export async function moverSubagente(
+  tenant: string,
+  conversaId: number,
+  alvo: unknown,
+): Promise<ResultadoGestaoSubagente> {
+  const recusar = (texto: string) => ({ ok: false, texto });
+  if (!alvo || typeof alvo !== "object" || Array.isArray(alvo) ||
+      Object.keys(alvo).some((chave) => chave !== "id" && chave !== "posicao" && chave !== "para")) {
+    return recusar("Informe a origem (id ou posicao) e o destino (para) em um objeto.");
+  }
+  const { id, posicao, para } = alvo as { id?: unknown; posicao?: unknown; para?: unknown };
+  if (id !== undefined && (typeof id !== "string" || !/^[0-9a-f]{8}-(?:[0-9a-f]{4}-){3}[0-9a-f]{12}$/i.test(id))) {
+    return recusar("O id precisa ser um UUID de tarefa.");
+  }
+  if (posicao !== undefined && (typeof posicao !== "number" || !Number.isSafeInteger(posicao) || posicao < 1)) {
+    return recusar("A posição precisa ser um número inteiro a partir de 1.");
+  }
+  if (id !== undefined && posicao !== undefined) return recusar("Use o id ou a posição na fila.");
+  if (id === undefined && posicao === undefined) return recusar("Informe o id ou a posição do pedido que quer mover.");
+  if (typeof para !== "number" || !Number.isSafeInteger(para) || para < 1) {
+    return recusar("O destino (para) precisa ser um número inteiro a partir de 1.");
+  }
+
+  return tx(async (c) => {
+    await travarConversa(c, { tenant, conversaId });
+    const { rows: fila } = await c.query<{ id: string; ordem: string }>(
+      `SELECT id, ordem FROM chat_tarefas
+       WHERE tenant = $1 AND conversa_id = $2 AND tipo = 'subagente' AND status = 'na_fila'
+       ORDER BY ordem, id FOR UPDATE`,
+      [tenant, conversaId],
+    );
+    if (!fila.length) return recusar("A fila está vazia: não há pedido para mover.");
+    let origem: number;
+    if (typeof id === "string") {
+      origem = fila.findIndex((t) => t.id === id.toLowerCase());
+      if (origem < 0) {
+        const { rows: [outra] } = await c.query<{ status: string }>(
+          `SELECT status FROM chat_tarefas
+           WHERE tenant = $1 AND conversa_id = $2 AND tipo = 'subagente' AND id = $3`,
+          [tenant, conversaId, id.toLowerCase()],
+        );
+        return recusar(!outra ? "Não encontrei esse id nesta conversa."
+          : outra.status === "rodando" ? "Essa tarefa já está rodando: não se move, só se cancela (subagente_cancelar)."
+          : "Essa tarefa já foi encerrada.");
+      }
+    } else {
+      origem = (posicao as number) - 1;
+      if (origem >= fila.length) {
+        return recusar(`Não há pedido na posição ${posicao}: a fila tem ${fila.length}.`);
+      }
+    }
+    if (para > fila.length) {
+      return recusar(`O destino ${para} passa do fim da fila (a fila tem ${fila.length}).`);
+    }
+    const destino = para - 1;
+    if (destino === origem) return recusar("A origem e o destino são a mesma posição.");
+    const ids = fila.map((t) => t.id);
+    const valores = fila.map((t) => t.ordem);
+    const [movido] = ids.splice(origem, 1);
+    ids.splice(destino, 0, movido);
+    /* mesma régua em todos: os valores de ordem atuais redistribuídos na ordem nova — o
+       maior continua menor que o próximo criado (a sequência segue do último valor dado). */
+    await c.query(
+      `UPDATE chat_tarefas t SET ordem = v.ordem, atualizado_em = now()
+       FROM unnest($1::bigint[], $2::text[]) AS v(ordem, id)
+       WHERE t.id = v.id AND t.tenant = $3`,
+      [valores, ids, tenant],
+    );
+    return { ok: true, texto: `Movi o pedido ${movido} para a posição ${para} da fila. Ordem agora: ` +
+      ids.map((x, i) => `${i + 1}. ${x}`).join(", ") + "." };
+  });
 }
 
 async function encerrarSubagente(
@@ -327,7 +406,7 @@ async function encerrarSubagente(
     const escopo = [conversa.tenant, conversa.conversaId];
     const busca = typeof id === "string" ? { filtro: "AND id = $3", args: [...escopo, id.toLowerCase()] }
       : typeof posicao === "number"
-        ? { filtro: "AND status = 'na_fila' ORDER BY criado_em, id LIMIT 1 OFFSET $3", args: [...escopo, posicao - 1] }
+        ? { filtro: "AND status = 'na_fila' ORDER BY ordem, id LIMIT 1 OFFSET $3", args: [...escopo, posicao - 1] }
         : { filtro: "AND status = 'rodando'", args: escopo };
     const { rows: [tarefa] } = await c.query<{
       id: string; status: string; instrucao: string; turnoId: string; memoria: string;
@@ -426,7 +505,8 @@ async function rodarSubagente(
       resultado = { status: "cancelado", resposta: "", aviso: null };
     } else {
       const resp = await preparada.executar(controle.signal, id);
-      resultado = { status: "terminou", resposta: resp.resposta, aviso: resp.aviso, detalhes: resp };
+      /* v3.113 (T080): resposta de reserva (turno que terminou sem texto) não é sucesso. */
+      resultado = { status: resp.sem_resposta ? "falhou" : "terminou", resposta: resp.resposta, aviso: resp.aviso, detalhes: resp };
     }
   } catch (e) {
     if (!preparada && !controle.signal.aborted) throw e;
@@ -441,18 +521,34 @@ async function rodarSubagente(
   }
   if (preparada && !(await preparada.turnoGravado)) throw new Error("o turno principal não foi gravado");
 
-  const fecho = preparada ? await preparada.resumir(resultado) : "Cancelei a tarefa em andamento.";
-  return fecharSubagente(tarefa, resultado, mascararTexto(fecho));
+  const resumo = preparada ? await preparada.resumir(resultado) : "Cancelei a tarefa em andamento.";
+  /* v3.113 (T087): a conversa (e o histórico do principal) recebe a resposta COMPLETA do
+     subagente; o resumo de 1–2 frases fica guardado só para a voz do fone. */
+  const texto = preparada ? textoDoFecho(resultado, resumo) : resumo;
+  return fecharSubagente(tarefa, resultado, texto, mascararTexto(resumo));
+}
+
+/** v3.113 (T087+T083): texto publicado no fecho — a resposta inteira do subagente (quando
+ *  terminou) e, embaixo, a linha factual do que ele entregou (anexos e telas com id).
+ *  O corpo passa por mascararTexto (segredo que o modelo escreveu não vai para a conversa);
+ *  a linha `[entregou: …]` fica FORA da máscara de propósito: o id do anexo é hexadecimal de
+ *  24 caracteres e tem cara de segredo — mascarado, nem o dono nem o principal leem o arquivo. */
+function textoDoFecho(resultado: ResultadoSubagente, resumo: string): string {
+  const entrega = linhaEntregaFecho(resultado.detalhes?.anexos, resultado.detalhes?.telas);
+  const completa = resultado.status === "terminou" ? String(resultado.resposta ?? "").trim() : "";
+  const base = mascararTexto(completa || resumo);
+  return entrega ? `${base}\n\n${entrega}` : base;
 }
 
 async function fecharSubagente(
   tarefa: SubagenteSalva,
   resultado: ResultadoSubagente,
   texto: string | null,
+  resumoVoz: string | null = null,
 ): Promise<SubagenteSalva | undefined> {
   return tx(async (c) => {
     await travarConversa(c, tarefa);
-    if (await registrarFechoSubagente(c, tarefa, "rodando", resultado, texto)) {
+    if (await registrarFechoSubagente(c, tarefa, "rodando", resultado, texto, resumoVoz)) {
       return reservarProximaSubagente(c, tarefa);
     }
   });
@@ -464,24 +560,27 @@ async function registrarFechoSubagente(
   estadoAnterior: "rodando" | "na_fila",
   resultado: ResultadoSubagente,
   texto: string | null,
+  resumoVoz: string | null = null,
 ): Promise<boolean> {
   const r = await c.query(
-    `UPDATE chat_tarefas SET status = $2, parcial = $3, aviso = $4, atualizado_em = now()
+    `UPDATE chat_tarefas SET status = $2, parcial = $3, aviso = $4, atualizado_em = now(),
+       terminado_em = clock_timestamp()
      WHERE id = $1 AND tenant = $5 AND conversa_id = $6 AND tipo = 'subagente' AND status = $7`,
     [tarefa.id, resultado.status, resultado.resposta, resultado.aviso, tarefa.tenant, tarefa.conversaId, estadoAnterior],
   );
   if (!r.rowCount) return false;
   if (texto !== null) {
-    /* v3.109 — o fecho leva os detalhes da execução para o histórico, sem gravar falas. */
+    /* v3.109 — o fecho leva os detalhes da execução para o histórico.
+       v3.113 (T087) — o texto é a resposta completa; o resumo curto (voz) vai em `resumo_voz`. */
     const detalhes = resultado.detalhes;
     const custo = detalhes?.custo ? JSON.stringify({ ...detalhes.custo, ms: detalhes.ms }) : null;
     const mensagem = await c.query(
       `INSERT INTO chat_mensagens (
          tenant, conversa_id, turno_id, memoria, papel, texto, tarefa_subagente_id,
-         rastro, ferramentas, fontes, telas, anexos, raciocinio, custo, provedor, modelo
+         rastro, ferramentas, fontes, telas, anexos, raciocinio, custo, provedor, modelo, resumo_voz
        ) VALUES (
          $1, $2, $3, $4, 'assistant', $5, $6,
-         $7::jsonb, $8::jsonb, $9::jsonb, $10::jsonb, $11::jsonb, $12, $13::jsonb, $14, $15
+         $7::jsonb, $8::jsonb, $9::jsonb, $10::jsonb, $11::jsonb, $12, $13::jsonb, $14, $15, $16
        )
        ON CONFLICT (tarefa_subagente_id) WHERE tarefa_subagente_id IS NOT NULL DO NOTHING`,
       [
@@ -489,6 +588,7 @@ async function registrarFechoSubagente(
         JSON.stringify(detalhes?.rastro ?? []), JSON.stringify(detalhes?.ferramentas ?? []),
         JSON.stringify(detalhes?.fontes ?? []), JSON.stringify(detalhes?.telas ?? []), JSON.stringify(detalhes?.anexos ?? []),
         detalhes?.raciocinio || null, custo, detalhes?.provedor ?? null, detalhes?.modelo ?? "",
+        resumoVoz || null,
       ],
     );
     if (mensagem.rowCount) {
@@ -506,15 +606,20 @@ export async function consultarFechoVoz(
     throw erro422("depois_de precisa ser um UUID de tarefa");
   }
   const { rows: [r] } = await q<{ cursor: string | null; id: string | null; status: string | null; texto: string | null }>(
-    `SELECT anterior.id AS cursor, tarefa.id, tarefa.status, m.texto
+    /* v3.113 (T077/T087): o cursor anda pela hora de conclusão (`terminado_em`) — a fila pode
+       ser reordenada por `subagente_mover` depois de um fecho já entregue; e a voz fala o
+       resumo curto (`resumo_voz`), não a resposta completa publicada na conversa. */
+    `SELECT anterior.id AS cursor, tarefa.id, tarefa.status,
+            COALESCE(NULLIF(m.resumo_voz, ''), m.texto) AS texto
      FROM conversas c
      LEFT JOIN chat_tarefas anterior ON anterior.id = $3 AND anterior.conversa_id = c.id
        AND anterior.tenant = c.tenant AND anterior.tipo = 'subagente'
      LEFT JOIN LATERAL (
        SELECT t.id, t.status FROM chat_tarefas t
        WHERE t.tenant = c.tenant AND t.conversa_id = c.id AND t.tipo = 'subagente'
-         AND ($3::text IS NULL OR (t.criado_em, t.id) > (anterior.criado_em, anterior.id))
-       ORDER BY t.criado_em, t.id LIMIT 1
+         AND ($3::text IS NULL OR (t.id <> anterior.id AND (anterior.terminado_em IS NULL
+           OR t.terminado_em IS NULL OR (t.terminado_em, t.id) > (anterior.terminado_em, anterior.id))))
+       ORDER BY (t.terminado_em IS NULL), t.terminado_em, t.ordem, t.id LIMIT 1
      ) tarefa ON true
      LEFT JOIN chat_mensagens m ON m.tarefa_subagente_id = tarefa.id AND m.tenant = c.tenant AND m.conversa_id = c.id
      WHERE c.id = $1 AND c.tenant = $2`,

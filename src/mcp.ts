@@ -18,6 +18,7 @@ import {
 } from "./service";
 import { enqueueIngest } from "./ingest";
 import { abrirAnexo, criarAnexo, lerAnexo, listarAnexos } from "./anexos";
+import { extrairTexto, infoArquivo } from "./conversor";
 import fsp from "node:fs/promises";
 import { CONFIG } from "./config";
 import { healthAtual } from "./ferramentas";
@@ -296,6 +297,25 @@ export const TOOLS: Tool[] = [
         q: { type: "string", description: "filtro por nome" },
         limit: { type: "number", description: "1..200 (default 50)" },
       },
+    },
+  },
+  {
+    /* v3.113 (T085): anexo do usuario lido no servidor — CSV/PDF/TXT/XLSX sem precisar de
+       maquina online (antes so por enviar_para_maquina + ler_arquivo). */
+    name: "ler_anexo",
+    description:
+      "Le o conteudo de um anexo do usuario que ja esta no servidor (id vindo da mensagem da conversa ou do fecho). " +
+      "TEXTO (padrao): devolve o texto extraido do arquivo — CSV, TXT, JSON, HTML, MD, DOCX, XLSX e PDF (camada de texto; PDF escaneado e imagem vao pelo OCR) — em fatias: offset = caractere inicial (padrao 0), limite = maximo de caracteres (padrao 60000, teto 200000); siga com proximo_offset enquanto truncado=true. " +
+      "BINARIO: binario=true devolve base64 em fatias de ate 800KB (offset/limite em bytes). Nao precisa de maquina online.",
+    inputSchema: {
+      type: "object",
+      properties: {
+        anexo_id: { type: "string", description: "id do anexo (ex.: o id que aparece na nota de anexos da mensagem ou na linha [entregou: …] do fecho)" },
+        offset: { type: "integer", description: "posicao inicial da fatia (caracteres no modo texto, bytes no binario; padrao 0)" },
+        limite: { type: "integer", description: "tamanho da fatia: caracteres no texto (padrao 60000, teto 200000) ou bytes no binario (padrao e teto 800000)" },
+        binario: { type: "boolean", description: "true = devolver base64 cru em vez do texto extraido" },
+      },
+      required: ["anexo_id"],
     },
   },
   {
@@ -1114,6 +1134,47 @@ async function analisarImagem(args: Row, user: Usuario) {
   };
 }
 
+/** v3.113 (T085): lê um anexo do próprio usuário direto no servidor (sem máquina). Texto
+ *  extraído por tipo (CSV, TXT, JSON, HTML, MD, DOCX, XLSX, PDF com camada; PDF escaneado e
+ *  imagem pelo OCR) em fatias de caracteres; ou base64 cru em fatias de bytes (binario=true). */
+async function lerAnexoConteudo(args: Row, user: Usuario) {
+  const id = String(args.anexo_id ?? "").trim();
+  if (!id) throw erro422("parametros invalidos: campo obrigatorio: anexo_id");
+  const a = await lerAnexo(id, user);
+  const info = infoArquivo(a.nome, a.mime);
+  const total = a.dados.length;
+  const base = { anexo_id: id, nome: a.nome, mime: a.mime || info.mime, bytes: total, formato: info.tipo };
+  const inteiro = (v: unknown, padrao: number, min: number, max: number) => {
+    const n = v === undefined || v === null ? padrao : Number(v);
+    if (!Number.isFinite(n)) return padrao;
+    return Math.min(Math.max(Math.trunc(n), min), max);
+  };
+  if (args.binario === true) {
+    const TETO_BIN = 800_000;
+    const offset = inteiro(args.offset, 0, 0, total);
+    const limite = inteiro(args.limite, TETO_BIN, 1, TETO_BIN);
+    const fim = Math.min(offset + limite, total);
+    return {
+      ...base, tipo: "base64" as const, offset,
+      proximo_offset: fim < total ? fim : null, truncado: fim < total,
+      base64: a.dados.subarray(offset, fim).toString("base64"),
+    };
+  }
+  const extraido = await extrairTexto(a.dados, info);
+  const texto = extraido.texto;
+  const TETO_TEXTO = 200_000;
+  const offset = inteiro(args.offset, 0, 0, texto.length);
+  const limite = inteiro(args.limite, 60_000, 1, TETO_TEXTO);
+  const pedaco = texto.slice(offset, offset + limite);
+  const fim = offset + pedaco.length;
+  return {
+    ...base, tipo: "texto" as const, total_caracteres: texto.length, offset,
+    proximo_offset: fim < texto.length ? fim : null, truncado: fim < texto.length,
+    ...(extraido.ocr ? { ocr: true, paginas: extraido.paginas } : {}),
+    texto: pedaco,
+  };
+}
+
 async function executarTool(
   name: string,
   args: Row,
@@ -1214,6 +1275,8 @@ async function executarTool(
       );
     case "list_anexos":
       return listarAnexos(user, { q: String(args.q ?? ""), limit: Number(args.limit ?? 50) });
+    case "ler_anexo":
+      return lerAnexoConteudo(args, user);
     case "delete_doc":
       return deleteDoc(args.doc_id, args.memoria ?? "", args.tenant ?? null, user);
     case "upload_file": {

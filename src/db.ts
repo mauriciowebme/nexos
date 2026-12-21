@@ -181,6 +181,25 @@ export async function initDb(dim: number): Promise<void> {
   await q(`ALTER TABLE chat_tarefas ADD COLUMN IF NOT EXISTS subagente_operador BOOLEAN NOT NULL DEFAULT false`);
   await q(`ALTER TABLE chat_tarefas ADD COLUMN IF NOT EXISTS subagente_provedor_operador BOOLEAN NOT NULL DEFAULT false`);
 
+  /* v3.113 (T077): ordem própria da fila do subagente — `subagente_mover` reordena por ela
+     (criado_em fica só como histórico). Nasce numerada por (criado_em, id), que é a ordem
+     que a fila tinha antes de existir a coluna, e a sequência segue do maior valor. */
+  await q(`DO $$ BEGIN
+    IF NOT EXISTS (SELECT 1 FROM information_schema.columns
+      WHERE table_name = 'chat_tarefas' AND column_name = 'ordem') THEN
+      ALTER TABLE chat_tarefas ADD COLUMN ordem BIGSERIAL;
+      WITH numeradas AS (SELECT id, row_number() OVER (ORDER BY criado_em, id) AS rn FROM chat_tarefas)
+      UPDATE chat_tarefas t SET ordem = n.rn FROM numeradas n WHERE t.id = n.id;
+      PERFORM setval(pg_get_serial_sequence('chat_tarefas', 'ordem'),
+        (SELECT COALESCE(max(ordem), 0) + 1 FROM chat_tarefas), false);
+    END IF;
+  END $$`);
+  /* v3.113 (T077): carimbo da CONCLUSÃO — é por ele que o cursor do fecho anda (a ordem da
+     fila pode mudar depois, a hora em que cada tarefa fechou não). */
+  await q(`ALTER TABLE chat_tarefas ADD COLUMN IF NOT EXISTS terminado_em TIMESTAMPTZ`);
+  await q(`UPDATE chat_tarefas SET terminado_em = atualizado_em
+    WHERE terminado_em IS NULL AND status NOT IN ('rodando', 'na_fila')`);
+
   // container pode ter morrido no meio de um job: devolve pra fila
   await q(`UPDATE ingest_jobs SET status = 'na_fila', chunks_feitos = 0 WHERE status = 'processando'`);
 
@@ -204,6 +223,7 @@ export { n };
 /** Boot: processo reiniciou = tarefa rodando virou falha; terminadas antigas saem. */
 export async function limparTarefas(): Promise<void> {
   await q(`UPDATE chat_tarefas SET status = 'falhou', aviso = 'processo reiniciou',
+    terminado_em = clock_timestamp(),
     atualizado_em = CASE WHEN tipo = 'subagente' THEN now() ELSE atualizado_em END
     WHERE status = 'rodando'`);
   await q(`DELETE FROM chat_tarefas WHERE status NOT IN ('rodando', 'na_fila')

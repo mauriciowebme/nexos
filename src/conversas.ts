@@ -134,24 +134,25 @@ export async function verConversa(
   if (!c.rows.length) throw erro404("conversa não encontrada");
   const meta = linha(c.rows[0]);
   // Leia a fila antes do histórico: um fecho publicado no intervalo ainda será acompanhado.
+  /* v3.113 (T077): o cursor anda pela hora de CONCLUSÃO (`terminado_em`), não pela ordem da
+     fila — mover um pedido reordena a fila, mas não muda a ordem em que os fechos saíram. */
   const fechos = opts.incluirFechos
     ? (await q<{ depois_de: string | null; pendentes: string[] }>(
         `WITH pendentes AS (
-           SELECT id, criado_em FROM chat_tarefas
+           SELECT id FROM chat_tarefas
            WHERE tenant = $1 AND conversa_id = $2 AND tipo = 'subagente' AND status IN ('rodando', 'na_fila')
          )
          SELECT ARRAY(SELECT id FROM pendentes) AS pendentes, (
            SELECT t.id FROM chat_tarefas t
-           WHERE t.tenant = $1 AND t.conversa_id = $2 AND t.tipo = 'subagente'
-             AND (NOT EXISTS (SELECT 1 FROM pendentes) OR (t.criado_em, t.id) <
-               (SELECT criado_em, id FROM pendentes ORDER BY criado_em, id LIMIT 1))
-           ORDER BY t.criado_em DESC, t.id DESC LIMIT 1
+           WHERE t.tenant = $1 AND t.conversa_id = $2 AND t.tipo = 'subagente' AND t.terminado_em IS NOT NULL
+           ORDER BY t.terminado_em DESC, t.id DESC LIMIT 1
          ) AS depois_de`,
         [tenant, id],
       )).rows[0]
     : undefined;
   const r = await q(
-    `SELECT id, papel, texto, ferramentas, falas, raciocinio, rastro, fontes, custo, provedor, modelo, telas, anexos, criado_em
+    `SELECT id, papel, texto, ferramentas, falas, raciocinio, rastro, fontes, custo, provedor, modelo, telas, anexos,
+            tarefa_subagente_id, criado_em
        FROM chat_mensagens WHERE conversa_id = $1 ORDER BY id DESC LIMIT $2`,
     [id, limite],
   );
@@ -169,6 +170,8 @@ export async function verConversa(
     modelo: m.modelo ?? "",
     telas: m.telas ?? [],
     anexos: m.anexos ?? [],
+    /* v3.113: liga o fecho à tarefa do subagente (o teste e a tela acham a mensagem pelo id) */
+    tarefa_subagente_id: m.tarefa_subagente_id ?? null,
     quando: m.criado_em,
   }));
   return { tenant, conversa: meta, mensagens, ...(fechos ? { fechos } : {}) };

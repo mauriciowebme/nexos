@@ -335,8 +335,10 @@ export function useModoConversa({ conversaId, escopo, tenant, enviar, aoFechar }
         }), { signal: pedido.signal });
         if (pedidoFecho !== pedido || !fecho.tarefa_id) return;
         const tarefaId = fecho.tarefa_id;
+        /* v3.113 (T077): tarefa em andamento devolve "aguardando" (a fila pode ser reordenada;
+           só avança o cursor quando o fecho saiu de verdade). */
         if (!tarefas.has(tarefaId)) {
-          cursor = tarefaId;
+          if (fecho.estado !== "aguardando") cursor = tarefaId;
         } else if (fecho.estado !== "aguardando") {
           cursor = tarefaId;
           concluirFecho(tarefaId);
