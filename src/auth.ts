@@ -1,5 +1,4 @@
 /** Autenticação: Bearer, escopo de tenant/operador e freio de força bruta. */
-import crypto from "node:crypto";
 import { CONFIG, Usuario, isOperador } from "./config";
 import { erro401, erro429 } from "./errors";
 import { usuarioPorChave } from "./usuarios";
@@ -22,13 +21,6 @@ function loginBloqueado(ip: string): number {
   }
   return 0;
 }
-
-const iguais = (a: string, b: string): boolean => {
-  const ba = Buffer.from(a);
-  const bb = Buffer.from(b);
-  if (ba.length !== bb.length) return false;
-  return crypto.timingSafeEqual(ba, bb);
-};
 
 /** Valida o Bearer. Lança 401/429 (o handler converte em {"detail": ...}). */
 export function authenticate(authorization: string | undefined, ip: string): Usuario {

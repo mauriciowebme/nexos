@@ -163,6 +163,3 @@ export async function gravarPermissao(
   }
 }
 
-export function nomesDesligados(tenant: string): string[] {
-  return [...(bloqueadas.get(tenant) ?? new Set<string>())];
-}

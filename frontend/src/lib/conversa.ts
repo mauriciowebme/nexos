@@ -572,10 +572,6 @@ export function limpar(chave: string): void {
   notifica(chave);
 }
 
-export function temTrabalho(chave: string): boolean {
-  const c = pega(chave);
-  return c.rodando || c.fila.length > 0;
-}
 
 /** v3.3: tarefa que está viva no servidor (a aba fechou no meio e voltou). */
 export type TarefaViva = { id: string; pergunta: string; parcial: string; conversaId?: number | null };

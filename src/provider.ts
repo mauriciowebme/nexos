@@ -1384,8 +1384,6 @@ function validarImagens(entrada: unknown): { mime: string; base64: string }[] {
 
 type PedidoChat = {
   pergunta: string; memoria?: string; tenant?: string | null; provedor?: string; modelo?: string;
-  /** v3.109: sinal de compatibilidade do cliente. */
-  voz?: boolean;
   conversa_id?: number | string | null;
   /** Imagens coladas no chat, em base64 puro. */
   imagens?: { mime: string; base64: string }[];
@@ -2624,7 +2622,6 @@ export async function buscarMensagensChat(user: Usuario, termo: string, limite =
  *  nenhum vale derrubar uma resposta entregue. Título manual (T015) sempre vence: só escrevemos
  *  onde COALESCE acha NULL. */
 export async function gerarTituloAutomatico(
-  user: Usuario,
   o: { tenant: string; memoria: string; pergunta: string; resposta: string },
 ): Promise<void> {
   const memoria = o.memoria.trim();

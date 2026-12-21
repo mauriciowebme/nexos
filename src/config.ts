@@ -50,7 +50,6 @@ export const CONFIG = {
    * protocolo do túnel muda; release de painel/banco/doc deixa este número onde está. */
   versaoCliente: "1.0.4",
   model: process.env.NEXOS_MODEL ?? "nomic-ai/nomic-embed-text-v1.5",
-  modelDir: process.env.NEXOS_MODEL_DIR ?? "/app/models",
 
   dbHost: process.env.NEXOS_DB_HOST ?? "nexos-db",
   dbPort: int("NEXOS_DB_PORT", 5432),

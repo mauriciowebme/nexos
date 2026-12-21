@@ -985,8 +985,6 @@ export const TOOLS: Tool[] = [
   },
 ];
 
-const eDaMaquinas = (n: string): boolean => eDeMaquina(n);
-
 const ok = (id: unknown, result: unknown) => ({ jsonrpc: "2.0", id, result });
 const falha = (id: unknown, code: number, message: string) => ({
   jsonrpc: "2.0",
@@ -1350,7 +1348,7 @@ async function executarTool(
         user,
       );
     case "gerar_pareamento":
-      return criarPareamento(user, alvoMaquina(user), String(args.nome ?? "")); // v3.79: máquina nasce na própria conta
+      return criarPareamento(alvoMaquina(user), String(args.nome ?? "")); // v3.79: máquina nasce na própria conta
     case "maquinas_online":
       return listarMaquinas(alvoMaquina(user)); // v3.79: só as máquinas da própria conta
     default:

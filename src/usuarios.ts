@@ -168,9 +168,6 @@ export function nomesOperadores(): string[] {
   return [...operadores];
 }
 
-export function estaAtivo(nome: string): boolean {
-  return ativos.includes(nome);
-}
 
 export type UsuarioPublico = {
   nome: string;

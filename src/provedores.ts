@@ -144,7 +144,7 @@ function paraPub(l: Linha): ProvedorPub {
 /** O que o usuário pode ver: públicos + os do próprio escopo; chave sempre mascarada.
  *  v3.60: a visibilidade é a regra do dono (público x privado), não o escopo sozinho. */
 export async function listarProvedores(user: Usuario, tenantArg?: string | null): Promise<ProvedorPub[]> {
-  const escopo = tenantFor(user, tenantArg ?? null);
+  void tenantFor(user, tenantArg ?? null);
   const r = await q<Linha>(`SELECT * FROM provedores ORDER BY padrao DESC, nome`);
   return r.rows
     .filter((l) => {

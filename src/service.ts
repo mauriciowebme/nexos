@@ -678,7 +678,7 @@ export async function deleteGaveta(memoriaArg: string, tenantArg: string | null,
     );
     const ch = await c.query(`DELETE FROM chunks WHERE tenant=$1 AND memoria=$2`, [t, memoria]);
     const fo = await c.query(`DELETE FROM documents WHERE tenant=$1 AND memoria=$2`, [t, memoria]);
-    const ar = await c.query(`DELETE FROM arquivos WHERE tenant=$1 AND memoria=$2`, [t, memoria]);
+    await c.query(`DELETE FROM arquivos WHERE tenant=$1 AND memoria=$2`, [t, memoria]);
     const rg = await c.query(`DELETE FROM gavetas WHERE tenant=$1 AND memoria=$2`, [t, memoria]);
     if (!ch.rowCount && !fo.rowCount && !rg.rowCount) throw erro404("gaveta vazia ou inexistente");
     return {

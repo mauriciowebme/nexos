@@ -278,7 +278,7 @@ export async function buscarConversas(
   const limpo = (t: unknown) => String(t ?? "").replace(/\s+/g, " ").slice(0, 400);
   const achados: Array<Record<string, unknown>> = [];
   const vistos = new Set<string>();
-  const põe = (x: any, onde: "titulo" | "mensagem", rel: number) => {
+  const põe = (x: any, onde: "titulo" | "mensagem") => {
     const chave = `${Number(x.conversa_id)}#${onde === "titulo" ? "t" : Number(x.mensagem_id)}`;
     if (vistos.has(chave)) return;
     vistos.add(chave);
@@ -294,8 +294,8 @@ export async function buscarConversas(
       relevancia: onde === "titulo" ? 1 : Number(x.relevancia ?? 0),
     });
   };
-  for (const x of titulos.rows) põe(x, "titulo", 1);
-  for (const x of mensagens.rows) põe(x, "mensagem", Number(x.relevancia ?? 0));
+  for (const x of titulos.rows) põe(x, "titulo");
+  for (const x of mensagens.rows) põe(x, "mensagem");
 
   const cortados = achados.slice(0, limite);
   return {

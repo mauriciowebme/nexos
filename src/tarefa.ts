@@ -638,7 +638,7 @@ export async function rodarTarefa(id: string, u: Usuario): Promise<void> {
     /* v3.18 (T016): primeira troca de uma gaveta nomeada ganha título automático —
        nunca bloqueia nem derruba a resposta (gerarTituloAutomatico engole os próprios erros). */
     if (!resp.cancelada) {
-      void gerarTituloAutomatico(u, { tenant: t.tenant, memoria: t.memoria, pergunta: t.pergunta, resposta: String(resp.resposta ?? "") })
+      void gerarTituloAutomatico({ tenant: t.tenant, memoria: t.memoria, pergunta: t.pergunta, resposta: String(resp.resposta ?? "") })
         .catch((e) => log(`tarefa ${id}: titulo automatico falhou: ${String(e)}`));
     }
   } catch (e) {

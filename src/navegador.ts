@@ -24,7 +24,6 @@ const SOSSEGO_MS = 1200;
 const OCIOSO_MS = 180000;
 const TETO_PAGINAS = 40;
 const TETO_RSS_MB = 800;
-const MAX_TEXTO = 12000;
 
 const INTERNOS = [
   /^localhost$/i,
@@ -58,7 +57,6 @@ async function hostInternoResolvido(host: string) {
   }
 }
 
-type Sessao = { alvo: string; sessao: string };
 type Cliente = { ws: WebSocket; cmd: (m: string, p?: unknown, s?: string) => Promise<any>; eventos: any[] };
 
 let proc: ChildProcess | null = null;
@@ -227,7 +225,6 @@ async function renderizarAgora(url: string): Promise<{ texto: string; url: strin
     const punho = c.cmd("Page.navigate", { url: alvo.toString() }, sessionId);
 
     const inicio = c.eventos.length;
-    let abortado = false;
     /* cada requestPaused só pode ser liberado UMA vez: continuar duas vezes devolve
      * "Invalid state for continueInterceptedRequest" e derruba o processo. Daí o set. */
     const vistos = new Set<string>();
@@ -245,7 +242,6 @@ async function renderizarAgora(url: string): Promise<{ texto: string; url: strin
           continue;
         }
         if (host && hostInterno(host)) {
-          abortado = true;
           void c.cmd("Fetch.failRequest", { requestId, errorReason: "BlockedByClient" }, sessionId).catch(() => undefined);
         } else {
           void c.cmd("Fetch.continueRequest", { requestId }, sessionId).catch(() => undefined);
@@ -281,8 +277,3 @@ async function renderizarAgora(url: string): Promise<{ texto: string; url: strin
   }
 }
 
-export function estadoNavegador() {
-  return { vivo: Boolean(proc), paginas, rss_mb: rssMb() };
-}
-
-export { MAX_TEXTO };

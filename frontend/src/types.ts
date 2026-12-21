@@ -67,18 +67,6 @@ export type Job = {
 };
 export type JobsResp = { resumo_por_status: Record<string, number>; jobs: Job[] };
 
-/** v3.48 (T050) — arquivo da pasta física do usuário (tabela anexos_maquina) */
-export type AnexoFicha = {
-  id: string;
-  nome: string;
-  mime: string;
-  bytes: number;
-  host: string;
-  completo: boolean;
-  criado_em: string;
-};
-export type AnexosResp = { total: number; anexos: AnexoFicha[] };
-
 export type DocCompleto = {
   tenant: string;
   memoria: string;
@@ -146,7 +134,6 @@ export type ChaveClienteLinha = {
   expira_em: string;
 };
 export type MaquinasResp = { maquinas: MaquinaLinha[]; chaves?: ChaveClienteLinha[] };
-export type PareamentoResp = { token: string; segundos: number; nome: string; tenant: string; expira_em: string };
 export type MaquinasLogLinha = {
   tenant: string;
   host: string;
@@ -202,8 +189,6 @@ export type UsuarioItem = {
   /** v3.5: preenchido quando a exclusão está agendada (a conta some depois da carência) */
   agendado_exclusao_em: string | null;
 };
-export type UsuariosResp = { usuarios: UsuarioItem[] };
-export type NovoUsuarioResp = { nome: string; papel: string; chave: string; aviso: string };
 /** v3.5: resposta do apagar-agendar */
 export type RemoverUsuarioResp = {
   nome: string;
@@ -281,23 +266,6 @@ export type ChamadaFerramenta = {
   ms: number;
 };
 
-export type ChatResp = {
-  resposta: string;
-  ferramentas: ChamadaFerramenta[];
-  rodadas: number;
-  modelo: string;
-  provider: string;
-  mcp_interno: boolean;
-  ferramentas_ligadas: number;
-  servidores: { interno: boolean; externos: number };
-  tem_system_prompt: boolean;
-  compactacao?: Compactacao | null;
-  /** v3.23: telas geradas neste turno (cards com preview) */
-  telas?: Tela[];
-  ms: number;
-  aviso: string | null;
-};
-
 /** O que a compactação determinística (v3.0) fez com o histórico antes de mandar ao modelo. */
 export type Compactacao = {
   memoria_turnos: number;
@@ -358,8 +326,6 @@ export type Provedor = {
   reserva_tokens: number;
   silencio_s: number;
 };
-
-export type ProvedoresResp = { provedores: Provedor[] };
 
 export type ServidorMcp = {
   nome: string;

@@ -9,7 +9,6 @@ import {
   apagarMaquina,
   controleDeMaquinaAtivo,
   criarPareamento,
-  criarRecebimento, consumirRecebimento,
   gerarClienteBinario, emitirBilheteCliente, resgatarBilheteCliente,
   revogarChaveCliente,
   gravarControleDeMaquina,
@@ -41,7 +40,7 @@ import { ZipFile } from "yazl";
 import { HttpError, iso , erro422, erro404 } from "./errors";
 import { authenticate, ipCliente } from "./auth";
 import { embedderDim, embedderDisponivel } from "./embed";
-import { detectarOcr, ocrDisponivel } from "./ocr";
+import { ocrDisponivel } from "./ocr";
 import { detectarVoz, falarTexto, LIMITE_AUDIO_VOZ, LIMITE_BASE64_VOZ, LIMITE_TEXTO_VOZ, transcreverAudio } from "./voz_audio";
 import { enqueueIngest, IngestBody } from "./ingest";
 import { runDecay } from "./decay";
@@ -224,7 +223,7 @@ export function criarApp(): FastifyInstance {
     return reply.code(500).send({ detail: "erro interno" });
   });
 
-  app.setNotFoundHandler((req, reply) => {
+  app.setNotFoundHandler((_req, reply) => {
     reply.code(404).send({ detail: "Not Found" });
   });
 
@@ -674,7 +673,6 @@ export function criarApp(): FastifyInstance {
   app.post("/maquinas/cliente/:plataforma/bilhete", async (req) => {
     const u = usuario(req);
     const s = req.params as Record<string, string>;
-    const q = req.query as Record<string, string>;
     const plat = s.plataforma === "win" || s.plataforma === "linux" ? s.plataforma : null;
     if (!plat) throw new HttpError(404, "plataforma: win | linux");
     const alvo = u.tenant;
@@ -698,7 +696,7 @@ export function criarApp(): FastifyInstance {
   app.post("/maquinas", async (req, reply) => {
     const u = usuario(req);
     const b = corpo(req);
-    return reply.status(201).send(await criarPareamento(u, alvoMaquina(u), String(b.nome ?? "")));
+    return reply.status(201).send(await criarPareamento(alvoMaquina(u), String(b.nome ?? "")));
   });
 
   app.patch("/maquinas/:host", async (req) => {
@@ -1386,7 +1384,6 @@ function escopo(u: Usuario, req: { query?: unknown; body?: unknown }): Usuario {
       anexos: (b.anexos as { id: string; nome?: string; bytes?: number }[] | undefined) ?? [],
       /* v3.81: em qual conversa o turno entra (sem id, nasce uma nova) */
       conversa_id: b.conversa_id ?? null,
-      voz: b.voz === true,
     });
     void contarUso("chats");
     return r;
@@ -1639,8 +1636,7 @@ function escopo(u: Usuario, req: { query?: unknown; body?: unknown }): Usuario {
           anexos: (b.anexos as { id: string; nome?: string; bytes?: number }[] | undefined) ?? [],
           /* v3.106: conversa_id vai SEMPRE (antes só no modo voz — o turno com imagem caía
              na conversa mais recente da gaveta). 0 = conversa nova. */
-          conversa_id: b.conversa_id ?? null,
-          ...(b.voz === true ? { voz: true } : {}) },
+          conversa_id: b.conversa_id ?? null },
         enviar,
       );
       enviar({ tipo: "fim", dados });

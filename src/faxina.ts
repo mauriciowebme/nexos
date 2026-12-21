@@ -158,7 +158,6 @@ export async function faxina(tenant?: string | null): Promise<FaxinaResultado> {
   resultado.lixo_pastas = lixoDisco.pastas;
   resultado.lixo_bytes = lixoDisco.bytes;
 
-  void CONFIG; // (defaults já entram via lerEsquecimento; mantém o import útil se a política mudar)
   return resultado;
 }
 

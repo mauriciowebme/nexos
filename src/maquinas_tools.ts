@@ -22,10 +22,10 @@ import { HttpError } from "./errors";
 import { GUI_UIA_PS } from "./gui_uia_ps";
 import type { Usuario } from "./config";
 import {
-  rodar, alvoMaquina, chaveDaMaquina, soConectado, httpBaseDaMaquina, criarRecebimento, consumirRecebimento,
+  rodar, alvoMaquina, chaveDaMaquina, soConectado, httpBaseDaMaquina,
   corrigirSo, controleDeMaquinaAtivo, registrarTool, resultadoToolFalhou, PRAZO_HERMES, CONTROLE_MAQUINAS_DESLIGADO,
 } from "./maquinas";
-import { abrirAnexo, chaveDoEnvio, criarAnexo, idDoEnvio, mimePorNome, MAX_ANEXO, type AnexoMeta } from "./anexos";
+import { abrirAnexo, chaveDoEnvio, idDoEnvio, mimePorNome, MAX_ANEXO, type AnexoMeta } from "./anexos";
 import { q } from "./db";
 
 /* ------------------------------------------------------------------ chassis */
@@ -241,7 +241,6 @@ async function exec(
 
 /* ------------------------------------------------------------------ as tools */
 
-const A = (v: unknown): Record<string, unknown> => (v && typeof v === "object" ? (v as Record<string, unknown>) : {});
 const S = (v: unknown): string => String(v ?? "");
 
 /** T071 (3.88.0): espera por chamada — o número agora é o de cada tool (1..900 s) e a
