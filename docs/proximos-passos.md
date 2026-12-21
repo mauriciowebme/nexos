@@ -1,6 +1,6 @@
 # Próximos passos — Nexos
 
-> **Última atualização:** 2026-12-21 · **No ar:** **3.110.0** (push `e16fc7b..3fdeb8b`, deployment `done` às 12:24:03Z e container novo às 12:24:00Z de 21/12; `/sistema` = `versao 3.110.0` com embedder e OCR ok; `GET /voz/estado` = `stt:true, tts:true`; `/maquina/atualizacao` = `versao 3.110.0`, `versao_cliente 1.0.4` (cliente intocado); o `dist/provider.js` do container tem "ele é as suas mãos" 1× e "Você NÃO tem ferramentas próprias" 0×; o `dist/maquinas.js` sem `criarRecebimento` (0×); bundle servido segue `/painel/assets/index-CgA1B1uI.js` (o front só perdeu exports sem uso); bateria 73 blocos / 74 testes / 1296 checagens / `fail 0`) · **Árvore:** 3.111.0 (em publicação) · **Dono:** Mauricio
+> **Última atualização:** 2026-12-21 · **No ar:** **3.111.0** (push `92aa9e9..acc5f8c`, deployment `done` às 13:26:24Z e container novo às 13:26:11Z de 21/12; `/sistema` = `versao 3.111.0` com embedder e OCR ok; `GET /voz/estado` = `stt:true, tts:true`; `/maquina/atualizacao` = `versao 3.111.0`, `versao_cliente 1.0.4` (cliente intocado); bundle servido `/painel/assets/index-D7Twf5VQ.js` com "limpar filtro" e "nenhum usuário contém" (código novo no ar); bateria 73 blocos / 74 testes / 1296 checagens / `fail 0`) · **Árvore:** 3.111.0 (publicada) · **Dono:** Mauricio
 
 Este arquivo tem **só o que está em aberto** e as **10 versões mais novas** que estão no ar.
 Tarefa concluída **sai daqui** e release mais antiga que as dez listadas também: o histórico é o

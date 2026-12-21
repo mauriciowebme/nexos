@@ -1,6 +1,6 @@
 # Mapa da documentação — Nexos
 
-> **Última atualização:** 2026-12-21 · **Versão:** 3.111.0 (em publicação; no ar 3.110.0) · **Dono:** Mauricio
+> **Última atualização:** 2026-12-21 · **Versão:** 3.111.0 (no ar) · **Dono:** Mauricio
 
 O que vai onde (lugares canônicos da casa — padrão `organizacao-documentacao`; a tabela da skill é a dona, este mapa só registra o estado do repo):
 
@@ -19,7 +19,7 @@ O que vai onde (lugares canônicos da casa — padrão `organizacao-documentacao
 
 | Arquivo | Assunto | Linhas |
 |---|---|---|
-| `proximos-passos.md` | **só o aberto** (1 tarefa: T075 — voz pelo fone, publicada na 3.104.0 em 20/12 e ajustada na 3.105.0, falta a prova no celular) + **as 10 releases no ar** (3.110.0 → 3.101.0) e a 3.111.0 em publicação. Tarefa concluída e release mais antiga saem daqui e vivem no `git log` (limpeza de 10/12) | 81 |
+| `proximos-passos.md` | **só o aberto** (1 tarefa: T075 — voz pelo fone, publicada na 3.104.0 em 20/12 e ajustada na 3.105.0, falta a prova no celular) + **as 10 releases no ar** (3.111.0 → 3.101.0). Tarefa concluída e release mais antiga saem daqui e vivem no `git log` (limpeza de 10/12) | 81 |
 | `testes.md` | contrato da suíte do nexos (ponteiro para `suite-de-testes`) — **73 blocos / 74 testes / 1296 checagens** (rodada completa da 3.111.0 em duas metades: h1 36 blocos/721, h2 37/575), cada corrida precedida de `up-test.sh` e com o env carregado DEPOIS da subida (acima de ~500 s, dividir por `SO_BLOCOS` é o seguro) | 376 |
 | `mcp.md` | os três papéis do nexos (agente, central de memória, servidor MCP) e o protocolo de `POST /mcp` (o contrato do auto-update do cliente fica no `README.md` da raiz, §`GET /maquina/atualizacao`) | 205 |
 | `analises/2026-11-04-referencia-deepseek-harness.md` | referência da casa para medidor de contexto, velocidade de escrita e compactação, lida no código do DeepSeek Harness | 112 |
