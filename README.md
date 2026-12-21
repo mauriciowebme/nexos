@@ -295,7 +295,7 @@ outros logins nem de outras gavetas.
 | `PUT /config/esquecimento` | **admin** | v3.5: grava `dias_arquivar`, `dias_excluir_arquivado`, `dias_carencia` (0–36500; tela vence o ambiente; devolve `efetivos`) |
 | `GET/PUT /config/provider` | qualquer login | provider do chat (`tipo`, `base_url`, `modelo`, `chave`, `temperatura`, `system_prompt`, `mcp_interno`, `max_rodadas`, `ativo`); `global: true` (só operador) grava o padrão de todos. Desde a v3.0 também `memoria_turnos`, `verbatim_turnos`, `reserva_tokens`, `contexto_tokens`, `contexto_detectado`, `janela_efetiva`, `origem_janela` e `escopo` (onde a chamada mexeu). Chave e cabeçalho voltam **mascarados** |
 | `POST /config/provider/testar` | qualquer login | manda um "teste de conexao" ao modelo e devolve `{ok, ms, modelo, contexto_detectado}` — a janela anunciada pelo provedor vira a janela efetiva |
-| `POST /chat` | qualquer login | `{pergunta, memoria}` → `{resposta, ferramentas[], rodadas, modelo, ms, aviso, compactacao}`; manda as últimas `memoria_turnos` rodadas da gaveta (compactadas se não couberem na janela) e roda as ferramentas do MCP ligado **direto**, sem confirmar; sem provider → `409` |
+| `POST /chat` | qualquer login | `{pergunta, memoria}` → `{resposta, ferramentas[], rodadas, modelo, ms, aviso, compactacao}`; manda as últimas `memoria_turnos` rodadas da gaveta (compactadas se não couberem na janela); desde a v3.109 o turno é do agente **principal**, que delega ao subagente (ver §v3.109); sem provider → `409` |
 | `GET/DELETE /chat?memoria=` | qualquer login | histórico da conversa (com as ferramentas chamadas) / apagar a conversa |
 | `GET /config/mcp` | qualquer login | servidores MCP cadastrados (endereço, ativo, nº de ferramentas, cabeçalho mascarado) |
 | `POST /config/mcp` | operador | `{nome, url, cabecalho?}` — cadastra e já lista as ferramentas do servidor |
@@ -398,6 +398,28 @@ suíte isolada, com os seletores definidos em `docker-compose.test.yml`.
 
 O modelo do Whisper assado na imagem é o `small` (medido nesta VPS: 4,4 s numa
 fala de 3,2 s, contra 22 s do `large-v3-turbo`); a dica de transcrição grafa "Nexos".
+
+### v3.109 — texto e voz no mesmo agente (principal + subagente + fila)
+
+Todo turno do chat — digitado ou por voz — roda o agente **principal**. Ele não recebe
+ferramentas de máquina, arquivo ou MCP: pedidos que dependem de dados saem por
+`delegar`, e o trabalho roda em segundo plano no subagente (uma tarefa por conversa;
+os pedidos seguintes entram na fila). O resultado volta como um fecho na conversa, com
+o rastro, as ferramentas, as fontes, as telas e o custo do subagente.
+
+O principal tem quatro ferramentas:
+
+| Ferramenta | O que faz |
+|---|---|
+| `delegar(instrucao)` | manda o trabalho ao subagente e devolve o id (e a posição na fila, se houver tarefa rodando) |
+| `subagente_status` | mostra a tarefa em andamento (id, instrução, tempo, atividade recente) e a fila com id e posição |
+| `subagente_cancelar` | cancela a tarefa em andamento, ou a indicada por `id` / `posicao` |
+| `subagente_remover` | tira da fila um pedido que ainda não começou (`id` / `posicao`) |
+
+No chat de texto, o painel acompanha o fecho: `GET /conversas/:id?fechos=1` devolve
+`fechos: { depois_de, pendentes[] }` (lido antes do histórico) e a tela consulta
+`GET /chat/voz/fecho` com o cursor, recarregando a conversa quando o fecho chega.
+`GET /chat/tarefa/:id` e o evento `fim` do SSE trazem `conversa_id` e `tarefa_id`.
 
 ### `POST /decay` — rodar o "esquecimento" agora
 
