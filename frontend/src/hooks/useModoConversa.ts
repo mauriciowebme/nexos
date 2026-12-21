@@ -383,7 +383,10 @@ export function useModoConversa({ conversaId, escopo, tenant, enviar, aoFechar }
           return;
         }
         conversaAtual = dados.conversa_id;
-        falar(dados.resposta);
+        /* v3.114: com "resumo na voz" ligado, o servidor manda o resumo curto em `resumo_voz`
+           e a voz fala só ele; sem resumo (desligado, curto ou falhou), fala a resposta inteira. */
+        const resumo = typeof dados.resumo_voz === "string" ? dados.resumo_voz.trim() : "";
+        falar(resumo || dados.resposta);
         if (typeof dados.tarefa_id === "string") {
           // O servidor também devolve o id da tarefa que ocupava a vaga, com delegar.ok=false.
           const delegacoes = Array.isArray(dados.ferramentas)
@@ -467,7 +470,7 @@ export function useModoConversa({ conversaId, escopo, tenant, enviar, aoFechar }
       } catch (erro) {
         if (abertura !== pedido) return;
         setErroMicrofone(erro instanceof DOMException && erro.name === "NotAllowedError"
-          ? "Libere o microfone nas permissões do navegador e ligue o modo conversa novamente."
+          ? "Libere o microfone nas permissões do navegador e ligue o modo conversa por voz novamente."
           : "Não foi possível iniciar o microfone. Tente novamente ou digite o comando.");
         pararEscuta();
         setLigado(false);

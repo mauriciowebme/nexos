@@ -1384,6 +1384,8 @@ function escopo(u: Usuario, req: { query?: unknown; body?: unknown }): Usuario {
       anexos: (b.anexos as { id: string; nome?: string; bytes?: number }[] | undefined) ?? [],
       /* v3.81: em qual conversa o turno entra (sem id, nasce uma nova) */
       conversa_id: b.conversa_id ?? null,
+      /* v3.114: turno do modo conversa por voz — a resposta direta ganha `resumo_voz` */
+      voz: b.voz === true,
     });
     void contarUso("chats");
     return r;
@@ -1636,7 +1638,9 @@ function escopo(u: Usuario, req: { query?: unknown; body?: unknown }): Usuario {
           anexos: (b.anexos as { id: string; nome?: string; bytes?: number }[] | undefined) ?? [],
           /* v3.106: conversa_id vai SEMPRE (antes só no modo voz — o turno com imagem caía
              na conversa mais recente da gaveta). 0 = conversa nova. */
-          conversa_id: b.conversa_id ?? null },
+          conversa_id: b.conversa_id ?? null,
+          /* v3.114: turno do modo conversa por voz — a resposta direta ganha `resumo_voz` */
+          voz: b.voz === true },
         enviar,
       );
       enviar({ tipo: "fim", dados });

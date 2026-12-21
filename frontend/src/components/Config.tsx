@@ -466,6 +466,8 @@ function Comportamento({ operador, tenant }: { operador: boolean; tenant: string
   const [rodadas, setRodadas] = useState("5");
   const [memoria, setMemoria] = useState("12");
   const [verbatim, setVerbatim] = useState("20");
+  /* v3.114 — resumo falado: resposta direta do principal no modo voz vira 1–2 frases na voz */
+  const [resumoVoz, setResumoVoz] = useState(true);
   /* v3.56 — compactação com a mecânica do mini-compress (gatilho + tetos das partes A/B/C) */
   const [thresholdK, setThresholdK] = useState("200");
   const [percentual, setPercentual] = useState("90");
@@ -484,6 +486,7 @@ function Comportamento({ operador, tenant }: { operador: boolean; tenant: string
       setRodadas(String(r.max_rodadas));
       setMemoria(String(r.memoria_turnos ?? 12));
       setVerbatim(String(r.verbatim_turnos ?? 20));
+      setResumoVoz(r.resumo_voz !== false);
       setThresholdK(String(r.comp?.thresholdK ?? 200));
       setPercentual(String(r.comp?.percentualJanela ?? 90));
       setTailCap(String(r.comp?.tailCharsCap ?? 80000));
@@ -509,12 +512,14 @@ function Comportamento({ operador, tenant }: { operador: boolean; tenant: string
         max_rodadas: number;
         memoria_turnos: number;
         verbatim_turnos: number;
+        resumo_voz?: boolean;
         comp?: ProviderResp["comp"];
       }>("/config/instrucoes", {
         texto,
         max_rodadas: Number(rodadas),
         memoria_turnos: Number(memoria),
         verbatim_turnos: Number(verbatim),
+        resumo_voz: resumoVoz,
         threshold_k: Number(thresholdK),
         compactacao_percent: Number(percentual),
         tail_chars_cap: Number(tailCap),
@@ -613,6 +618,23 @@ function Comportamento({ operador, tenant }: { operador: boolean; tenant: string
             </span>
           </label>
         </div>
+
+        {/* v3.114 — "resumo na voz": no modo conversa por voz a resposta direta é falada
+            em 1–2 frases; o texto completo continua na conversa. Desligado, a voz lê tudo. */}
+        <label className="check mt-3">
+          <input
+            id="provResumoVoz"
+            type="checkbox"
+            checked={resumoVoz}
+            disabled={!operador}
+            onChange={(e) => setResumoVoz(e.target.checked)}
+          />
+          falar só um resumo no modo conversa por voz
+        </label>
+        <span className="dica mt-1 block" id="provResumoVozDica">
+          ligado, a resposta direta (fora do subagente) é falada em 1–2 frases; o texto completo continua na conversa.
+          desligado, a voz lê a resposta inteira.
+        </span>
 
         {/* v3.56 — compactação com a MESMA mecânica do mini-compress do Hermes:
             gatilho por tamanho + cascata C (verbatim) / B (pares) / A (resumo). */}

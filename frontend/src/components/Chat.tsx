@@ -1356,6 +1356,8 @@ export function Chat({
   const copiarResposta = (texto: string) => copiarTexto(texto, "resposta copiada");
 
   function enviar() {
+    /* v3.114: no modo conversa por voz o texto fica bloqueado — o envio vai pelo microfone. */
+    if (modoConversa.ligado) return;
     const texto = pergunta.trim();
     const imgs = anexos;
     const arqs = arquivos;
@@ -1499,7 +1501,7 @@ export function Chat({
       chave, memoria, tenantParam, transportar, modoConversa.ligado ? modoConversa.enviarComando : undefined,
     );
     if (resultado === "sem-pergunta") toast("nenhuma pergunta para repetir", "erro");
-    if (resultado === "voz-em-texto") toast("Repeti a mensagem em texto porque o modo conversa está desligado.", "sucesso");
+    if (resultado === "voz-em-texto") toast("Repeti a mensagem em texto porque o modo conversa por voz está desligado.", "sucesso");
   }
 
   /** T017: exportar a conversa visível como markdown (balões na ordem, com hora) */
@@ -2134,8 +2136,9 @@ export function Chat({
                   ref={campoRef}
                   className="chat-campo"
                   rows={1}
-                  placeholder={editando !== null ? "reenviar pergunta editada… (Enter)" : rodando ? "próxima pergunta… (Enter fila)" : "pergunte qualquer coisa…"}
-                  title={editando !== null ? "Enter reenvia · Esc cancela a edição" : "Enter envia · Shift+Enter quebra linha"}
+                  disabled={modoConversa.ligado}
+                  placeholder={modoConversa.ligado ? "Modo conversa por voz ligado — desligue para digitar" : editando !== null ? "reenviar pergunta editada… (Enter)" : rodando ? "próxima pergunta… (Enter fila)" : "pergunte qualquer coisa…"}
+                  title={modoConversa.ligado ? "Modo conversa por voz ligado — desligue para digitar" : editando !== null ? "Enter reenvia · Esc cancela a edição" : "Enter envia · Shift+Enter quebra linha"}
                   enterKeyHint="send"
                   value={pergunta}
                 onChange={(e) => {
@@ -2164,7 +2167,7 @@ export function Chat({
               <button
                 id={botaoParar ? "chatParar" : "chatEnviar"}
                 className={"chat-enviar" + (botaoParar ? " chat-enviar-parando" : "")}
-                disabled={botaoParar ? snap.parando : !pergunta.trim()}
+                disabled={botaoParar ? snap.parando : modoConversa.ligado || !pergunta.trim()}
                 title={
                   botaoParar
                     ? snap.parando
@@ -2241,7 +2244,7 @@ export function Chat({
                 type="button"
                 id="chatModoConversa"
                 className={`chat-acao-icone !flex !w-auto gap-1.5 px-2 text-xs disabled:cursor-default disabled:opacity-50 ${modoConversa.ligado ? "!bg-sup2 !text-verde" : ""}`}
-                title={modoConversa.aviso || (modoConversa.ligado ? "Desligar modo conversa" : "Ligar modo conversa")}
+                title={modoConversa.aviso || (modoConversa.ligado ? "Desligar modo conversa por voz" : "Ligar modo conversa por voz")}
                 aria-pressed={modoConversa.ligado}
                 disabled={ditando || (!modoConversa.disponivel && !modoConversa.ligado)}
                 onClick={modoConversa.alternar}
@@ -2251,7 +2254,7 @@ export function Chat({
                   <rect x="9" y="3" width="6" height="12" rx="3" />
                   <path d="M5 10v2a7 7 0 0 0 14 0v-2M12 19v3" />
                 </svg>
-                Modo conversa
+                Modo conversa por voz
               </button>
               {editando !== null && (
                 <button className="btn btn-mini" title="cancelar a edição (Esc)" onClick={cancelarEdicao}>
