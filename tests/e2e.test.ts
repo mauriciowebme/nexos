@@ -1474,6 +1474,16 @@ test("nexos v2 — suíte completa", async (t) => {
     f.check("operador lista usuários", r.status === 200 && nomes.includes("teste"), nomes);
     f.check("listagem não devolve hash nem chave", !/chave_hash/.test(r.texto) && !/"chave":/.test(r.texto), r.texto.slice(0, 120));
 
+    /* v3.112: último acesso — a chamada autenticada carimba a conta (gravação assíncrona,
+       no máximo 1×/min por conta); a linha que nunca acessou traz null. */
+    const linhaOpAcesso = (r.json?.usuarios ?? []).find((u: any) => u.nome === "op");
+    const idadeAcesso = linhaOpAcesso?.ultimo_acesso_em ? Date.now() - new Date(linhaOpAcesso.ultimo_acesso_em).getTime() : -1;
+    f.check("v3.112 último acesso: conta autenticada fica com carimbo recente (ISO)",
+      idadeAcesso >= 0 && idadeAcesso < 180000, `ultimo_acesso_em=${linhaOpAcesso?.ultimo_acesso_em}`);
+    f.check("v3.112 último acesso: campo presente em toda linha (ISO ou null)",
+      (r.json?.usuarios ?? []).length > 0 && (r.json?.usuarios ?? []).every((u: any) => u.ultimo_acesso_em === null || typeof u.ultimo_acesso_em === "string"),
+      (r.json?.usuarios ?? []).map((u: any) => `${u.nome}:${u.ultimo_acesso_em ?? "null"}`).join(" ").slice(0, 200));
+
     /* ---- T070 (v3.86.0): troca de chave vale na HORA, nos dois lados ----
        O bug da janela era o cache clear-antes-do-SELECT: entre esvaziar e repor, toda
        chave válida — inclusive a BOA — devolvia 401 "chave nao habilitada". A correção
