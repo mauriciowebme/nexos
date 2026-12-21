@@ -126,13 +126,30 @@ export async function listarConversas(
 export async function verConversa(
   user: Usuario,
   id: number,
-  opts: { limite?: number; tenant?: string | null } = {},
+  opts: { limite?: number; tenant?: string | null; incluirFechos?: boolean } = {},
 ) {
   const tenant = tenantFor(user, opts.tenant ?? null);
   const limite = Math.min(Math.max(Number(opts.limite ?? 200), 1), 500);
   const c = await q(`${SELECAO} WHERE c.id = $1 AND c.tenant = $2`, [id, tenant]);
   if (!c.rows.length) throw erro404("conversa não encontrada");
   const meta = linha(c.rows[0]);
+  // Leia a fila antes do histórico: um fecho publicado no intervalo ainda será acompanhado.
+  const fechos = opts.incluirFechos
+    ? (await q<{ depois_de: string | null; pendentes: string[] }>(
+        `WITH pendentes AS (
+           SELECT id, criado_em FROM chat_tarefas
+           WHERE tenant = $1 AND conversa_id = $2 AND tipo = 'subagente' AND status IN ('rodando', 'na_fila')
+         )
+         SELECT ARRAY(SELECT id FROM pendentes) AS pendentes, (
+           SELECT t.id FROM chat_tarefas t
+           WHERE t.tenant = $1 AND t.conversa_id = $2 AND t.tipo = 'subagente'
+             AND (NOT EXISTS (SELECT 1 FROM pendentes) OR (t.criado_em, t.id) <
+               (SELECT criado_em, id FROM pendentes ORDER BY criado_em, id LIMIT 1))
+           ORDER BY t.criado_em DESC, t.id DESC LIMIT 1
+         ) AS depois_de`,
+        [tenant, id],
+      )).rows[0]
+    : undefined;
   const r = await q(
     `SELECT id, papel, texto, ferramentas, falas, raciocinio, rastro, fontes, custo, provedor, modelo, telas, anexos, criado_em
        FROM chat_mensagens WHERE conversa_id = $1 ORDER BY id DESC LIMIT $2`,
@@ -154,7 +171,7 @@ export async function verConversa(
     anexos: m.anexos ?? [],
     quando: m.criado_em,
   }));
-  return { tenant, conversa: meta, mensagens };
+  return { tenant, conversa: meta, mensagens, ...(fechos ? { fechos } : {}) };
 }
 
 export async function renomearConversa(user: Usuario, id: number, titulo: string, tenantArg?: string | null) {

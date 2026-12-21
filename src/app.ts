@@ -1392,6 +1392,7 @@ function escopo(u: Usuario, req: { query?: unknown; body?: unknown }): Usuario {
     return r;
   });
 
+  /* v3.109 — acompanha, em ordem, o fecho das tarefas delegadas pelo chat de texto e de voz. */
   app.get("/chat/voz/fecho", async (req, reply) => {
     const u = usuario(req);
     const s = req.query as Record<string, string>;
@@ -1490,7 +1491,9 @@ function escopo(u: Usuario, req: { query?: unknown; body?: unknown }): Usuario {
       reply.code(404).send({ detail: "tarefa não encontrada" });
       return;
     }
-    return { id: t.id, status: t.status, parcial: t.parcial, ferramentas: t.ferramentas, aviso: t.aviso, provedor: t.provedor, modelo: t.modelo };
+    return { id: t.id, status: t.status, parcial: t.parcial, ferramentas: t.ferramentas, aviso: t.aviso,
+      conversa_id: t.conversa_id === null ? null : Number(t.conversa_id),
+      provedor: t.provedor, modelo: t.modelo, tarefa_id: t.tarefa_id };
   });
 
   /** v3.3: SSE reanexável da tarefa — replay do parcial + deltas ao vivo + fim/erro.
@@ -1568,7 +1571,10 @@ function escopo(u: Usuario, req: { query?: unknown; body?: unknown }): Usuario {
     /* 3. corrida: tarefa terminou/falhou enquanto a conexão se montava */
     if (t.status === "terminou") {
       enviar({ tipo: "parcial", texto: t.parcial });
-      enviar({ tipo: "fim", dados: { resposta: t.parcial, ferramentas: t.ferramentas, aviso: t.aviso, telas: t.telas ?? [], anexos: t.anexos ?? [] } });
+      enviar({ tipo: "fim", dados: {
+        resposta: t.parcial, ferramentas: t.ferramentas, aviso: t.aviso, telas: t.telas ?? [], anexos: t.anexos ?? [],
+        conversa_id: t.conversa_id === null ? null : Number(t.conversa_id), tarefa_id: t.tarefa_id,
+      } });
       fechar();
       return;
     }
@@ -1714,10 +1720,18 @@ function escopo(u: Usuario, req: { query?: unknown; body?: unknown }): Usuario {
     if (!Number.isInteger(n) || n <= 0) throw erro404("conversa não encontrada");
     return n;
   };
-  app.get("/conversas/:id", async (req) => {
+  app.get("/conversas/:id", async (req, reply) => {
     const u = usuario(req);
     const s = req.query as Record<string, string>;
-    return verConversa(u, idConversa(req), { limite: s.limit ? Number(s.limit) : 200, tenant: s.tenant ?? null });
+    const incluirFechos = s.fechos === "1";
+    const id = incluirFechos ? Number((req.params as Record<string, string>).id) : idConversa(req);
+    if (incluirFechos) {
+      if (!Number.isSafeInteger(id) || id <= 0) throw erro422("conversa_id precisa ser um id numérico");
+      reply.header("cache-control", "no-store");
+    }
+    return verConversa(u, id, {
+      limite: s.limit ? Number(s.limit) : 200, tenant: s.tenant ?? null, incluirFechos,
+    });
   });
 
   app.patch("/conversas/:id", async (req) => {

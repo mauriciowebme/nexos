@@ -3,11 +3,13 @@
 import { randomUUID } from "node:crypto";
 import type { PoolClient } from "pg";
 import { q, tx } from "./db";
-import { responderChat, gerarTituloAutomatico, reconstruirExecucaoSubagente } from "./provider";
+import { responderChat, gerarTituloAutomatico, reconstruirExecucaoSubagente, type SegmentoRastro } from "./provider";
 import { tenantFor, type Usuario, log } from "./config";
 import { erro404, erro422 } from "./errors";
-import { mascararTexto } from "./ferramentas";
+import { mascararTexto, type ChamadaFerramenta } from "./ferramentas";
 import { conversaDoTurno } from "./conversas";
+import type { AnexoMeta } from "./anexos";
+import type { Tela } from "./telas";
 
 /* ---- barril de eventos (nasce aqui; Task 4 consome no SSE reanexável) ----
    Eventos ao vivo não dependem do banco: notificar é síncrono e por fora da
@@ -127,9 +129,22 @@ export type Subagente = {
 type SubagenteSalva = Subagente & { id: string };
 type ConversaSubagente = { tenant: string; conversaId: number | string };
 
+type DetalhesSubagente = {
+  rastro: SegmentoRastro[];
+  ferramentas: ChamadaFerramenta[];
+  fontes: string[];
+  telas: Tela[];
+  anexos: AnexoMeta[];
+  raciocinio: string;
+  custo?: Record<string, unknown>;
+  provedor: string | null;
+  modelo: string;
+  ms: number;
+};
+
 export type ExecucaoSubagente = {
   turnoGravado: Promise<boolean>;
-  executar: (sinal: AbortSignal) => Promise<{ resposta: string; aviso: string | null }>;
+  executar: (sinal: AbortSignal, id: string) => Promise<Pick<ResultadoSubagente, "resposta" | "aviso"> & DetalhesSubagente>;
   resumir: (resultado: ResultadoSubagente) => Promise<string>;
 };
 
@@ -141,12 +156,53 @@ export type ResultadoSubagente = {
   status: "terminou" | "falhou" | "cancelado";
   resposta: string;
   aviso: string | null;
+  detalhes?: DetalhesSubagente;
 };
 
 const FALHA_PUBLICACAO = "Não consegui entregar o resultado da tarefa.";
 const execucoesSubagente = new Map<string, ExecucaoSubagente>();
 
-/* Delegar, fechar e retomar disputam o mesmo lock. O índice parcial continua
+type AtividadeSubagente = {
+  desde: Date;
+  ultimaGravacao: number;
+  pendente?: string;
+  timer?: NodeJS.Timeout;
+  gravacao: Promise<void>;
+};
+const atividadesSubagente = new Map<string, AtividadeSubagente>();
+const INTERVALO_ATIVIDADE = 400;
+
+function trechoSubagente(texto: string, limite: number): string {
+  const limpo = mascararTexto(texto).replace(/\s+/g, " ").trim();
+  return limpo.length > limite ? limpo.slice(0, limite - 1) + "…" : limpo;
+}
+
+function gravarAtividadeSubagente(id: string, atividade: AtividadeSubagente): void {
+  clearTimeout(atividade.timer);
+  atividade.timer = undefined;
+  const texto = atividade.pendente;
+  if (!texto) return;
+  atividade.pendente = undefined;
+  atividade.ultimaGravacao = Date.now();
+  atividade.gravacao = atividade.gravacao
+    .then(async () => {
+      await q(`UPDATE chat_tarefas SET parcial = $1, atualizado_em = now()
+        WHERE id = $2 AND tipo = 'subagente' AND status = 'rodando'`, [texto, id]);
+    })
+    .catch((e) => log(`subagente ${id}: espelho da atividade falhou: ${String(e)}`));
+}
+
+export function espelharAtividadeSubagente(id: string, texto: string): void {
+  const atividade = atividadesSubagente.get(id);
+  const trecho = trechoSubagente(texto, 320);
+  if (!atividade || !trecho) return;
+  atividade.pendente = trecho;
+  const atraso = INTERVALO_ATIVIDADE - (Date.now() - atividade.ultimaGravacao);
+  if (atraso <= 0) gravarAtividadeSubagente(id, atividade);
+  else atividade.timer ??= setTimeout(() => gravarAtividadeSubagente(id, atividade), atraso);
+}
+
+/* Delegar, gerenciar, fechar e retomar disputam o mesmo lock. O índice parcial continua
    garantindo uma vaga, e a reserva da próxima só fica visível junto ao fecho. */
 async function travarConversa(c: PoolClient, { tenant, conversaId }: ConversaSubagente): Promise<void> {
   const r = await c.query(`SELECT id FROM conversas WHERE id = $1 AND tenant = $2 FOR UPDATE`, [conversaId, tenant]);
@@ -210,6 +266,112 @@ export async function criarSubagente(
   return criacao;
 }
 
+export async function estadoSubagentes(tenant: string, conversaId: number) {
+  const { rows } = await q<{
+    id: string; status: "rodando" | "na_fila"; instrucao: string; parcial: string; atualizado_em: Date;
+  }>(
+    `SELECT id, status, pergunta AS instrucao, parcial, atualizado_em FROM chat_tarefas
+     WHERE tenant = $1 AND conversa_id = $2 AND tipo = 'subagente' AND status IN ('rodando', 'na_fila')
+     ORDER BY criado_em, id`,
+    [tenant, conversaId],
+  );
+  const ativa = rows.find((t) => t.status === "rodando");
+  return {
+    rodando: ativa && {
+      id: ativa.id, status: ativa.status, instrucao: trechoSubagente(ativa.instrucao, 280),
+      atividade: trechoSubagente(ativa.parcial, 320),
+      desde: atividadesSubagente.get(ativa.id)?.desde ?? ativa.atualizado_em,
+    },
+    fila: rows.filter((t) => t.status === "na_fila").map((t, i) => ({
+      id: t.id, instrucao: trechoSubagente(t.instrucao, 110), posicao: i + 1,
+    })),
+  };
+}
+
+type ResultadoGestaoSubagente = { ok: boolean; texto: string };
+
+export function cancelarSubagente(tenant: string, conversaId: number, alvo: unknown = {}) {
+  return encerrarSubagente({ tenant, conversaId }, alvo, "cancelar");
+}
+
+export function removerSubagenteDaFila(tenant: string, conversaId: number, alvo: unknown) {
+  return encerrarSubagente({ tenant, conversaId }, alvo, "remover");
+}
+
+async function encerrarSubagente(
+  conversa: ConversaSubagente,
+  alvo: unknown,
+  acao: "cancelar" | "remover",
+): Promise<ResultadoGestaoSubagente> {
+  const recusar = (texto: string) => ({ ok: false, texto });
+  if (!alvo || typeof alvo !== "object" || Array.isArray(alvo) ||
+      Object.keys(alvo).some((chave) => chave !== "id" && chave !== "posicao")) {
+    return recusar("Informe o id ou a posição na fila em um objeto.");
+  }
+  const { id, posicao } = alvo as { id?: unknown; posicao?: unknown };
+  if (id !== undefined && (typeof id !== "string" || !/^[0-9a-f]{8}-(?:[0-9a-f]{4}-){3}[0-9a-f]{12}$/i.test(id))) {
+    return recusar("O id precisa ser um UUID de tarefa.");
+  }
+  if (posicao !== undefined && (typeof posicao !== "number" || !Number.isSafeInteger(posicao) || posicao < 1)) {
+    return recusar("A posição precisa ser um número inteiro a partir de 1.");
+  }
+  if (id !== undefined && posicao !== undefined) return recusar("Use o id ou a posição na fila.");
+  if (acao === "remover" && id === undefined && posicao === undefined) {
+    return recusar("Informe o id ou a posição do pedido que quer remover.");
+  }
+
+  const { resultado, encerrada, proxima } = await tx<{
+    resultado: ResultadoGestaoSubagente; encerrada?: string; proxima?: SubagenteSalva;
+  }>(async (c) => {
+    await travarConversa(c, conversa);
+    const escopo = [conversa.tenant, conversa.conversaId];
+    const busca = typeof id === "string" ? { filtro: "AND id = $3", args: [...escopo, id.toLowerCase()] }
+      : typeof posicao === "number"
+        ? { filtro: "AND status = 'na_fila' ORDER BY criado_em, id LIMIT 1 OFFSET $3", args: [...escopo, posicao - 1] }
+        : { filtro: "AND status = 'rodando'", args: escopo };
+    const { rows: [tarefa] } = await c.query<{
+      id: string; status: string; instrucao: string; turnoId: string; memoria: string;
+    }>(
+      `SELECT id, status, pergunta AS instrucao, turno_id AS "turnoId", memoria FROM chat_tarefas
+       WHERE tenant = $1 AND conversa_id = $2 AND tipo = 'subagente' ${busca.filtro}`,
+      busca.args,
+    );
+    if (!tarefa) {
+      return { resultado: recusar(id !== undefined ? "Não encontrei esse id nesta conversa."
+        : posicao !== undefined ? "Não há pedido nessa posição da fila." : "Não há tarefa em andamento nesta conversa.") };
+    }
+    if (tarefa.status !== "rodando" && tarefa.status !== "na_fila") {
+      return { resultado: recusar("Essa tarefa já foi encerrada.") };
+    }
+    const rodando = tarefa.status === "rodando";
+    const descritivo = `${tarefa.id} — ${trechoSubagente(tarefa.instrucao, 140)}`;
+    if (rodando && acao === "remover") {
+      return { resultado: recusar(`Essa tarefa já começou (${tarefa.id}). Use subagente_cancelar.`) };
+    }
+    const controle = rodando ? controles.get(tarefa.id) : undefined;
+    if (controle) {
+      controle.abort();
+      return { resultado: { ok: true, texto: `Solicitei o cancelamento da tarefa ${descritivo}.` } };
+    }
+
+    const removendo = acao === "remover";
+    const aviso = removendo ? "Removido da fila pelo usuário." : "Cancelado pelo usuário.";
+    const fecho = removendo ? "Removi esse pedido da fila."
+      : rodando ? "Cancelei a tarefa em andamento." : "Cancelei esse pedido antes de ele começar.";
+    await registrarFechoSubagente(c, { ...conversa, ...tarefa }, tarefa.status, {
+      status: "cancelado", resposta: "", aviso,
+    }, fecho);
+    return {
+      resultado: { ok: true, texto: `${removendo ? "Removi da fila o pedido" : "Cancelei o pedido"} ${descritivo}.` },
+      encerrada: tarefa.id,
+      proxima: await reservarProximaSubagente(c, conversa),
+    };
+  });
+  if (encerrada) execucoesSubagente.delete(encerrada);
+  dispararSubagente(proxima);
+  return resultado;
+}
+
 export async function retomarFilaSubagentes(): Promise<void> {
   const { rows } = await q<ConversaSubagente>(
     `SELECT DISTINCT tenant, conversa_id AS "conversaId" FROM chat_tarefas
@@ -228,11 +390,13 @@ function dispararSubagente(tarefa?: SubagenteSalva): void {
   if (!tarefa) return;
   const execucao = execucoesSubagente.get(tarefa.id);
   execucoesSubagente.delete(tarefa.id);
+  atividadesSubagente.set(tarefa.id, { desde: new Date(), ultimaGravacao: 0, gravacao: Promise.resolve() });
   void rodarSubagente(tarefa, execucao)
     .catch((e) => {
       log(`subagente ${tarefa.id}: falha ao preparar ou publicar: ${String(e)}`);
       return fecharSubagente(tarefa, { status: "falhou", resposta: "", aviso: FALHA_PUBLICACAO }, null);
     })
+    .finally(() => atividadesSubagente.delete(tarefa.id))
     .then(dispararSubagente)
     .catch((e) => log(`subagente ${tarefa.id}: falha ao fechar tarefa: ${String(e)}`));
 }
@@ -241,25 +405,44 @@ async function rodarSubagente(
   tarefa: SubagenteSalva,
   execucao?: ExecucaoSubagente,
 ): Promise<SubagenteSalva | undefined> {
-  const { id } = tarefa;
-  const { turnoGravado, executar, resumir } = execucao ?? await reconstruirExecucaoSubagente(tarefa);
+  const { id, tenant, conversaId } = tarefa;
   const controle = new AbortController();
   controles.set(id, controle);
   let resultado: ResultadoSubagente;
+  let preparada = execucao;
   try {
-    const resp = await executar(controle.signal);
-    resultado = { status: "terminou", resposta: resp.resposta, aviso: resp.aviso };
+    /* A reserva pode ter sido cancelada entre o COMMIT e o disparo. */
+    const ativa = await tx(async (c) => {
+      await travarConversa(c, tarefa);
+      return c.query(
+        `SELECT 1 FROM chat_tarefas WHERE id = $1 AND tenant = $2 AND conversa_id = $3
+         AND tipo = 'subagente' AND status = 'rodando'`,
+        [id, tenant, conversaId],
+      );
+    });
+    if (!ativa.rowCount) return;
+    preparada ??= await reconstruirExecucaoSubagente(tarefa);
+    if (controle.signal.aborted) {
+      resultado = { status: "cancelado", resposta: "", aviso: null };
+    } else {
+      const resp = await preparada.executar(controle.signal, id);
+      resultado = { status: "terminou", resposta: resp.resposta, aviso: resp.aviso, detalhes: resp };
+    }
   } catch (e) {
+    if (!preparada && !controle.signal.aborted) throw e;
     resultado = { status: "falhou", resposta: "", aviso: String((e as Error)?.message ?? e) };
   } finally {
     controles.delete(id);
+    const atividade = atividadesSubagente.get(id);
+    if (atividade) gravarAtividadeSubagente(id, atividade);
   }
   if (controle.signal.aborted) {
     resultado = { ...resultado, status: "cancelado", aviso: "A tarefa foi cancelada pelo usuário." };
   }
-  if (!(await turnoGravado)) throw new Error("o turno principal não foi gravado");
+  if (preparada && !(await preparada.turnoGravado)) throw new Error("o turno principal não foi gravado");
 
-  return fecharSubagente(tarefa, resultado, mascararTexto(await resumir(resultado)));
+  const fecho = preparada ? await preparada.resumir(resultado) : "Cancelei a tarefa em andamento.";
+  return fecharSubagente(tarefa, resultado, mascararTexto(fecho));
 }
 
 async function fecharSubagente(
@@ -269,25 +452,50 @@ async function fecharSubagente(
 ): Promise<SubagenteSalva | undefined> {
   return tx(async (c) => {
     await travarConversa(c, tarefa);
-    const r = await c.query(
-      `UPDATE chat_tarefas SET status = $2, parcial = $3, aviso = $4, atualizado_em = now()
-       WHERE id = $1 AND status = 'rodando'`,
-      [tarefa.id, resultado.status, resultado.resposta, resultado.aviso],
-    );
-    if (!r.rowCount) return;
-    if (texto !== null) {
-      const mensagem = await c.query(
-        `INSERT INTO chat_mensagens (tenant, conversa_id, turno_id, memoria, papel, texto, provedor, modelo, tarefa_subagente_id)
-         VALUES ($1, $2, $3, $4, 'assistant', $5, $6, $7, $8)
-         ON CONFLICT (tarefa_subagente_id) WHERE tarefa_subagente_id IS NOT NULL DO NOTHING`,
-        [tarefa.tenant, tarefa.conversaId, tarefa.turnoId, tarefa.memoria, texto, tarefa.provedor, tarefa.modelo, tarefa.id],
-      );
-      if (mensagem.rowCount) {
-        await c.query(`UPDATE conversas SET atualizado_em = now() WHERE id = $1 AND tenant = $2`, [tarefa.conversaId, tarefa.tenant]);
-      }
+    if (await registrarFechoSubagente(c, tarefa, "rodando", resultado, texto)) {
+      return reservarProximaSubagente(c, tarefa);
     }
-    return reservarProximaSubagente(c, tarefa);
   });
+}
+
+async function registrarFechoSubagente(
+  c: PoolClient,
+  tarefa: ConversaSubagente & Pick<SubagenteSalva, "id" | "turnoId" | "memoria">,
+  estadoAnterior: "rodando" | "na_fila",
+  resultado: ResultadoSubagente,
+  texto: string | null,
+): Promise<boolean> {
+  const r = await c.query(
+    `UPDATE chat_tarefas SET status = $2, parcial = $3, aviso = $4, atualizado_em = now()
+     WHERE id = $1 AND tenant = $5 AND conversa_id = $6 AND tipo = 'subagente' AND status = $7`,
+    [tarefa.id, resultado.status, resultado.resposta, resultado.aviso, tarefa.tenant, tarefa.conversaId, estadoAnterior],
+  );
+  if (!r.rowCount) return false;
+  if (texto !== null) {
+    /* v3.109 — o fecho leva os detalhes da execução para o histórico, sem gravar falas. */
+    const detalhes = resultado.detalhes;
+    const custo = detalhes?.custo ? JSON.stringify({ ...detalhes.custo, ms: detalhes.ms }) : null;
+    const mensagem = await c.query(
+      `INSERT INTO chat_mensagens (
+         tenant, conversa_id, turno_id, memoria, papel, texto, tarefa_subagente_id,
+         rastro, ferramentas, fontes, telas, anexos, raciocinio, custo, provedor, modelo
+       ) VALUES (
+         $1, $2, $3, $4, 'assistant', $5, $6,
+         $7::jsonb, $8::jsonb, $9::jsonb, $10::jsonb, $11::jsonb, $12, $13::jsonb, $14, $15
+       )
+       ON CONFLICT (tarefa_subagente_id) WHERE tarefa_subagente_id IS NOT NULL DO NOTHING`,
+      [
+        tarefa.tenant, tarefa.conversaId, tarefa.turnoId, tarefa.memoria, texto, tarefa.id,
+        JSON.stringify(detalhes?.rastro ?? []), JSON.stringify(detalhes?.ferramentas ?? []),
+        JSON.stringify(detalhes?.fontes ?? []), JSON.stringify(detalhes?.telas ?? []), JSON.stringify(detalhes?.anexos ?? []),
+        detalhes?.raciocinio || null, custo, detalhes?.provedor ?? null, detalhes?.modelo ?? "",
+      ],
+    );
+    if (mensagem.rowCount) {
+      await c.query(`UPDATE conversas SET atualizado_em = now() WHERE id = $1 AND tenant = $2`, [tarefa.conversaId, tarefa.tenant]);
+    }
+  }
+  return true;
 }
 
 export async function consultarFechoVoz(
@@ -349,7 +557,12 @@ export async function verTarefa(u: Usuario, id: string, tenantArg?: string | nul
   /* filtro por tenant OBRIGATÓRIO: id só é 404 se não existir OU pertencer a outro
    * tenant — senão vazaria `parcial` entre tenants no reanexar. */
   const r = await q(
-    `SELECT * FROM chat_tarefas WHERE id = $1 AND tenant = $2 AND tipo = 'chat'`,
+    `SELECT t.*, (
+       SELECT s.id FROM chat_tarefas s
+       WHERE s.tenant = t.tenant AND s.conversa_id = t.conversa_id AND s.turno_id = t.turno_id AND s.tipo = 'subagente'
+       ORDER BY s.criado_em, s.id LIMIT 1
+     ) AS tarefa_id
+     FROM chat_tarefas t WHERE t.id = $1 AND t.tenant = $2 AND t.tipo = 'chat'`,
     [id, tenantFor(u, tenantArg ?? null)],
   );
   return r.rows[0] ?? null;
@@ -411,12 +624,15 @@ export async function rodarTarefa(id: string, u: Usuario): Promise<void> {
       },
       /* v3.18 (T001): o "parar" derruba a chamada do provider em curso
          v3.42: `falas` drena a fala que chegou no meio — o modelo vê antes da rodada seguinte */
-      { sinal: ctrl.signal, falas: () => drenarFalas(id) },
+      { sinal: ctrl.signal, falas: () => drenarFalas(id), turnoId: id },
     );
     await grava; // drena a fila ANTES do UPDATE final (ver nota acima)
     await q(
-      `UPDATE chat_tarefas SET status = 'terminou', parcial = $1, ferramentas = $2::jsonb, aviso = $3, telas = $4::jsonb, anexos = $5::jsonb, atualizado_em = now() WHERE id = $6`,
-      [resp.resposta, JSON.stringify(resp.ferramentas ?? []), resp.aviso ?? null, JSON.stringify(resp.telas ?? []), JSON.stringify(resp.anexos ?? []), id],
+      `UPDATE chat_tarefas SET status = 'terminou', parcial = $1, ferramentas = $2::jsonb, aviso = $3,
+        telas = $4::jsonb, anexos = $5::jsonb, conversa_id = $6, turno_id = $7::text::uuid, atualizado_em = now()
+       WHERE id = $7`,
+      [resp.resposta, JSON.stringify(resp.ferramentas ?? []), resp.aviso ?? null,
+       JSON.stringify(resp.telas ?? []), JSON.stringify(resp.anexos ?? []), resp.conversa_id, id],
     );
     notificarTarefa(id, { tipo: "fim", dados: resp });
     /* v3.18 (T016): primeira troca de uma gaveta nomeada ganha título automático —
