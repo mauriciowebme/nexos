@@ -362,6 +362,27 @@ Em `chat_tarefas`, `tipo` distingue `chat` (padrão) de `subagente`. O
 à pergunta e à resposta imediata e é copiado para o fecho em `chat_mensagens`.
 A chave única `tarefa_subagente_id` permite gravar um único fecho por tarefa.
 
+### v3.115 — subagente não desiste na resposta vazia e mostra o que já achou
+
+Quando o provedor devolve resposta vazia (sem texto e sem chamada de ferramenta), o servidor
+repete até cinco vezes (seis tentativas no total) e registra na trilha o `finish_reason` e o
+tamanho do raciocínio que vieram. Da segunda repetição em diante, o subagente chama o modelo
+**sem ferramentas**, para a resposta sair em texto. Se o turno terminar sem resposta depois de
+ter chamado ferramenta, o fecho na conversa mostra o que o subagente já tinha achado
+(`busquei, mas o modelo parou sem responder. O que a ferramenta achou: …`) seguido do motivo
+da falha — o mesmo texto parcial que o agente principal publicava antes da 3.109; a tarefa
+continua fechando `falhou`.
+
+### v3.114 — resumo falado na resposta direta
+
+No modo conversa por voz, quando a resposta é do principal (sem delegar tarefa) e passa
+de 200 caracteres, o servidor chama o modelo de novo e devolve `resumo_voz` (1–2 frases)
+junto do `fim` do stream e da resposta de `POST /chat` com `voz: true`. A voz fala só o
+resumo; o texto inteiro continua em `resposta` e na conversa. Se o resumo falhar, o campo
+não vem e o cliente lê a resposta inteira. A chave é da conta (`provider_config.resumo_voz`,
+padrão `true`) e fica em Configurações → Comportamento → "falar só um resumo no modo conversa
+por voz". O fecho do subagente já trazia `resumo_voz` desde a v3.113.
+
 ### v3.104 — voz do servidor (áudio→texto e texto→áudio)
 
 No Chat, clique em **Modo conversa**, ao lado do ditado. O microfone fica esperando
