@@ -24,6 +24,8 @@ type Linha = {
   criado_em: string;
   atualizado_em: string;
   agendado_exclusao_em: string | null;
+  /** v3.112: último acesso autenticado (NULL = nenhum desde que a coluna nasceu) */
+  ultimo_acesso_em: string | null;
 };
 
 /** cache por hash da chave -> usuário (autenticação é O(1) e não bate no banco) */
@@ -62,6 +64,9 @@ export async function initUsuarios(): Promise<void> {
   // v3.5: apagar usuário agora é AGENDAR a exclusão (carência configurável); a coluna
   // marca quando a faxina pode apagar conta + dados. NULL = conta viva normalmente.
   await q(`ALTER TABLE usuarios ADD COLUMN IF NOT EXISTS agendado_exclusao_em TIMESTAMPTZ`);
+  // v3.112: último acesso à conta — gravado a cada chamada autenticada (com freio de 1 minuto
+  // por conta, porque a autenticação é cache em memória). NULL = nenhum acesso registrado ainda.
+  await q(`ALTER TABLE usuarios ADD COLUMN IF NOT EXISTS ultimo_acesso_em TIMESTAMPTZ`);
 
   // semente do env: entra só uma vez (ON CONFLICT não mexe em quem já existe)
   const sementes: Array<[string, string, Papel]> = [
@@ -160,6 +165,18 @@ export function usuarioPorChave(chave: string): Usuario | null {
   return null;
 }
 
+/* v3.112: último acesso. A autenticação resolve no cache (O(1), sem banco), então a gravação
+   é assíncrona e no máximo 1× por minuto por conta; falha de banco só libera a próxima tentativa. */
+const acessoGravado = new Map<string, number>();
+export function marcarAcesso(nome: string): void {
+  const agora = Date.now();
+  if (agora - (acessoGravado.get(nome) ?? 0) < 60_000) return;
+  acessoGravado.set(nome, agora);
+  void q(`UPDATE usuarios SET ultimo_acesso_em = now() WHERE nome = $1`, [nome]).catch(() => {
+    acessoGravado.delete(nome);
+  });
+}
+
 export function nomesUsuarios(): string[] {
   return [...ativos];
 }
@@ -179,6 +196,8 @@ export type UsuarioPublico = {
   gavetas: number;
   documentos: number;
   ultimo: string | null;
+  /** v3.112: último acesso autenticado à conta (ISO; null = nenhum registrado) */
+  ultimo_acesso_em: string | null;
   /** v3.5: quando preenchido, a conta está desligada À ESPERA da faxina (recriar o nome desfaz) */
   agendado_exclusao_em: string | null;
 };
@@ -206,6 +225,7 @@ export async function listarUsuarios(): Promise<UsuarioPublico[]> {
       gavetas: Number(d?.gavetas ?? 0),
       documentos: Number(d?.docs ?? 0),
       ultimo: d?.ultimo ?? null,
+      ultimo_acesso_em: u.ultimo_acesso_em ?? null,
       agendado_exclusao_em: u.agendado_exclusao_em ?? null,
     };
   });

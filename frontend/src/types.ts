@@ -186,6 +186,8 @@ export type UsuarioItem = {
   gavetas: number;
   documentos: number;
   ultimo: string | null;
+  /** v3.112: último acesso autenticado à conta (ISO; null = nenhum registrado) */
+  ultimo_acesso_em: string | null;
   /** v3.5: preenchido quando a exclusão está agendada (a conta some depois da carência) */
   agendado_exclusao_em: string | null;
 };

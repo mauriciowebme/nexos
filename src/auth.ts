@@ -1,7 +1,7 @@
 /** Autenticação: Bearer, escopo de tenant/operador e freio de força bruta. */
 import { CONFIG, Usuario, isOperador } from "./config";
 import { erro401, erro429 } from "./errors";
-import { usuarioPorChave } from "./usuarios";
+import { marcarAcesso, usuarioPorChave } from "./usuarios";
 
 const falhas = new Map<string, number[]>();
 
@@ -37,6 +37,7 @@ export function authenticate(authorization: string | undefined, ip: string): Usu
   const achado = usuarioPorChave(token);
   if (achado) {
     falhas.delete(ip);
+    marcarAcesso(achado.tenant); // v3.112: último acesso (assíncrono, 1×/min por conta)
     return achado;
   }
   const lista = falhas.get(ip) ?? [];

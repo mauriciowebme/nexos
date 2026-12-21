@@ -2,7 +2,7 @@ import { useCallback, useEffect, useMemo, useState } from "react";
 import { baixar, del, get, post, put, qs } from "../services/api";
 import { fmtData, slug } from "../lib/fmt";
 import { useToast } from "./Toast";
-import type { DecayResp, Gaveta, GavetasResp, RemoverUsuarioResp, UsuarioItem } from "../types";
+import type { ConfigResp, DecayResp, Gaveta, GavetasResp, RemoverUsuarioResp, UsuarioItem } from "../types";
 
 /** Plural certo: 1 usuário / 2 usuários. */
 function pl(n: number, um: string, muitos: string): string {
@@ -303,8 +303,16 @@ export function Gavetas({ operador, tenant, usuario, onAbrirUsuario, onVoltar, o
 
   async function arquivarEsquecidos() {
     const escopoNome = operador ? "todas as gavetas" : "a tua gaveta";
+    /* o número vem da configuração viva (padrão 180 dias); se a config não responder,
+       vale o padrão do servidor — antes o texto dizia "30 dias" fixo e mentia */
+    let dias = 180;
+    try {
+      dias = (await get<ConfigResp>("/config")).esquecimento.dias_arquivar || dias;
+    } catch {
+      /* fica o padrão */
+    }
     const ok = confirm(
-      `Arquivar os documentos sem uso há 30 dias ou mais em ${escopoNome}?\n\n` +
+      `Arquivar os documentos sem uso há ${pl(dias, "dia", "dias")} ou mais em ${escopoNome}?\n\n` +
         "Nada é apagado: eles só saem da busca e podem ser revividos depois.",
     );
     if (!ok) return;
@@ -392,6 +400,7 @@ export function Gavetas({ operador, tenant, usuario, onAbrirUsuario, onVoltar, o
           <thead>
             <tr>
               <th>usuário</th>
+              <th>último acesso</th>
               <th className="num">gavetas</th>
               <th className="num">documentos</th>
               <th>último documento</th>
@@ -401,14 +410,14 @@ export function Gavetas({ operador, tenant, usuario, onAbrirUsuario, onVoltar, o
           <tbody>
             {carregando && (
               <tr>
-                <td colSpan={5} className="py-3 text-center text-txt3">
+                <td colSpan={6} className="py-3 text-center text-txt3">
                   carregando…
                 </td>
               </tr>
             )}
             {!carregando && grupos.length === 0 && (
               <tr>
-                <td colSpan={5} className="py-3 text-center text-txt3">
+                <td colSpan={6} className="py-3 text-center text-txt3">
                   {filtro
                     ? `nenhum usuário contém “${filtro.trim()}” — limpe o filtro para ver todos`
                     : "nenhum usuário ainda — use “+ novo usuário”"}
@@ -420,6 +429,17 @@ export function Gavetas({ operador, tenant, usuario, onAbrirUsuario, onVoltar, o
                 <tr key={t} id={`usuario-${slug(t)}`}>
                   <td data-rot="usuário">
                     <span className="font-medium">{t}</span>
+                  </td>
+                  <td
+                    data-rot="último acesso"
+                    className={contas[t]?.ultimo_acesso_em ? "" : "text-txt3"}
+                    title={
+                      contas[t]?.ultimo_acesso_em
+                        ? new Date(String(contas[t]?.ultimo_acesso_em)).toLocaleString("pt-BR")
+                        : "a conta ainda não acessou o painel desde que o registro começou"
+                    }
+                  >
+                    {contas[t]?.ultimo_acesso_em ? fmtData(String(contas[t].ultimo_acesso_em)) : "—"}
                   </td>
                   <td className="num" data-rot="gavetas">
                     {vazio ? "—" : qtdGavetas}
