@@ -333,6 +333,7 @@ export type ChatHistorico = {
     modelo?: string;
     /** v3.23: telas geradas (o card volta ao reabrir a conversa) */
     telas?: Tela[];
+    anexos?: { id: string; nome: string; mime: string; bytes: number }[];
   }[];
 };
 

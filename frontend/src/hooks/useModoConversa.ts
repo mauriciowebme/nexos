@@ -385,7 +385,7 @@ export function useModoConversa({ conversaId, escopo, tenant, enviar, aoFechar }
         if (typeof dados.tarefa_id === "string") {
           // O servidor também devolve o id da tarefa que ocupava a vaga, com delegar.ok=false.
           const delegacoes = Array.isArray(dados.ferramentas)
-            ? dados.ferramentas.filter((f) => f?.servidor === "voz" && f.nome === "delegar")
+            ? dados.ferramentas.filter((f) => f?.servidor === "agente" && f.nome === "delegar")
             : [];
           if (!delegacoes.length || delegacoes.some((f) => f.ok === true)) {
             acompanharFecho(conversaAtual, dados.tarefa_id);

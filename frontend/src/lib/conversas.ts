@@ -16,6 +16,8 @@ export type ConversaMeta = {
 
 export type ListaConversas = { conversas: ConversaMeta[]; contagem: { ativas: number; arquivadas: number } };
 
+export type FechosDaConversa = { depois_de: string | null; pendentes: string[] };
+
 export type MensagemServidor = {
   id: number;
   papel: "user" | "assistant" | string;
@@ -57,9 +59,9 @@ export async function criarConversa(memoria: string, tenant?: string, titulo = "
 
 export async function abrirConversa(
   id: number,
-  opts: { tenant?: string; limit?: number } = {},
-): Promise<{ conversa: ConversaMeta; mensagens: MensagemServidor[] }> {
-  const q = qs({ ...(opts.tenant ? { tenant: opts.tenant } : {}), ...(opts.limit ? { limit: opts.limit } : {}) });
+  opts: { tenant?: string; limit?: number; incluirFechos?: boolean } = {},
+): Promise<{ conversa: ConversaMeta; mensagens: MensagemServidor[]; fechos?: FechosDaConversa }> {
+  const q = qs({ tenant: opts.tenant, limit: opts.limit, fechos: opts.incluirFechos ? "1" : undefined });
   return get(`/conversas/${id}${q ? "?" + q : ""}`);
 }
 

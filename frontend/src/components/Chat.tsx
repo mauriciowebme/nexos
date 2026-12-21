@@ -1,9 +1,9 @@
 import { Fragment, useCallback, useEffect, useRef, useState } from "react";
-import { ApiErro, blobUrl, get, getStream, post, postStream, qs, subirAnexo, cortarStreams, temFluxoAssistindo } from "../services/api";
+import { api, ApiErro, blobUrl, get, getStream, post, postStream, qs, subirAnexo, cortarStreams, temFluxoAssistindo } from "../services/api";
 import { useToast } from "./Toast";
 import { mdParaHtml } from "../lib/md";
 import { TelaGerada } from "./TelaGerada";
-import { abrirConversa } from "../lib/conversas";
+import { abrirConversa, type FechosDaConversa } from "../lib/conversas";
 import { useModoConversa } from "../hooks/useModoConversa";
 import {
   apararAteSid,
@@ -135,7 +135,24 @@ function MedidorContexto({ ctx }: { ctx: RetratoContexto }) {
 }
 
 /** linha de status da tarefa viva (GET /chat/tarefas e GET /chat/tarefa/:id) */
-type TarefaStatus = { id: string; pergunta?: string; status: string; parcial: string; ferramentas?: unknown[]; telas?: unknown[]; aviso?: string | null; conversa_id?: number | null };
+type TarefaStatus = { id: string; pergunta?: string; status: string; parcial: string; ferramentas?: unknown[]; telas?: unknown[]; aviso?: string | null; conversa_id?: number | null; tarefa_id?: string | null };
+
+type FechoTexto = { estado: "aguardando" | "pronto" | "erro"; tarefa_id: string | null };
+type FilaFechosTexto = {
+  id: number;
+  chave: string;
+  origem: string;
+  escopo: string;
+  cursor: string | null;
+  pendentes: Set<string>;
+  vistos: Set<string>;
+};
+
+const INTERVALO_FECHO_TEXTO = 1500;
+
+function ehDelegacao(f: Pick<FerramentaLinha, "servidor" | "nome"> | null | undefined): boolean {
+  return f?.servidor === "agente" && f.nome === "delegar";
+}
 
 /** v3.3: lê o stream de uma tarefa no servidor, RELIGANDO em queda de rede (até 3×, backoff).
  *  Queda de conexão ≠ falha: a tarefa vive no servidor; se o stream quebrar, consulta o
@@ -175,7 +192,10 @@ async function bombearTarefa(
         /* servidor inacessível também: tratar como rodando e tentar de novo */
       }
       if (t && t.status !== "rodando") {
-        if (t.status === "terminou") return { resposta: t.parcial, ferramentas: t.ferramentas ?? [], telas: t.telas ?? [], aviso: t.aviso ?? null, conversa_id: t.conversa_id };
+        if (t.status === "terminou") return {
+          resposta: t.parcial, ferramentas: t.ferramentas ?? [], telas: t.telas ?? [], aviso: t.aviso ?? null,
+          conversa_id: t.conversa_id, tarefa_id: t.tarefa_id,
+        };
         throw new ApiErro(0, t.aviso || "a tarefa falhou");
       }
       /* servidor respondeu o status (ou o stream entregou vida) = conexão saudável:
@@ -225,6 +245,10 @@ const EXEMPLOS_VAZIO: ExemploCartao[] = [
    tela (o jeito do IA_GO, que tem mapa de rótulos). Ferramenta de servidor externo mantém o
    nome que o servidor deu — inventar rótulo alheio seria mentira. */
 const ROTULOS_FERRAMENTA: Record<string, string> = {
+  delegar: "ao subagente",
+  subagente_status: "o subagente",
+  subagente_cancelar: "o subagente",
+  subagente_remover: "da fila",
   health: "a saúde do servidor",
   gerir_habilidades: "as habilidades da conta",
   ler_habilidade: "a habilidade",
@@ -280,6 +304,10 @@ const ROTULOS_FERRAMENTA: Record<string, string> = {
 /* v3.41 — o verbo diz o que a ferramenta FAZ. "Consultando" em tudo era mentira em
    escrever_arquivo, rodar_comando e nas de apagar. */
 const VERBO_FERRAMENTA: Record<string, string> = {
+  delegar: "Passando",
+  subagente_status: "Vendo",
+  subagente_cancelar: "Cancelando",
+  subagente_remover: "Removendo",
   escrever_arquivo: "Escrevendo", editar_no_local: "Editando", edit_doc: "Editando",
   upload_file: "Enviando", ingest: "Ingerindo", create_gaveta: "Criando",
   criar_usuario: "Criando", gerar_pareamento: "Gerando",
@@ -301,8 +329,17 @@ function verboFerramenta(nome: string): string {
 
 function rotuloFerramenta(s: { servidor: string; nome: string }): string {
   const interno = s.servidor === "nexos" || s.servidor === "minirag" || s.servidor === "?";
-  if (interno && ROTULOS_FERRAMENTA[s.nome]) return ROTULOS_FERRAMENTA[s.nome];
+  if ((interno || s.servidor === "agente") && ROTULOS_FERRAMENTA[s.nome]) return ROTULOS_FERRAMENTA[s.nome];
   return interno ? s.nome : `${s.servidor} · ${s.nome}`;
+}
+
+function rotuloChipFerramenta(f: FerramentaLinha, detalhe = false): string {
+  if (f.servidor === "agente" && ROTULOS_FERRAMENTA[f.nome]) {
+    return `${verboFerramenta(f.nome)} ${rotuloFerramenta(f)}`;
+  }
+  const interno = f.servidor === "nexos" || f.servidor === "minirag";
+  if (detalhe) return `${interno ? "Nexos" : f.servidor} · ${f.nome}`;
+  return interno ? f.nome : `${f.servidor}·${f.nome}`;
 }
 
 /** O rastro do turno: a trilha do que aconteceu, na ordem, dentro da mesma bolha — o jeito
@@ -811,6 +848,94 @@ export function Chat({
      onde o contexto da conversa passou a ser mostrado). O Chat recebe provider por props. */
 
   const [fechoPendente, setFechoPendente] = useState<{ id: number; escopo: string } | null>(null);
+  const aoFechar = useCallback((id: number, escopoFecho: string) => {
+    setFechoPendente({ id, escopo: escopoFecho });
+    fimRef.current();
+  }, []);
+
+  const selecaoFechos = useRef({ chave, escopo: chaveRascunho, tenant: escopo.tenant });
+  selecaoFechos.current = { chave, escopo: chaveRascunho, tenant: escopo.tenant };
+  const filaFechosRef = useRef<FilaFechosTexto | null>(null);
+  const [filaFechosTexto, setFilaFechosTexto] = useState<FilaFechosTexto | null>(null);
+
+  const prepararFechosTexto = useCallback((origem: string, id: number, fechos: FechosDaConversa) => {
+    const selecao = selecaoFechos.current;
+    if (origem !== selecao.chave) return;
+    const chaveDaFila = chaveConversa(selecao.tenant, `c${id}`);
+    const atual = filaFechosRef.current;
+    const fila = atual?.chave === chaveDaFila && atual.escopo === selecao.escopo ? atual : {
+      id, chave: chaveDaFila, origem, escopo: selecao.escopo, cursor: fechos.depois_de,
+      pendentes: new Set<string>(), vistos: new Set<string>(),
+    };
+    const vazia = fila.pendentes.size === 0;
+    for (const tarefa of fechos.pendentes) {
+      if (tarefa !== fila.cursor && !fila.vistos.has(tarefa)) fila.pendentes.add(tarefa);
+    }
+    if (vazia && fila.pendentes.size) {
+      // Uma nova referência volta a ligar a consulta quando a fila estava vazia.
+      filaFechosRef.current = { ...fila };
+      setFilaFechosTexto(filaFechosRef.current);
+    } else {
+      filaFechosRef.current = fila;
+    }
+  }, []);
+
+  const acompanharTurnoTexto = useCallback((origem: string, dados: Record<string, unknown> | null) => {
+    if (typeof dados?.conversa_id !== "number" || typeof dados.tarefa_id !== "string" ||
+      !Array.isArray(dados.ferramentas)) return;
+    const delegacoes = dados.ferramentas.filter(ehDelegacao);
+    if (delegacoes.some((f) => f.ok === false) || !delegacoes.some((f) => f.ok === true)) return;
+    prepararFechosTexto(origem, dados.conversa_id, { depois_de: null, pendentes: [dados.tarefa_id] });
+  }, [prepararFechosTexto]);
+
+  useEffect(() => {
+    const fila = filaFechosTexto;
+    if (!fila || fila.escopo !== chaveRascunho || (conversaId ? fila.chave !== chave : fila.origem !== chave)) return;
+    const controle = new AbortController();
+    const vigente = () => !controle.signal.aborted && filaFechosRef.current === fila &&
+      selecaoFechos.current.chave === chave && selecaoFechos.current.escopo === chaveRascunho;
+    let timer: number | undefined;
+
+    const consultar = async () => {
+      if (!vigente() || !fila.pendentes.size) return;
+      const solicitadas = [...fila.pendentes];
+      try {
+        const fecho = await api<FechoTexto>("/chat/voz/fecho?" + qs({
+          conversa_id: fila.id, depois_de: fila.cursor, tenant: tenantParam,
+        }), { signal: controle.signal });
+        if (!vigente()) return;
+        const tarefa = fecho.tarefa_id;
+        if (!tarefa) {
+          // A fila já passou por esses ids. Preserve pedidos registrados durante esta consulta.
+          for (const id of solicitadas) {
+            fila.pendentes.delete(id);
+            fila.vistos.add(id);
+          }
+        } else if (tarefa !== fila.cursor && (fecho.estado === "pronto" || fecho.estado === "erro")) {
+          fila.cursor = tarefa;
+          fila.vistos.add(tarefa);
+          if (fila.pendentes.delete(tarefa)) aoFechar(fila.id, fila.escopo);
+        }
+      } catch (e) {
+        if (!vigente()) return;
+        if (e instanceof ApiErro && e.status === 404 && fila.cursor) {
+          // Um reinício pode expirar o registro do cursor.
+          fila.cursor = null;
+        } else if (e instanceof ApiErro && [401, 403, 404, 422].includes(e.status)) {
+          fila.pendentes.clear();
+          return;
+        }
+      }
+      if (fila.pendentes.size) timer = window.setTimeout(() => void consultar(), INTERVALO_FECHO_TEXTO);
+    };
+
+    void consultar();
+    return () => {
+      controle.abort();
+      window.clearTimeout(timer);
+    };
+  }, [aoFechar, chave, chaveRascunho, conversaId, filaFechosTexto, tenantParam]);
+
   const consultaHistorico = useRef(0);
   const carregarHistorico = useCallback(async (vigente: () => boolean, aposFecho?: () => void) => {
     const consulta = ++consultaHistorico.current;
@@ -821,7 +946,8 @@ export function Chat({
       let h: ChatHistorico;
       if (conversaId) {
         try {
-          const r = await abrirConversa(conversaId, { tenant: tenantParam, limit: 200 });
+          const r = await abrirConversa(conversaId, { tenant: tenantParam, limit: 200, incluirFechos: !aposFecho });
+          if (vigente() && r.fechos) prepararFechosTexto(chave, conversaId, r.fechos);
           if (!ativa()) return;
           h = { tenant: escopo.tenant, memoria, mensagens: r.mensagens as unknown as ChatHistorico["mensagens"] };
           setCompactadoAte(r.conversa.compactado_ate ?? null);
@@ -870,6 +996,7 @@ export function Chat({
           ...(m.modelo ? { modelo: String(m.modelo) } : {}),
           /* v3.23: o card da tela gerada volta ao reabrir a conversa */
           ...(Array.isArray(m.telas) && m.telas.length ? { telas: m.telas } : {}),
+          ...(Array.isArray(m.anexos) && m.anexos.length ? { anexos: m.anexos } : {}),
         });
       }
       semear(chave, linhas);
@@ -897,13 +1024,17 @@ export function Chat({
         void reativar(
           chave,
           { id: String(viva.id), pergunta: String(viva.pergunta ?? ""), parcial: String(viva.parcial ?? ""), conversaId },
-          (id, ev) => bombearTarefa(id, ev, tenantParam),
+          async (id, ev) => {
+            const dados = await bombearTarefa(id, ev, tenantParam);
+            acompanharTurnoTexto(chave, dados);
+            return dados;
+          },
         );
       }
     } catch {
       /* servidor antigo ou rede caída agora: nada a readotar */
     }
-  }, [chave, memoria, tenantParam, conversaId, escopo.tenant, toast]);
+  }, [chave, memoria, tenantParam, conversaId, escopo.tenant, toast, prepararFechosTexto, acompanharTurnoTexto]);
 
   useEffect(() => {
     let vigente = true;
@@ -1172,6 +1303,7 @@ export function Chat({
         if (idTarefa) dados = await bombearTarefa(idTarefa, onEvent, pedido.tenant);
       }
       const d = (dados ?? {}) as Record<string, unknown>;
+      if (!pedido.voz && chaveDoTurno) acompanharTurnoTexto(chaveDoTurno, d);
       /* v3.81: o turno gravou (a conversa pode ter nascido agora) — a lista lateral atualiza */
       if (d.resposta || d.conversa_id) fimRef.current();
       const aviso = textoCompacto(d.compactacao as Compactacao | undefined);
@@ -1179,7 +1311,7 @@ export function Chat({
       if (d.resposta) vivoRef.current();
       return d;
     },
-    [],
+    [acompanharTurnoTexto],
   );
 
   const modoConversa = useModoConversa({
@@ -1189,10 +1321,7 @@ export function Chat({
     enviar: (comando, aoTerminar) => {
       enviarNaConversa(chave, comando, memoria, tenantParam, transportar, undefined, undefined, { voz: true, aoTerminar });
     },
-    aoFechar: (id) => {
-      setFechoPendente({ id, escopo: chaveRascunho });
-      fimRef.current();
-    },
+    aoFechar: (id) => aoFechar(id, chaveRascunho),
   });
 
   /* a pílula de escrita acompanha o texto digitado (até ~5 linhas) em vez de esconder o
@@ -1801,12 +1930,12 @@ export function Chat({
                 <details className="fontes" open={false}>
                   <summary className="fonte">
                     ferramentas chamadas · {m.ferramentas.length} (
-                    {m.ferramentas.map((f) => (f.servidor === "nexos" || f.servidor === "minirag" ? "" : f.servidor + "·") + f.nome).join(", ")})
+                    {m.ferramentas.map((f) => rotuloChipFerramenta(f)).join(", ")})
                   </summary>
                   {m.ferramentas.map((f, j) => (
                     <div className="fonte" key={j}>
                       <b>
-                        {f.servidor === "nexos" || f.servidor === "minirag" ? "Nexos" : f.servidor} · {f.nome}
+                        {rotuloChipFerramenta(f, true)}
                       </b>{" "}
                       {f.ok ? "✓" : "✕"} · {f.ms} ms
                       <div className="mono break-all">{JSON.stringify(f.args)}</div>
