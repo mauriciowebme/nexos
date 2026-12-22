@@ -850,12 +850,11 @@
   .msg-ia .md.fala {
     @apply whitespace-normal border-l-2 border-borda pl-2 text-[12.5px] text-txt2 opacity-90;
   }
-  /* v3.116: o resumo que acompanha a resposta — embaixo do texto, discreto */
+  /* v3.116.2: o resumo fecha a resposta como a própria conclusão — mesmo corpo do texto
+     da resposta, sem barra lateral nem letra menor (o dono viu no bloco antigo o visual
+     do rastro: barra à esquerda + cinza apagado) */
   .msg-ia .chat-resumo {
-    @apply mt-2.5 whitespace-normal border-l-2 border-borda pl-2 text-[12.5px] text-txt3;
-  }
-  .msg-ia .chat-resumo b {
-    @apply font-semibold text-txt2;
+    @apply mt-3 whitespace-normal;
   }
   .msg-ia .md > *:first-child {
     @apply mt-0;

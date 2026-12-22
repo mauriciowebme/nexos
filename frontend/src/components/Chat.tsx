@@ -1874,9 +1874,11 @@ export function Chat({
                     <div className={(m.escrevendo ? "md vivo" : "md") + (m.fala ? " fala" : "")} dangerouslySetInnerHTML={{ __html: mdParaHtml(m.texto) }} />
                   )}
                   {m.resumoVoz && !m.escrevendo && (
-                    /* v3.116: o resumo que acompanha a resposta (na voz, é o que é falado) */
+                    /* v3.116.2: o resumo fecha a mensagem como a própria conclusão — texto
+                       corrido, sem rótulo e sem barra lateral (o dono, 22/12, viu nele o
+                       visual do rastro e pediu "tipo a conclusão ... simples assim") */
                     <div className="chat-resumo" id={`chatResumo-${m.id}`}>
-                      <b>Resumo:</b> {m.resumoVoz}
+                      {m.resumoVoz}
                     </div>
                   )}
                 </>

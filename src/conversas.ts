@@ -172,7 +172,7 @@ export async function verConversa(
     anexos: m.anexos ?? [],
     /* v3.113: liga o fecho à tarefa do subagente (o teste e a tela acham a mensagem pelo id) */
     tarefa_subagente_id: m.tarefa_subagente_id ?? null,
-    /* v3.116: o resumo que acompanha a resposta (linha "Resumo:" na tela; na voz, o que é falado) */
+    /* v3.116: o resumo que fecha a resposta (parágrafo final na tela; na voz, o que é falado) */
     resumo_voz: m.resumo_voz ?? null,
     quando: m.criado_em,
   }));
