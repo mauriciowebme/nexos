@@ -30,6 +30,11 @@ const LIMITE_FECHO = 5 * 60 * 1000;
    janela fechou = a palavra de ativação volta a ser exigida. Ligar o modo conversa
    também abre a janela: a primeira fala já entra sem chamar (v3.116.4). */
 const JANELA_CONVERSA = 45_000;
+/* v3.116.5 (dono, 22/12): dois limiares de voz para o separador de falas — o de sempre
+   para ouvir a pessoa; e um mais alto enquanto ELE fala, para o eco do aparelho não
+   disparar o barge-in (a pessoa falando mais forte por cima continua entrando). */
+const LIMIAR_VOZ = 0.012;
+const LIMIAR_BARGE = 0.05;
 /* Fala que termina num conector ("qual é a previsão de") fica retida este tempo
    esperando a continuação, em vez de virar dois comandos. */
 const JUNTA_ESPERA = 1500;
@@ -116,15 +121,17 @@ export function useModoConversa({ conversaId, escopo, tenant, enviar, aoFechar }
       trechos?.limpar();
     }
 
+    /* v3.116.5: o microfone fica ligado enquanto o modo está ligado — também durante a
+       transcrição e a fala dele (barge-in). Só a saída do modo desliga a captura. */
     function iniciarMicrofone() {
-      if (!escutaAtiva || !microfone || pedidoStt || falaAtual || filaFalas.length) return;
+      if (!escutaAtiva || !microfone || capturando) return;
       capturando = true;
       microfone.ativar(true);
     }
 
     function agendarEscuta() {
       window.clearTimeout(reinicio);
-      if (escutaAtiva && !pedidoStt && !falaAtual && !filaFalas.length) {
+      if (escutaAtiva && !capturando) {
         reinicio = window.setTimeout(iniciarMicrofone, 250);
       }
     }
@@ -160,6 +167,8 @@ export function useModoConversa({ conversaId, escopo, tenant, enviar, aoFechar }
       if (ativou) limparRetida();
       const comando = ativou ? limpo.replace(ATIVACAO, "").trim() : limpo;
       if (!comando) return;
+      /* v3.116.5: texto aceito enquanto ele ainda fala = barge-in (corta a fala). */
+      if (falaAtual || filaFalas.length) pararFala();
 
       if (retida && Date.now() >= retida.ate) enviarRetida();
       const combinado = retida ? `${retida.texto} ${comando}` : comando;
@@ -176,10 +185,13 @@ export function useModoConversa({ conversaId, escopo, tenant, enviar, aoFechar }
     }
 
     /* O microfone segue ligado durante a transcrição: a fala que terminar nesse meio
-       entra na fila e é transcrita em seguida, sem se perder. */
+       entra na fila e é transcrita em seguida, sem se perder.
+       v3.116.5: e se a pessoa falar por cima da resposta dele, a fala é cortada e o que
+       ela disse vira o próximo comando (barge-in) — antes a fila era jogada fora. */
     function receberFala(wav: string) {
+      if (falaAtual || filaFalas.length) pararFala();
       if (pedidoStt) {
-        if (filaStt.length < 4) filaStt.push(wav);
+        if (filaStt.length < 8) filaStt.push(wav);
         return;
       }
       void transcrever(wav);
@@ -205,10 +217,11 @@ export function useModoConversa({ conversaId, escopo, tenant, enviar, aoFechar }
         if (pedidoStt === pedido) {
           pedidoStt = undefined;
           const proximo = filaStt.shift();
-          if (proximo && escutaAtiva && !falaAtual && !filaFalas.length) {
+          /* v3.116.5: a fila não é mais descartada — se agora ele está falando, a
+             transcrição seguinte volta quando a fala terminar (`seguirFilaStt`). */
+          if (proximo && escutaAtiva) {
             void transcrever(proximo);
           } else {
-            filaStt.length = 0;
             setTranscrevendo(false);
             agendarEscuta();
           }
@@ -216,13 +229,23 @@ export function useModoConversa({ conversaId, escopo, tenant, enviar, aoFechar }
       }
     }
 
+    /* v3.116.5: retoma a fila de áudio já capturado — chamada quando a fala dele termina
+       ou é interrompida (antes a fila era simplesmente jogada fora). */
+    function seguirFilaStt() {
+      if (!escutaAtiva || pedidoStt || falaAtual || filaFalas.length) return;
+      const proximo = filaStt.shift();
+      if (proximo) void transcrever(proximo);
+    }
+
     async function tocarProxima() {
       if (falaAtual) return;
       const texto = filaFalas.shift();
       if (texto === undefined) {
         setFalando(false);
+        trechos?.definirLimiar(LIMIAR_VOZ);
         if (escutaAtiva) abrirJanela();
         agendarEscuta();
+        seguirFilaStt();
         return;
       }
       const fala: Fala = { pedido: new AbortController() };
@@ -265,15 +288,9 @@ export function useModoConversa({ conversaId, escopo, tenant, enviar, aoFechar }
       filaFalas.push(...partes);
       setErroFala("");
       setFalando(true);
-      // A resposta dele interrompe a escuta: descarta transcrição em curso e a fila.
-      filaStt.length = 0;
-      if (pedidoStt) {
-        const pendente = pedidoStt;
-        pedidoStt = undefined;
-        pendente.abort();
-        setTranscrevendo(false);
-      }
-      pausarMicrofone();
+      /* v3.116.5: a resposta NÃO desliga a escuta nem joga fora a fila — a pessoa pode
+         falar por cima (barge-in); o limiar sobe para o eco do aparelho não disparar. */
+      trechos?.definirLimiar(LIMIAR_BARGE);
       void tocarProxima();
     }
 
@@ -296,8 +313,10 @@ export function useModoConversa({ conversaId, escopo, tenant, enviar, aoFechar }
       if (!falaAtual && !filaFalas.length) return;
       cancelarFalas();
       setFalando(false);
+      trechos?.definirLimiar(LIMIAR_VOZ);
       if (escutaAtiva) abrirJanela();
       agendarEscuta();
+      seguirFilaStt();
     }
 
     function pararFecho() {
@@ -456,7 +475,7 @@ export function useModoConversa({ conversaId, escopo, tenant, enviar, aoFechar }
         const audio = new AudioContext();
         contexto = audio;
         if (audio.state !== "running") void audio.resume().catch(() => undefined);
-        const separador = separarFalas(audio.sampleRate, receberFala);
+        const separador = separarFalas(audio.sampleRate, receberFala, LIMIAR_VOZ);
         const captura = await abrirMicrofone(audio, (amostras) => {
           if (capturando) separador.receber(amostras);
         }, pedido.signal);

@@ -42,7 +42,8 @@ export async function abrirMicrofone(
   }
 }
 
-export function separarFalas(taxa: number, enviar: (wav: string) => void) {
+export function separarFalas(taxa: number, enviar: (wav: string) => void, limiarInicial = 0.012) {
+  let limiar = limiarInicial;
   let blocos: Float32Array[] = [];
   let falando = false;
   let silencio = 0;
@@ -57,7 +58,7 @@ export function separarFalas(taxa: number, enviar: (wav: string) => void) {
 
   function receber(bloco: Float32Array) {
     const energia = bloco.reduce((soma, amostra) => soma + amostra * amostra, 0) / bloco.length;
-    const temSom = energia >= 0.012 ** 2;
+    const temSom = energia >= limiar * limiar;
     blocos.push(bloco);
     if (!falando && !temSom) {
       if (blocos.length > QUADROS_ANTES_DA_FALA) blocos.shift();
@@ -78,7 +79,15 @@ export function separarFalas(taxa: number, enviar: (wav: string) => void) {
     enviar(wavBase64(pcm, taxa));
   }
 
-  return { receber, limpar };
+  return {
+    receber,
+    limpar,
+    /* v3.116.5: limiar ajustável em tempo de execução — durante a fala dele a escuta
+       exige voz mais forte (barge-in sem o eco do próprio aparelho disparar). */
+    definirLimiar(novo: number) {
+      limiar = novo;
+    },
+  };
 }
 
 function wavBase64(pcm: Float32Array, taxa: number): string {
