@@ -41,7 +41,7 @@ export const TETO_SANDBOX_SEG = int("NEXOS_SANDBOX_TETO_SEG", 120);
 export const TETO_SANDBOX_MEM_MB = int("NEXOS_SANDBOX_MEM_MB", 512);
 
 export const CONFIG = {
-  versao: "3.116.6",
+  versao: "3.116.7",
   /* Versão do CLIENTE de máquina, separada da versão do produto de caso pensado (v3.100).
    * O auto-update do cliente obedece a ESTE número, não ao `versao` acima: cada release
    * do produto entrava no exe e fazia toda máquina baixá-lo. Medido no `git log`: das 168
@@ -76,6 +76,10 @@ export const CONFIG = {
 
   maxContentChars: int("NEXOS_MAX_CONTENT_CHARS", 500_000),
   maxQueryChars: int("NEXOS_MAX_QUERY_CHARS", 2_000),
+  /* v3.117: a instrução que o principal escreve para o subagente não tem o tamanho da
+     pergunta do chat — ela leva o pedido e o contexto necessário. Teto próprio, bem
+     maior; a pergunta digitada continua limitada por maxQueryChars. */
+  maxInstrucaoChars: int("NEXOS_MAX_INSTRUCAO_CHARS", 100_000),
   maxChunksTenant: int("NEXOS_MAX_CHUNKS_TENANT", 10_000),
 
   decayAtivo: bool("NEXOS_DECAY_ATIVO", true),

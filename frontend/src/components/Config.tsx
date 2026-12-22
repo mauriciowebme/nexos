@@ -589,7 +589,7 @@ function Comportamento({ operador, tenant }: { operador: boolean; tenant: string
               disabled={!operador}
               onChange={(e) => setRodadas(e.target.value)}
             />
-            <span className="dica mt-1 block">0 = nunca chamar ferramenta (0 a 60; padrão 5)</span>
+            <span className="dica mt-1 block">0 = nunca chamar ferramenta (0 a 500; padrão 5)</span>
           </label>
           <label className="rotulo m-0">
             memória da conversa (mensagens)
@@ -1169,6 +1169,7 @@ function Limites() {
               virava cartão com os números soltos, sem dizer de que limite era cada um */}
           <tr><td data-rot="limite">Tamanho de um documento</td><td data-rot="valor"><b>{l.max_content_chars.toLocaleString("pt-BR")}</b> caracteres</td></tr>
           <tr><td data-rot="limite">Tamanho da pergunta</td><td data-rot="valor"><b>{l.max_query_chars.toLocaleString("pt-BR")}</b> caracteres</td></tr>
+          <tr><td data-rot="limite">Tamanho da instrução delegada</td><td data-rot="valor"><b>{(l.max_instrucao_chars ?? 0).toLocaleString("pt-BR")}</b> caracteres</td></tr>
           <tr><td data-rot="limite">Trechos por usuário (cota)</td><td data-rot="valor"><b>{l.max_chunks_tenant.toLocaleString("pt-BR")}</b></td></tr>
           <tr><td data-rot="limite">Trechos por busca (padrão)</td><td data-rot="valor"><b>{l.top_k}</b></td></tr>
           <tr><td data-rot="limite">Similaridade mínima</td><td data-rot="valor"><b>{l.min_score}</b></td></tr>

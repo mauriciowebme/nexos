@@ -113,6 +113,7 @@ export async function configPublica() {
     limites: {
       max_content_chars: CONFIG.maxContentChars,
       max_query_chars: CONFIG.maxQueryChars,
+      max_instrucao_chars: CONFIG.maxInstrucaoChars,
       max_chunks_tenant: CONFIG.maxChunksTenant,
       top_k: CONFIG.topK,
       min_score: CONFIG.minScore,

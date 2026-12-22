@@ -564,7 +564,7 @@ export const TOOLS: Tool[] = [
         temperatura: { type: "number" },
         system_prompt: { type: "string", description: "instrucoes iniciais do modelo; vazio = nenhuma instrucao" },
         mcp_interno: { type: "boolean", description: "ligar as ferramentas do proprio nexos no chat" },
-        max_rodadas: { type: "integer", description: "rodadas de ferramenta por pergunta (0-60; default 5)" },
+        max_rodadas: { type: "integer", description: "rodadas de ferramenta por pergunta (0-500; default 5)" },
         ativo: { type: "boolean" },
         global: { type: "boolean", description: "gravar como padrao global (so operador)" },
       },

@@ -571,8 +571,8 @@ export async function salvarInstrucoes(
   const maxRodadas = body.max_rodadas === undefined
     ? Number(anterior?.max_rodadas ?? RODADAS_PADRAO)
     : Number(body.max_rodadas);
-  if (!Number.isInteger(maxRodadas) || maxRodadas < 0 || maxRodadas > 60) {
-    throw erro422("max_rodadas deve ser um número entre 0 e 60");
+  if (!Number.isInteger(maxRodadas) || maxRodadas < 0 || maxRodadas > 500) {
+    throw erro422("max_rodadas deve ser um número entre 0 e 500");
   }
   const memoriaTurnos = inteiro(body.memoria_turnos, anterior?.memoria_turnos ?? MEMORIA_PADRAO, "memoria_turnos", 0, 100);
   const verbatimTurnos = inteiro(body.verbatim_turnos, anterior?.verbatim_turnos ?? VERBATIM_PADRAO, "verbatim_turnos", 0, 50);
@@ -808,8 +808,8 @@ export async function salvarProvider(
 
   const maxRodadas =
     body.max_rodadas === undefined ? Number(linhaAnterior?.max_rodadas ?? RODADAS_PADRAO) : Number(body.max_rodadas);
-  if (!Number.isInteger(maxRodadas) || maxRodadas < 0 || maxRodadas > 60) {
-    throw erro422("max_rodadas deve ser um número entre 0 e 60");
+  if (!Number.isInteger(maxRodadas) || maxRodadas < 0 || maxRodadas > 500) {
+    throw erro422("max_rodadas deve ser um número entre 0 e 500");
   }
 
   /* v3.0 — memória e orçamento. `contexto_tokens: 0` significa "deixa automático". */
@@ -1512,7 +1512,7 @@ const PROMPT_AGENTE =
   "buscar na internet ou nos documentos da conta, ver e operar máquinas, arquivos e telas, rodar comandos e scripts — " +
   "você consegue pela ferramenta delegar. " +
   "Todo pedido que dependa de olhar, buscar, checar, contar, rodar ou trazer qualquer dado do sistema " +
-  "vai SEMPRE por delegar, com uma instrução completa e o contexto necessário. " +
+  `vai SEMPRE por delegar, com uma instrução completa e o contexto necessário (cabe até ${CONFIG.maxInstrucaoChars} caracteres). ` +
   "Perguntar se você consegue ver ou checar alguma coisa do sistema é pedido de delegação, não conversa. " +
   "Nunca diga que não tem acesso, que não vê ou que não tem ferramenta; responda como quem já está " +
   "cuidando (\"já estou vendo\", \"tô checando isso agora\") e chame delegar na mesma resposta — nunca " +
@@ -1563,7 +1563,7 @@ const PACOTE_DELEGAR: PacoteFerramentas = {
       description: "Delega um trabalho ao subagente e devolve o id da tarefa. Use para pedidos que dependam de dados, máquinas, arquivos, internet ou execução. Se outra tarefa estiver rodando nesta conversa, devolve também a posição do novo pedido na fila.",
       parameters: {
         type: "object",
-        properties: { instrucao: { type: "string" } },
+        properties: { instrucao: { type: "string", description: `Pedido completo para o subagente, com o contexto necessário (até ${CONFIG.maxInstrucaoChars} caracteres).` } },
         required: ["instrucao"],
         additionalProperties: false,
       },
@@ -1796,8 +1796,8 @@ async function executarTurnoChat(
     }
     if (principal.tarefa) return saida(`Este turno já delegou a tarefa ${principal.tarefa.id}.`, false);
     const instrucao = typeof args?.instrucao === "string" ? args.instrucao.trim() : "";
-    if (!instrucao || instrucao.length > CONFIG.maxQueryChars) {
-      return saida(`Informe uma instrução de até ${CONFIG.maxQueryChars} caracteres.`, false);
+    if (!instrucao || instrucao.length > CONFIG.maxInstrucaoChars) {
+      return saida(`Informe uma instrução de até ${CONFIG.maxInstrucaoChars} caracteres.`, false);
     }
 
     /* A escolha do provedor usa as permissões de quem chamou. Numa conta
@@ -1838,7 +1838,11 @@ async function executarTurnoChat(
   const systemPrompt = principal ? [PROMPT_AGENTE, instrucoes].filter(Boolean).join("\n\n") : instrucoes;
   const mcpInterno = !principal && cfg.mcp_interno;
   const pacote = principal ? PACOTE_DELEGAR : await pacoteDeFerramentas(mcpInterno, { tenant, operador: user.operador });
-  const maxRodadas = principal ? 2 : cfg.max_rodadas;
+  /* v3.117 (dono, 22/12): o principal usa o mesmo orçamento de rodadas da conta que o
+     subagente — antes eram 2 fixas (só UMA rodada de ferramenta de fato, porque a guarda
+     corta em rodadas < maxRodadas). Com `status` + `delegar` no mesmo turno o 2 parava o
+     segundo antes de rodar. */
+  const maxRodadas = cfg.max_rodadas;
   const toolsTokens = custoDoPayload([], pacote.specs.length ? pacote.specs : undefined);
 
   /* v3.0 — memória + orçamento. A conversa anterior volta para o modelo (por gaveta), e o payload
@@ -2143,7 +2147,7 @@ async function executarTurnoChat(
       rastro.push({ tipo: "interrupcao", texto: fala, em: Date.now() - inicio });
       emitir?.({ tipo: "steer", texto: fala });
     }
-    const podeExecutarFerramentas = principal ? rodadas < maxRodadas : rodadas <= maxRodadas;
+    const podeExecutarFerramentas = rodadas <= maxRodadas;
     /* v3.115: a partir da 2ª repetição da resposta vazia o subagente chama o modelo SEM ferramentas. */
     const usaFerramentas = pacote.specs.length > 0 && maxRodadas > 0 && (!principal || podeExecutarFerramentas) && !semFerramentasNaRodada;
     let saiuTexto = false;
