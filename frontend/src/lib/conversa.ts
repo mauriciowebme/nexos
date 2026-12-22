@@ -123,7 +123,7 @@ export type Linha = {
   modelo?: string;
   /** v3.23: telas geradas neste turno (cards com preview funcional) */
   telas?: Tela[];
-  /** v3.116: resumo que fecha a resposta (parágrafo final na tela; na voz, o que é falado) */
+  /** v3.116: resumo que fecha a resposta (no fim da resposta, com o rótulo "Resumo:"; na voz, o que é falado) */
   resumoVoz?: string;
   /** v3.44: arquivos/prints que as ferramentas trouxeram neste turno */
   anexos?: AnexoArquivo[];
