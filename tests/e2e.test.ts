@@ -8855,7 +8855,7 @@ await bloco(t, "v3.6: máquinas por usuário — hub WS, pareamento, run, escopo
         const resultados = j.messages.filter(m => m.role === "tool").map(m => m.content);
         const sistema0 = j.messages.find(m => m.role === "system")?.content || "";
         /* v3.116: o resumo que acompanha a resposta final é uma chamada à parte — não é turno do agente */
-        if (sistema0.startsWith("Resuma para ser falado em voz alta")) {
+        if (sistema0.startsWith("Fale à pessoa como se você mesmo estivesse respondendo")) {
           return json(res, { choices: [{ message: { role: "assistant", content: "Resumo do turno." } }] });
         }
         pedidos.push({ nomes, pergunta, resultados, stream: j.stream, sistema: sistema0 });
@@ -9414,7 +9414,7 @@ await bloco(t, "v3.6: máquinas por usuário — hub WS, pareamento, run, escopo
         if (fecho) return responder("Fecho: " + fecho.resultado);
         /* v3.116: o resumo que acompanha a resposta final é uma chamada à parte — não é turno do agente */
         const sistemaV3116 = String((mensagens[0] && mensagens[0].content) || "");
-        if (sistemaV3116.startsWith("Resuma para ser falado em voz alta")) return responder("Resumo do turno.");
+        if (sistemaV3116.startsWith("Fale à pessoa como se você mesmo estivesse respondendo")) return responder("Resumo do turno.");
         const resultados = mensagens.filter(m => m.role === "tool").map(m => m.content);
         pedidos.push({ nomes: nomesTools, mensagens, tools: j.tools, pergunta, resultados });
         if (principal) {
@@ -10449,7 +10449,7 @@ await bloco(t, "v3.6: máquinas por usuário — hub WS, pareamento, run, escopo
         const sistema = String((mensagens[0] && mensagens[0].content) || "");
         const pergunta = String((mensagens.filter(m => m.role === "user").at(-1) || {}).content || "");
         const temFerramentas = (j.tools || []).length > 0;
-        if (sistema.startsWith("Resuma para ser falado em voz alta")) {
+        if (sistema.startsWith("Fale à pessoa como se você mesmo estivesse respondendo")) {
           pedidos.push({ tipo: "resumo", ferramentas: temFerramentas, pergunta });
           return responder(res, ${JSON.stringify(resumo)});
         }
@@ -10599,7 +10599,7 @@ await bloco(t, "v3.6: máquinas por usuário — hub WS, pareamento, run, escopo
         const sistema = String((mensagens[0] && mensagens[0].content) || "");
         const pergunta = String((mensagens.filter(m => m.role === "user").at(-1) || {}).content || "");
         const temFerramentas = (j.tools || []).length > 0;
-        if (sistema.startsWith("Resuma para ser falado em voz alta")) {
+        if (sistema.startsWith("Fale à pessoa como se você mesmo estivesse respondendo")) {
           pedidos.push({ tipo: "resumo", ferramentas: temFerramentas, pergunta, sistema });
           return responder(res, ${JSON.stringify(resumo)});
         }
@@ -10645,6 +10645,8 @@ await bloco(t, "v3.6: máquinas por usuário — hub WS, pareamento, run, escopo
       const pedidoResumo = lerPedidos().find((p) => p.tipo === "resumo");
       f.check("v3.116 o pedido do resumo sugere ~30 s de fala (o tamanho é do modelo)",
         Boolean(pedidoResumo?.sistema?.includes("30 segundos")), String(pedidoResumo?.sistema ?? "").slice(0, 160));
+      f.check("v3.116 o pedido do resumo fala como resposta do próprio modelo (primeira pessoa; sem 'foi respondido'/'o assistente')",
+        Boolean(pedidoResumo?.sistema?.includes("em primeira pessoa") && pedidoResumo?.sistema?.includes("'foi respondido'")), String(pedidoResumo?.sistema ?? "").slice(0, 160));
 
       /* 2) TEXTO + resposta curta: sem corte de tamanho — também ganha resumo */
       const curto = await call("POST", "/chat", { key: chave, corpo: { pergunta: pedidoCurto, memoria, provedor } });
