@@ -187,9 +187,11 @@ export function useModoConversa({ conversaId, escopo, tenant, enviar, aoFechar }
     /* O microfone segue ligado durante a transcrição: a fala que terminar nesse meio
        entra na fila e é transcrita em seguida, sem se perder.
        v3.116.5: e se a pessoa falar por cima da resposta dele, a fala é cortada e o que
-       ela disse vira o próximo comando (barge-in) — antes a fila era jogada fora. */
+       ela disse vira o próximo comando (barge-in) — antes a fila era jogada fora.
+       v3.117.1: quem corta é `aplicarTexto` (texto aceito como comando), não o trecho
+       captado: o vão entre o fim do trecho e a transcrição é maior que a busca do áudio
+       e o ruído/eco de qualquer trecho derrubava a fala antes de o som começar. */
     function receberFala(wav: string) {
-      if (falaAtual || filaFalas.length) pararFala();
       if (pedidoStt) {
         if (filaStt.length < 8) filaStt.push(wav);
         return;
