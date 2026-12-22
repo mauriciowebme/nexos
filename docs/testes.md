@@ -1,6 +1,6 @@
 # Testes do nexos — lacunas preenchidas pela skill canônica `suite-de-testes`
 
-> **Última atualização:** 2026-12-21 · **Dono:** Mauricio
+> **Última atualização:** 2026-12-22 · **Dono:** Mauricio
 
 Este arquivo é o que a canônica exige em cada repo (`docs/testes.md`): **qual modo, qual alvo,
 onde entra o escopo de isolamento, papéis reais, onde a versão aparece na prova de release e qual
@@ -116,6 +116,8 @@ rodada (o modelo chamar `criar_usuario` duas vezes) — hoje a suíte prova que 
 que o segredo some da tela, não que a escrita é idempotente.
 
 ## 9. Estado da suíte hoje
+
+**v3.117.0 (22/12/2026, no ar; "quem atende o quê" — provedor e modelo do principal e do subagente em Configurações › Providers; o seletor de modelo saiu do chat): sem bloco novo** — prova no ambiente de teste (`scripts/up-test.sh`, provedor falso): principal respondeu com o modelo A e o subagente com o modelo B (instrução de 4.683 caracteres), papéis gravados por `PUT /config/papeis` e relidos pelo `GET /config/provider`; `tsc` 3 configs ok, `test:unit` 22/22, `test:conversa` 7/7, build do front ok; e2e filtrado `SO_BLOCOS="v3.19,v3.60,v3.69"` = `pass 4 / fail 0` (três verificações antigas ajustadas: teto de rodadas 60 → 500 e o seletor do chat fora do pacote servido); tela em 390 px sem rolagem lateral. Ambiente de teste derrubado.
 
 **v3.116.7 (22/12/2026, no ar; principal sem a trava de 2 rodadas e instrução delegada até 100 mil caracteres): sem bloco novo** — prova no ambiente de teste (`scripts/up-test.sh`, provedor falso dentro de `nexostest-nexos-1` na porta 9920): provedor global `principal-falso` (`max_rodadas` 5), `POST /chat` com "consegue me dar um grafico disso?" → rastro com `subagente_status` (rodada 1) e `delegar` (rodada 2) com instrução de **4.683** caracteres; `tarefa_id` devolvido; `chat_tarefas.pergunta` = 4.683 chars, status `terminou`; `chat_mensagens` com "Comecei a tarefa e te aviso quando tiver o resultado." (principal) e "Feito: gráfico salvo e anexado." (fecho). `PUT /config/instrucoes` `max_rodadas` 500 → 200; 501 → 422 "max_rodadas deve ser um número entre 0 e 500". `npx tsc` ok nas 3 configs; `npm run test:unit` 22/22; `npm run test:conversa` 7/7; `npm run build:frontend` ok (`index-DNsCaslo.js`).
 
