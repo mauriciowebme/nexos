@@ -79,7 +79,7 @@ export function Login({ sessao }: { sessao: SessaoApi }) {
       </button>
 
       <p className="nx-login-sessao">
-        A sessão vive só nesta aba, por 12 horas. Chave errada repetida demais é bloqueada pelo servidor.
+        A sessão fica guardada neste navegador por 7 dias — em aparelho compartilhado, saia ao terminar. Chave errada repetida demais é bloqueada pelo servidor.
       </p>
     </form>
   );

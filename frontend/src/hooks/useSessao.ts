@@ -2,7 +2,59 @@ import { useCallback, useState } from "react";
 import { ApiErro, definirChave, get } from "../services/api";
 import type { GavetasResp } from "../types";
 
-const TTL_MS = 12 * 3600 * 1000; // sessão expira em 12h
+/* v3.116.6 (dono, 22/12): a sessão passa a durar UMA SEMANA e vive no navegador
+   (localStorage), não só na aba (sessionStorage, que morria ao fechar). O servidor não
+   tem prazo próprio de chave — quem manda é isto aqui. A leitura ainda aceita a sessão
+   antiga que esteja na aba (build anterior) e o restaurar a promove para o navegador. */
+const TTL_MS = 7 * 24 * 3600 * 1000;
+const CHAVES_SESSAO = ["mr_key", "mr_nome", "mr_op", "mr_tenant", "mr_mem", "mr_ts"] as const;
+
+function lerBruto(nome: string): string {
+  try {
+    const valor = localStorage.getItem(nome);
+    if (valor) return valor;
+  } catch {
+    /* sem armazenamento do navegador (modo privado restrito) — cai na aba */
+  }
+  try {
+    return sessionStorage.getItem(nome) || "";
+  } catch {
+    return "";
+  }
+}
+
+function gravarChaves(dados: Record<string, string>): void {
+  let gravou = false;
+  try {
+    for (const [nome, valor] of Object.entries(dados)) localStorage.setItem(nome, valor);
+    gravou = true;
+  } catch {
+    /* não deu no navegador: guarda na aba para o login não se perder */
+  }
+  try {
+    for (const nome of CHAVES_SESSAO) {
+      if (gravou) sessionStorage.removeItem(nome);
+      else if (nome in dados) sessionStorage.setItem(nome, dados[nome]);
+    }
+  } catch {
+    /* aba sem armazenamento — a sessão segue só em memória */
+  }
+}
+
+function apagarChaves(): void {
+  for (const nome of CHAVES_SESSAO) {
+    try {
+      localStorage.removeItem(nome);
+    } catch {
+      /* já vazio */
+    }
+    try {
+      sessionStorage.removeItem(nome);
+    } catch {
+      /* já vazio */
+    }
+  }
+}
 
 export type Sessao = {
   nome: string;
@@ -15,33 +67,35 @@ export type Sessao = {
 const vazia: Sessao = { nome: "", chave: "", operador: false, tenant: "", memoria: "" };
 
 function lerStorage(): Sessao {
-  const chave = sessionStorage.getItem("mr_key") || "";
-  const nome = sessionStorage.getItem("mr_nome") || "";
-  const ts = Number(sessionStorage.getItem("mr_ts") || 0);
-  if (!chave || !nome || Date.now() - ts >= TTL_MS) return vazia;
+  const chave = lerBruto("mr_key");
+  const nome = lerBruto("mr_nome");
+  const ts = Number(lerBruto("mr_ts") || 0);
+  if (!chave || !nome || !ts || Date.now() - ts >= TTL_MS) return vazia;
   definirChave(chave);
   return {
     nome,
     chave,
-    operador: sessionStorage.getItem("mr_op") === "1",
-    tenant: sessionStorage.getItem("mr_tenant") || nome,
-    memoria: sessionStorage.getItem("mr_mem") || "",
+    operador: lerBruto("mr_op") === "1",
+    tenant: lerBruto("mr_tenant") || nome,
+    memoria: lerBruto("mr_mem") || "",
   };
 }
 
 export function useSessao() {
   const [sessao, setSessao] = useState<Sessao>(vazia);
-  const [restaurando, setRestaurando] = useState(() => !!sessionStorage.getItem("mr_key"));
+  const [restaurando, setRestaurando] = useState(() => !!lerBruto("mr_key"));
   const [erro, setErro] = useState("");
 
   const guardar = useCallback((s: Sessao) => {
     definirChave(s.chave);
-    sessionStorage.setItem("mr_nome", s.nome);
-    sessionStorage.setItem("mr_key", s.chave);
-    sessionStorage.setItem("mr_op", s.operador ? "1" : "0");
-    sessionStorage.setItem("mr_tenant", s.tenant);
-    sessionStorage.setItem("mr_mem", s.memoria);
-    sessionStorage.setItem("mr_ts", String(Date.now()));
+    gravarChaves({
+      mr_nome: s.nome,
+      mr_key: s.chave,
+      mr_op: s.operador ? "1" : "0",
+      mr_tenant: s.tenant,
+      mr_mem: s.memoria,
+      mr_ts: String(Date.now()),
+    });
     setSessao(s);
   }, []);
 
@@ -70,8 +124,8 @@ export function useSessao() {
     const s = lerStorage();
     if (!s.chave) {
       setRestaurando(false);
-      setErro(sessionStorage.getItem("mr_key") ? "sessão passou de 12h — entre de novo" : "");
-      sessionStorage.clear();
+      setErro(lerBruto("mr_key") ? "sessão passou de 7 dias — entre de novo" : "");
+      apagarChaves();
       return;
     }
     try {
@@ -79,10 +133,27 @@ export function useSessao() {
       /* v3.78: o nome verdadeiro vem do servidor; o tenant já escolhido na aba (operador
          navegando numa conta) continua valendo. */
       const nome = g.nome || s.nome;
-      setSessao({ ...s, nome, operador: !!g.operador, tenant: s.tenant || nome });
+      const atualizada = { ...s, nome, operador: !!g.operador, tenant: s.tenant || nome };
+      setSessao(atualizada);
+      /* v3.116.6: sessão antiga que ainda morava na aba (build anterior) é promovida para
+         o navegador, sem zerar o prazo: o relógio da semana conta do login original. */
+      try {
+        if (localStorage.getItem("mr_key") === null && sessionStorage.getItem("mr_key")) {
+          gravarChaves({
+            mr_nome: atualizada.nome,
+            mr_key: atualizada.chave,
+            mr_op: atualizada.operador ? "1" : "0",
+            mr_tenant: atualizada.tenant,
+            mr_mem: atualizada.memoria,
+            mr_ts: sessionStorage.getItem("mr_ts") || String(Date.now()),
+          });
+        }
+      } catch {
+        /* navegador sem armazenamento — a sessão segue no que já estava */
+      }
       setRestaurando(false);
     } catch {
-      sessionStorage.clear();
+      apagarChaves();
       definirChave("");
       setSessao(vazia);
       setErro("sessão expirada ou chave inválida");
@@ -91,7 +162,7 @@ export function useSessao() {
   }, []);
 
   const sair = useCallback((msg = "") => {
-    sessionStorage.clear();
+    apagarChaves();
     definirChave("");
     setSessao(vazia);
     setErro(msg);
@@ -100,8 +171,7 @@ export function useSessao() {
   /** v2.7: quando o painel gera chave nova, a sessão passa a usar a nova. */
   const trocarChave = useCallback((nova: string) => {
     definirChave(nova);
-    sessionStorage.setItem("mr_key", nova);
-    sessionStorage.setItem("mr_ts", String(Date.now()));
+    gravarChaves({ mr_key: nova, mr_ts: String(Date.now()) });
     setSessao((s) => ({ ...s, chave: nova }));
   }, []);
 
@@ -109,8 +179,7 @@ export function useSessao() {
     (tenant: string, memoria: string) => {
       setSessao((s) => {
         const nova = { ...s, tenant, memoria };
-        sessionStorage.setItem("mr_tenant", nova.tenant);
-        sessionStorage.setItem("mr_mem", nova.memoria);
+        gravarChaves({ mr_tenant: nova.tenant, mr_mem: nova.memoria });
         return nova;
       });
     },
