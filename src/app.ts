@@ -110,6 +110,7 @@ import {
   definirPadrao,
   apagarProvedor,
   provarModelos,
+  salvarPapeis,
 } from "./provedores";
 import { assinarTarefa, consultarFechoVoz, criarTarefa, cancelarTarefa, enfileirarFala, listarTarefas, notificarTarefa, rodarTarefa, verTarefa } from "./tarefa";
 import multipart from "@fastify/multipart";
@@ -1220,6 +1221,13 @@ function escopo(u: Usuario, req: { query?: unknown; body?: unknown }): Usuario {
     const u = usuario(req);
     exigirOperador(u);
     return salvarInstrucoes(u, corpo(req) as Parameters<typeof salvarInstrucoes>[1]);
+  });
+
+  /* v3.117 — "quem atende o quê": provedor + modelo do principal e do subagente (da CONTA). */
+  app.put("/config/papeis", async (req) => {
+    const u = usuario(req);
+    exigirOperador(u);
+    return salvarPapeis(u, corpo(req) as Parameters<typeof salvarPapeis>[1]);
   });
 
   app.post("/config/provider/testar", async (req) => {

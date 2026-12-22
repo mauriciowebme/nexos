@@ -11,12 +11,10 @@ import {
   cancelar,
   chaveConversa,
   definirConversa,
-  definirSelecao,
   descartarUltimos,
   pedirParada,
   registrarTarefa,
   estado,
-  getSelecao,
   enviar as enviarNaConversa,
   type AnexoArquivo,
   type AnexoImagem,
@@ -30,7 +28,7 @@ import {
   type Linha,
   type SegmentoRastro,
   type Transportar, tarefaViva, falarNoTurno, type AnexoEnviado, type RetratoContexto, velocidadeDoCusto } from "../lib/conversa";
-import type { ChatHistorico, Compactacao, ProviderResp, Provedor } from "../types";
+import type { ChatHistorico, Compactacao, ProviderResp } from "../types";
 
 /** v3.73: número no jeito brasileiro (18.400), porque o do medidor é lido por gente. */
 const numBR = (n: number): string => new Intl.NumberFormat("pt-BR").format(Math.round(n));
@@ -778,50 +776,8 @@ export function Chat({
   const fimRef = useRef<() => void>(() => {});
   fimRef.current = onTurnoFim;
   const [snap, setSnap] = useState<Estado>(() => estado(chave));
-  /* v3.19: o usuário escolhe qual provedor (e qual modelo) responde esta conversa */
-  const [provedores, setProvedores] = useState<Provedor[]>([]);
-  const [sel, setSel] = useState<{ provedor: string; modelo: string }>(() => getSelecao(chave));
-
-  useEffect(() => {
-    setSel(getSelecao(chave));
-  }, [chave]);
-  useEffect(() => {
-    let vivo = true;
-    get<{ provedores: Provedor[] }>("/provedores")
-      .then((r) => {
-        if (vivo) setProvedores(r.provedores);
-      })
-      .catch(() => {
-        /* sem provedores cadastrados: a régua nem aparece */
-      });
-    return () => {
-      vivo = false;
-    };
-  }, []);
-  const mudarSelecao = (s: { provedor: string; modelo: string }) => {
-    setSel(s);
-    definirSelecao(chave, s);
-  };
-  const selProvedor = provedores.find((x) => x.ativo && x.nome === sel.provedor);
-  /* v3.60: o padrão que esta conta enxerga. Desde v3.67.2 ele é o VALOR mostrado no
-     seletor quando a conversa não fixou ninguém (a linha "automático" saiu da lista). */
-  const padraoNome =
-    provedores.find((x) => x.padrao && x.ativo)?.nome ??
-    (provedores.filter((x) => x.ativo).length === 1 ? provedores.filter((x) => x.ativo)[0].nome : "");
-  /* v3.60: escolha gravada no navegador que não existe mais (provedor desligado/apagado ou
-     modelo fora da lista) volta ao automático — senão o chat abre preso num alvo fantasma. */
-  useEffect(() => {
-    if (!provedores.length || !sel.provedor) return;
-    const p = provedores.find((x) => x.ativo && x.nome === sel.provedor);
-    if (!p) {
-      mudarSelecao({ provedor: "", modelo: "" });
-      return;
-    }
-    if (sel.modelo) {
-      const modelos = p.modelos.length ? p.modelos : [p.modelo];
-      if (!modelos.includes(sel.modelo)) mudarSelecao({ provedor: p.nome, modelo: "" });
-    }
-  }, [provedores, sel.provedor, sel.modelo]);
+  /* v3.117 (dono, 22/12): o seletor de modelo saiu do chat — quem atende o principal e o
+     subagente é escolhido em Configurações (Providers · "Quem atende o quê"). */
 
   useEffect(() => {
     setMemoria(escopo.memoria);
@@ -1656,48 +1612,6 @@ export function Chat({
           {ajustesAberto && (
             <div className="chat-ajustes-pop" role="dialog" aria-label="ferramentas da conversa">
               <div className="chat-ajustes-cab">⚙ ferramentas</div>
-              {provedores.some((p) => p.ativo) && (
-                <div className="chat-ajustes-modelos" data-testid="chatModelos">
-                  {/* v3.67.2 (dono): a lista mostra SÓ os provedores disponíveis — a linha
-                      "automático — x" fantasma fazia o provider padrão aparecer duas vezes e o
-                      admin contava 3 provedores onde havia 2. Quem não escolheu nada segue o
-                      padrão escolhido em Configurações (padraoNome abaixo); escolher aqui fixa
-                      a conversa, e o "mudar" do padrão continua sendo na tela de Configurações. */}
-                  <select
-                    aria-label="provedor da conversa"
-                    title="que serviço responde esta conversa"
-                    value={sel.provedor || padraoNome || (provedores.find((p) => p.ativo)?.nome ?? "")}
-                    onChange={(e) => mudarSelecao({ provedor: e.target.value, modelo: "" })}
-                  >
-                    {provedores.filter((p) => p.ativo).map((p) => (
-                      <option key={p.id} value={p.nome}>
-                        {p.nome}
-                        {p.padrao ? " · padrão" : ""}
-                      </option>
-                    ))}
-                  </select>
-                  {selProvedor && (
-                    <select
-                      aria-label="modelo"
-                      title={
-                        selProvedor.modelos.length
-                          ? selProvedor.modelos_em
-                            ? "modelos descobertos (cache de " + selProvedor.modelos_em.slice(0, 10) + ")"
-                            : "modelos descobertos"
-                          : "só o modelo cadastrado"
-                      }
-                      value={sel.modelo || selProvedor.modelo}
-                      onChange={(e) => mudarSelecao({ provedor: sel.provedor, modelo: e.target.value })}
-                    >
-                      {(selProvedor.modelos.length ? selProvedor.modelos : [selProvedor.modelo]).map((m) => (
-                        <option key={m} value={m}>
-                          {m}
-                        </option>
-                      ))}
-                    </select>
-                  )}
-                </div>
-              )}
               <div className="chat-ajustes-botoes">
                 <button
                   id="chatExportar"

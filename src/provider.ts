@@ -119,6 +119,11 @@ type Linha = {
   /** v3.71: interruptor das ferramentas do nexos como DECISÃO DA CONTA.
      null = "ninguém decidiu" (o chat herda o que a linha do provedor diz). */
   ferramentas_internas: boolean | null;
+  /* v3.117 — "quem atende o quê" (vazio = padrão de sempre) */
+  provedor_principal: string;
+  modelo_principal: string;
+  provedor_subagente: string;
+  modelo_subagente: string;
   atualizado_em: string;
 };
 
@@ -193,6 +198,13 @@ export async function initProvider(): Promise<void> {
   await q(`ALTER TABLE provider_config ADD COLUMN IF NOT EXISTS pairs_block_cap INT NOT NULL DEFAULT ${PAIRS_BLOCK_CAP_PADRAO}`);
   await q(`ALTER TABLE provider_config ADD COLUMN IF NOT EXISTS summary_chars_cap INT NOT NULL DEFAULT ${SUMMARY_CHARS_CAP_PADRAO}`);
   await q(`ALTER TABLE provider_config ADD COLUMN IF NOT EXISTS max_pairs INT NOT NULL DEFAULT ${MAX_PAIRS_PADRAO}`);
+  /* v3.117 — "quem atende o quê": provedor + modelo de cada papel (principal e subagente).
+     Vazio = segue o padrão de sempre (principal cai no provedor padrão; subagente herda o
+     principal). Mora na linha da CONTA, como rodadas/instruções. */
+  await q(`ALTER TABLE provider_config ADD COLUMN IF NOT EXISTS provedor_principal TEXT NOT NULL DEFAULT ''`);
+  await q(`ALTER TABLE provider_config ADD COLUMN IF NOT EXISTS modelo_principal TEXT NOT NULL DEFAULT ''`);
+  await q(`ALTER TABLE provider_config ADD COLUMN IF NOT EXISTS provedor_subagente TEXT NOT NULL DEFAULT ''`);
+  await q(`ALTER TABLE provider_config ADD COLUMN IF NOT EXISTS modelo_subagente TEXT NOT NULL DEFAULT ''`);
   await q(`ALTER TABLE provider_config ADD COLUMN IF NOT EXISTS reserva_tokens INT NOT NULL DEFAULT ${RESERVA_PADRAO}`);
   await q(`ALTER TABLE provider_config ADD COLUMN IF NOT EXISTS contexto_tokens INT`);
   await q(`ALTER TABLE provider_config ADD COLUMN IF NOT EXISTS contexto_detectado INT`);
@@ -336,14 +348,21 @@ function cfgDeProvedorLinha(l: Record<string, any> | undefined): CfgResolvida | 
  *  como qualquer outra na lista (migrada na subida). Quem não vê nenhum provedor não tem chat. */
 export async function resolverProvider(
   tenant: string,
-  escolha?: { provedor?: string; modelo?: string; operador?: boolean },
+  escolha?: { provedor?: string; modelo?: string; operador?: boolean; papel?: "principal" | "subagente" },
 ): Promise<CfgResolvida | null> {
   /* v3.56 — a compactação é da CONTA (como as instruções): vale igual para qualquer provedor.
      v3.69 — idem rodadas/memória/intactas (pedido do dono: a tela principal manda em todos). */
   const comp = await lerOpcoesCompactacao(tenant);
   const conta = await lerComportamentoConta(tenant);
   const user: Usuario = { tenant, operador: Boolean(escolha?.operador) };
-  const nome = String(escolha?.provedor ?? "").trim();
+  /* v3.117 — "quem atende o quê": sem escolha explícita (o chat não manda mais provedor/modelo),
+     vale o papel gravado na conta. Subagente sem linha própria herda o papel do principal. */
+  const papel = escolha?.papel === "subagente" ? "subagente" : "principal";
+  const temPapelSub = Boolean(conta.provedor_subagente || conta.modelo_subagente);
+  const papelCfg = papel === "subagente" && temPapelSub
+    ? { provedor: conta.provedor_subagente, modelo: conta.modelo_subagente }
+    : { provedor: conta.provedor_principal, modelo: conta.modelo_principal };
+  const nome = String(escolha?.provedor ?? "").trim() || papelCfg.provedor;
   if (nome) {
     const r = await q<Linha>(
       `SELECT * FROM provedores WHERE escopo = ANY($1) AND (nome = $2 OR id::text = $2)
@@ -356,7 +375,7 @@ export async function resolverProvider(
     if (!podeVerProvedor(user, l)) throw erro422(`provedor "${nome}" não está disponível para a sua conta`);
     const cfg = cfgDeProvedorLinha(l);
     if (!cfg) throw erro409(`provedor "${nome}" está incompleto ou desligado`);
-    const modelo = String(escolha?.modelo ?? "").trim();
+    const modelo = String(escolha?.modelo ?? "").trim() || papelCfg.modelo;
     if (modelo && modelo !== cfg.modelo) {
       /* v3.19: com cache de modelos descoberto, só lista cadastrada ou cache — trocar
          para um modelo que o serviço não anuncia é erro de tela, não passagem livre. */
@@ -389,7 +408,7 @@ export async function resolverProvider(
   );
   const linhaPadrao = pd.rows.find((l) => podeVerProvedor(user, l));
   const viaPadrao = cfgDeProvedorLinha(linhaPadrao);
-  const modeloSolto = String(escolha?.modelo ?? "").trim();
+  const modeloSolto = String(escolha?.modelo ?? "").trim() || papelCfg.modelo;
   if (viaPadrao) {
     if (modeloSolto) viaPadrao.modelo = modeloSolto;
     viaPadrao.comp = comp;
@@ -487,6 +506,11 @@ export async function lerComportamentoConta(tenant: string): Promise<{
   max_rodadas: number;
   memoria_turnos: number;
   verbatim_turnos: number;
+  /* v3.117 — "quem atende o quê" (vazio = padrão de sempre) */
+  provedor_principal: string;
+  modelo_principal: string;
+  provedor_subagente: string;
+  modelo_subagente: string;
   /** v3.114: resumo curto para a voz na resposta direta do principal */
   resumo_voz: boolean;
   /** v3.71: NULL = ninguém mexeu no interruptor (o chat herda da linha do provedor) */
@@ -501,6 +525,10 @@ export async function lerComportamentoConta(tenant: string): Promise<{
   return {
     max_rodadas: Number(l?.max_rodadas ?? RODADAS_PADRAO),
     memoria_turnos: Number(l?.memoria_turnos ?? MEMORIA_PADRAO),
+    provedor_principal: String(l?.provedor_principal ?? ""),
+    modelo_principal: String(l?.modelo_principal ?? ""),
+    provedor_subagente: String(l?.provedor_subagente ?? ""),
+    modelo_subagente: String(l?.modelo_subagente ?? ""),
     verbatim_turnos: Number(l?.verbatim_turnos ?? VERBATIM_PADRAO),
     resumo_voz: l?.resumo_voz !== false,
     ferramentas_internas:
@@ -720,6 +748,13 @@ export async function verProvider(user: Usuario, tenantArg?: string | null) {
     memoria_turnos: comportamento.memoria_turnos,
     verbatim_turnos: comportamento.verbatim_turnos,
     resumo_voz: comportamento.resumo_voz,
+    /* v3.117 — "quem atende o quê" gravado na conta (vazio = padrão de sempre) */
+    papeis: {
+      provedor_principal: comportamento.provedor_principal,
+      modelo_principal: comportamento.modelo_principal,
+      provedor_subagente: comportamento.provedor_subagente,
+      modelo_subagente: comportamento.modelo_subagente,
+    },
     /* v3.56 — compactação (é da CONTA, igual às instruções): lê com a MESMA precedência
        de `lerInstrucoes` (linha própria vence a global), não a linha que serve o provider */
     comp: await lerOpcoesCompactacao(tenant),
@@ -1762,7 +1797,7 @@ async function executarTurnoChat(
      que já nasce com o título da pergunta. A gaveta continua sendo o escopo dos documentos. */
   const conversaId = subagente?.conversaId ?? await conversaDoTurno(tenant, memoria, body.conversa_id, pergunta);
   /* v3.19: o usuário pode escolher o provedor (e o modelo) na hora da conversa */
-  const cfg = subagente?.cfg ?? await resolverProvider(tenant, { provedor: body.provedor, modelo: body.modelo, operador: user.operador });
+  const cfg = subagente?.cfg ?? await resolverProvider(tenant, { provedor: body.provedor, modelo: body.modelo, operador: user.operador, papel: principal ? "principal" : "subagente" });
   if (!cfg) {
     throw erro409(
       "chat desligado: não há provedor disponível para esta conta. Peça ao administrador para cadastrar um provedor ou torná-lo público.",
@@ -1800,15 +1835,27 @@ async function executarTurnoChat(
       return saida(`Informe uma instrução de até ${CONFIG.maxInstrucaoChars} caracteres.`, false);
     }
 
+    /* v3.117 — o subagente usa o modelo do papel "subagente" quando a conta gravou um
+       (senão herda o principal, como antes). */
+    let cfgSub = cfg;
+    const papeisConta = await lerComportamentoConta(tenant);
+    if (papeisConta.provedor_subagente || papeisConta.modelo_subagente) {
+      try {
+        const c2 = await resolverProvider(tenant, { operador: user.operador, papel: "subagente" });
+        if (c2) cfgSub = c2;
+      } catch (e) {
+        return saida(`O modelo do subagente configurado na conta está com problema: ${String((e as Error).message ?? e)}. Avise a pessoa e peça para conferir em Configurações.`, false);
+      }
+    }
     /* A escolha do provedor usa as permissões de quem chamou. Numa conta
        selecionada pelo operador, a execução usa as permissões dessa conta. */
     const pedido: Subagente = {
-      tenant, conversaId, turnoId: principal.id, memoria, instrucao, provedor: cfg.provedor, modelo: cfg.modelo,
+      tenant, conversaId, turnoId: principal.id, memoria, instrucao, provedor: cfgSub.provedor, modelo: cfgSub.modelo,
       operador: user.tenant === tenant && Boolean(user.operador),
       provedorOperador: Boolean(user.operador),
     };
     /* v3.108 — sem rodadas ou ferramentas efetivas, o subagente não tem como consultar. */
-    if (cfg.max_rodadas === 0 || !(await pacoteDeFerramentas(cfg.mcp_interno, { tenant, operador: pedido.operador })).specs.length) {
+    if (cfgSub.max_rodadas === 0 || !(await pacoteDeFerramentas(cfgSub.mcp_interno, { tenant, operador: pedido.operador })).specs.length) {
       return saida(
         "Não há ferramentas disponíveis para o subagente nesta conta (rodadas em zero ou nenhuma ferramenta habilitada). " +
         "Explique à pessoa que não dá para consultar com a configuração atual.",
@@ -1818,7 +1865,7 @@ async function executarTurnoChat(
     let tarefa: SubagenteCriada;
     try {
       tarefa = await criarSubagente(
-        pedido, prepararExecucaoSubagente(pedido, cfg, principal.gravado, { imagens, anexos: anexosDoUsuario }),
+        pedido, prepararExecucaoSubagente(pedido, cfgSub, principal.gravado, { imagens, anexos: anexosDoUsuario }),
       );
     } catch (e) {
       log(`agente: delegação do turno ${principal.id} falhou: ${String(e)}`);

@@ -3712,9 +3712,11 @@ await bloco(t, "v3.6: máquinas por usuário — hub WS, pareamento, run, escopo
       key: OPKEY,
       corpo: { tipo: "litellm", base_url: "http://127.0.0.1:9912/v1", modelo: "modelo-v38", chave: "***", temperatura: 0.2, system_prompt: "", mcp_interno: true, max_rodadas: 60, ativo: true, global: true },
     });
-    f.check("max_rodadas aceita 60 (teto novo)", r.status === 200, r.texto.slice(0, 160));
-    r = await call("PUT", "/config/provider", { key: OPKEY, corpo: { max_rodadas: 61, global: true } });
-    f.check("max_rodadas 61 e rejeitado (422)", r.status === 422, r.status);
+    f.check("max_rodadas aceita 60 (teto da conta)", r.status === 200, r.texto.slice(0, 160));
+    r = await call("PUT", "/config/provider", { key: OPKEY, corpo: { max_rodadas: 500, global: true } });
+    f.check("max_rodadas aceita 500 (teto novo, v3.116.7)", r.status === 200, r.texto.slice(0, 160));
+    r = await call("PUT", "/config/provider", { key: OPKEY, corpo: { max_rodadas: 501, global: true } });
+    f.check("max_rodadas 501 é rejeitado (422)", r.status === 422, r.status);
 
     /* máquina falsa (mesmo wire do v3.6) para as tools andarem de verdade */
     const FAKE = [
@@ -4010,8 +4012,8 @@ await bloco(t, "v3.6: máquinas por usuário — hub WS, pareamento, run, escopo
     f.check("a releitura devolve os três gravados pela rota das instruções", r.json?.max_rodadas === 7 && r.json?.memoria_turnos === 15 && r.json?.verbatim_turnos === 6, r.texto.slice(0, 200));
     r = await call("PUT", "/config/provider", { key: OPKEY, corpo: { tenant: "teste355", tipo: "openai", base_url: "http://127.0.0.1:9/v1", modelo: "m355", temperatura: 0.3 } });
     f.check("salvar o provider SEM os três PRESERVA o que a conta gravou", r.status === 200 && r.json?.max_rodadas === 7 && r.json?.memoria_turnos === 15 && r.json?.verbatim_turnos === 6, r.texto.slice(0, 200));
-    r = await call("PUT", "/config/instrucoes", { key: OPKEY, corpo: { tenant: "teste355", texto: "x", max_rodadas: 99 } });
-    f.check("rodadas fora da faixa: 422 (não grava 99)", r.status === 422, r.texto.slice(0, 160));
+    r = await call("PUT", "/config/instrucoes", { key: OPKEY, corpo: { tenant: "teste355", texto: "x", max_rodadas: 501 } });
+    f.check("rodadas fora da faixa: 422 (não grava 501 — teto agora é 500)", r.status === 422, r.texto.slice(0, 160));
 
     r = await call("POST", "/chat", { key: TESTKEY, corpo: { pergunta: "oi sonda", memoria: GAV, provedor: "sonda319", modelo: "sonda-b" } });
     f.check("resposta VEIO do provedor escolhido (modelo pedido no lugar do cadastrado)", r.status === 200 && String(r.json?.resposta).includes("sonda:sonda-b"), r.texto.slice(0, 200));
@@ -4097,16 +4099,18 @@ await bloco(t, "v3.6: máquinas por usuário — hub WS, pareamento, run, escopo
     const pb = lista360.find((x: any) => x.id === ib) ?? {};
     f.check("padrão é UM por escopo (o anterior é desmarcado)", pb.padrao === true && pa.padrao === false, JSON.stringify({ a: pa.padrao, b: pb.padrao }));
 
-    console.log("-- front: a escolha vive no navegador (chave presente no bundle servido)");
+    console.log("-- front: quem atende o principal e o subagente mora em Configurações (v3.117)");
     const html360 = await (await fetch(BASE + "/")).text();
     const m360 = /src="([^"]*\/painel\/assets\/[^"]+\.js)"/.exec(html360);
     const js360 = m360 ? await (await fetch(BASE + m360[1])).text() : "";
+    /* v3.117 (dono, 22/12): o seletor de modelo saiu do chat — quem atende o principal e o
+       subagente é escolhido em Configurações > Providers ("Quem atende o quê"). */
     f.check(
-      "o bundle serve a memória da escolha (nexos:selecao:conta via localStorage)",
-      js360.includes("nexos:selecao:conta") && js360.includes("localStorage"),
+      'o bundle serve a tela "quem atende o quê" (config/papeis)',
+      js360.includes("quemAtende") && js360.includes("/config/papeis"),
       `${js360.length} chars`,
     );
-    f.check("o bundle guarda também a escolha por conversa", js360.includes("nexos:selecao:conversa"), "");
+    f.check("o seletor de modelo do chat saiu do pacote", !js360.includes("nexos:selecao:conta") && !js360.includes("chatModelos"), "");
 
     await call("DELETE", `/provedores/${ia}`, { key: OPKEY });
     await call("DELETE", `/provedores/${ib}`, { key: OPKEY });

@@ -343,53 +343,6 @@ function nova(): Conversa {
   return { msgs: [], fila: [], rodando: false, tarefaId: "", parando: false, vivo: "", inicio: 0, contexto: null, conversaId: null, ouvintes: new Set() };
 }
 
-/* v3.19: provedor/modelo escolhidos POR CONVERSA — a tela lembra e todo reenvio
- * (novo, regenerar, fila, edição) leva junto. "" = padrão da casa.
- * v3.60: a escolha agora SOBREVIVE ao recarregamento. Duas camadas no navegador:
- * a da CONVERSA (`tenant|gaveta`) vence; a da CONTA (`tenant`) é a última usada em
- * qualquer conversa — recarregar não devolve o chat ao automático sem o dono pedir. */
-const selecoes = new Map<string, { provedor?: string; modelo?: string }>();
-type Selecao = { provedor?: string; modelo?: string };
-const loja = (): Storage | null => {
-  try {
-    return typeof localStorage === "undefined" ? null : localStorage;
-  } catch {
-    return null;
-  }
-};
-const chaveDaConta = (chave: string) => `nexos:selecao:conta:${chave.split("|")[0] || "-"}`;
-const chaveDaConversa = (chave: string) => `nexos:selecao:conversa:${chave}`;
-function lerGravada(chave: string): Selecao | null {
-  const s = loja();
-  if (!s) return null;
-  try {
-    const bruto = s.getItem(chave);
-    if (!bruto) return null;
-    const v = JSON.parse(bruto) as { provedor?: unknown; modelo?: unknown };
-    return { provedor: String(v.provedor ?? ""), modelo: String(v.modelo ?? "") };
-  } catch {
-    return null;
-  }
-}
-function gravar(chave: string, sel: Selecao): void {
-  const s = loja();
-  if (!s) return;
-  try {
-    s.setItem(chave, JSON.stringify({ provedor: sel.provedor ?? "", modelo: sel.modelo ?? "" }));
-  } catch {
-    /* navegador em modo privado ou cota cheia: a escolha vale só nesta sessão */
-  }
-}
-export function definirSelecao(chave: string, sel: Selecao): void {
-  selecoes.set(chave, sel);
-  gravar(chaveDaConversa(chave), sel);
-  gravar(chaveDaConta(chave), sel);
-}
-export function getSelecao(chave: string): { provedor: string; modelo: string } {
-  const s = selecoes.get(chave) ?? lerGravada(chaveDaConversa(chave)) ?? lerGravada(chaveDaConta(chave)) ?? {};
-  return { provedor: s.provedor ?? "", modelo: s.modelo ?? "" };
-}
-
 export function chaveConversa(tenant: string, memoria: string) {
   return `${tenant || "-"}|${memoria || "-"}`;
 }
@@ -807,8 +760,7 @@ async function bombeia(chave: string, memoria: string, tenant: string | undefine
     const saida = await transportar(
       { pergunta: item.texto, memoria, ...(tenant ? { tenant } : {}), ...(item.imagens?.length ? { imagens: item.imagens } : {}),
         ...(item.arquivos?.length ? { anexos: item.arquivos } : {}), conversa_id: c.conversaId ?? 0,
-        ...(item.opcoes?.voz ? { voz: true } : {}),
-        ...getSelecao(chave) },
+        ...(item.opcoes?.voz ? { voz: true } : {}) },
       (e) => {
       const bolha = c.msgs.find((m) => m.id === vivoId);
       if (!bolha) return;

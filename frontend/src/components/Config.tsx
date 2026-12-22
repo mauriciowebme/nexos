@@ -47,7 +47,7 @@ export function Config({
 }) {
   const SECOES = SECOES_CFG;
   const CORPO: Record<Aba, import("react").ReactNode> = {
-    provider: <Provider operador={operador} />,
+    provider: <Provider operador={operador} tenant={tenant} />,
     comportamento: <Comportamento operador={operador} tenant={tenant} />,
     ferramentas: <Ferramentas operador={operador} tenant={tenant} onControleMaquinas={onControleMaquinas} />,
     conta: <Conta nome={nome} operador={operador} onChaveNova={onChaveNova} />,
@@ -80,42 +80,76 @@ export function Config({
 /* v3.69 (pedido do dono): a tela de Providers fala SÓ do serviço (URL, chave, modelo,
    público/padrão). Instruções, rodadas, memória e compactação — o COMPORTAMENTO — moram
    na seção própria (Comportamento), da CONTA, valendo para todos os provedores. */
-function Provider({ operador }: { operador: boolean }) {
+function Provider({ operador, tenant }: { operador: boolean; tenant: string }) {
   const { toast } = useToast();
   const [lista, setLista] = useState<Provedor[]>([]);
+  const [rodando, setRodando] = useState<string | null>(null);
   /* form dos providers nomeados (novo ou edição) */
-  /* v3.71: voltam ao formulário os números de serviço que a reescrita da 3.69 tinha deixado de
-     fora (temperatura, janela, reserva, espera). Vazio = não manda = preserva o que está gravado. */
   const [novo, setNovo] = useState({ nome: "", tipo: "openai", base_url: "", chave: "", modelo: "", paraTodos: true, publico: true, padrao: false, escopoOrig: "global", temperatura: "", janela: "", reserva: "", espera: "" });
   const [editando, setEditando] = useState<string | null>(null);
   const [formNomeadoAberto, setFormNomeadoAberto] = useState(false);
-  const [rodando, setRodando] = useState<string | null>(null);
+  /* v3.117: "o modelo preferido" pode vir da lista descoberta (select) ou ser digitado */
+  const [modeloLivre, setModeloLivre] = useState(false);
+  /* v3.117 — "quem atende o quê": provedor + modelo do principal e do subagente */
+  type Papeis = { provedor_principal: string; modelo_principal: string; provedor_subagente: string; modelo_subagente: string };
+  const SEM_PAPEIS: Papeis = { provedor_principal: "", modelo_principal: "", provedor_subagente: "", modelo_subagente: "" };
+  const [papeis, setPapeis] = useState<Papeis>(SEM_PAPEIS);
+  const [slvPapeis, setSlvPapeis] = useState(false);
 
   const carregar = useCallback(async () => {
-    /* v3.69: Providers fala SÓ do serviço — o comportamento (instruções, rodadas,
-       compactação) saiu para a seção própria; aqui só a lista de linhas. */
     try {
       const r = await get<{ provedores: Provedor[] }>("/provedores");
       setLista(r.provedores);
     } catch (e) {
       toast("provedores: " + (e as Error).message, "erro");
     }
-  }, [toast]);
+    try {
+      const c = await get<{ papeis?: Papeis }>("/config/provider" + (operador && tenant ? "?" + qs({ tenant }) : ""));
+      setPapeis(c.papeis ?? SEM_PAPEIS);
+    } catch {
+      /* sem papeis gravados ainda: fica tudo no padrão */
+    }
+  }, [toast, operador, tenant]);
 
   useEffect(() => {
     void carregar();
   }, [carregar]);
 
-  /* v3.60: a antiga linha "padrão da casa" saiu — todo provedor é uma linha da lista.
-     v3.69: o formulário antigo (legado de provider_config) também saiu da tela: o
-     comportamento do agente vive na seção Comportamento, e o serviço em cada linha. */
+  const ativos = lista.filter((p) => p.ativo);
+  const padraoNome = ativos.find((p) => p.padrao)?.nome ?? ativos[0]?.nome ?? "";
+  /** modelos que o select oferece: os descobertos do provedor (ou o modelo preferido dele) */
+  const modelosDe = (nomeProvedor: string): string[] => {
+    const alvo = nomeProvedor || padraoNome;
+    const p = lista.find((x) => x.nome === alvo);
+    if (!p) return [];
+    const ms = p.modelos.length ? p.modelos : p.modelo ? [p.modelo] : [];
+    return ms;
+  };
 
-  /* v3.69: testar/salvar o "padrão da casa" e salvarInstruções saíram daqui —
-     o comportamento (instruções, rodadas, memória, compactação) vive na seção
-     Comportamento; o teste de conexão por linha usa "modelos" (mesmo serviço). */
+  /** v3.117 — grava quem atende o principal e quem atende o subagente */
+  async function salvarPapeis() {
+    if (!operador) return;
+    setSlvPapeis(true);
+    try {
+      const r = await put<{ papeis: Papeis; avisos?: string[] }>("/config/papeis", {
+        principal: { provedor: papeis.provedor_principal, modelo: papeis.modelo_principal },
+        subagente: { provedor: papeis.provedor_subagente, modelo: papeis.modelo_subagente },
+        ...(tenant ? { tenant } : {}),
+      });
+      setPapeis(r.papeis ?? papeis);
+      const av = (r.avisos ?? []).join(" · ");
+      toast(av ? `quem atende salvo — ${av}` : "quem atende salvo", "sucesso");
+      await carregar();
+    } catch (e) {
+      toast("salvar quem atende: " + (e as Error).message, "erro");
+    } finally {
+      setSlvPapeis(false);
+    }
+  }
 
   function preencherNomeado(pr: Provedor) {
     setEditando(pr.nome);
+    setModeloLivre(false);
     setNovo({ nome: pr.nome, tipo: pr.tipo === "ollama" ? "ollama" : "openai", base_url: pr.base_url, chave: "", modelo: pr.modelo, paraTodos: pr.escopo === "*", publico: pr.publico, padrao: pr.padrao, escopoOrig: pr.escopo === "*" ? "global" : pr.escopo,
       temperatura: String(pr.temperatura ?? ""), janela: String(pr.contexto_tokens ?? ""), reserva: String(pr.reserva_tokens ?? ""), espera: String(pr.silencio_s ?? "") });
     setFormNomeadoAberto(true);
@@ -142,7 +176,7 @@ function Provider({ operador }: { operador: boolean }) {
         ...(novo.reserva.trim() !== "" ? { reserva_tokens: Number(novo.reserva) } : {}),
         ...(novo.espera.trim() !== "" ? { silencio_s: Number(novo.espera) } : {}),
       });
-      toast(editando ? "provedor atualizado" : "provedor cadastrado — descubra os modelos para o chat escolher", "sucesso");
+      toast(editando ? "provedor atualizado" : "provedor cadastrado — clique em \"modelos\" para descobrir a lista", "sucesso");
       setNovo({ nome: "", tipo: "openai", base_url: "", chave: "", modelo: "", paraTodos: true, publico: true, padrao: false, escopoOrig: "global", temperatura: "", janela: "", reserva: "", espera: "" });
       setEditando(null);
       setFormNomeadoAberto(false);
@@ -177,7 +211,7 @@ function Provider({ operador }: { operador: boolean }) {
     setRodando(pr.nome);
     try {
       await patch("/provedores/padrao", { id: pr.id });
-      toast(`"${pr.nome}" agora é o padrão — vale para quem não escolhe nada na conversa`, "sucesso");
+      toast(`"${pr.nome}" agora é o padrão — vale para quem não escolheu outro`, "sucesso");
       await carregar();
     } catch (e) {
       toast("definir padrão: " + (e as Error).message, "erro");
@@ -250,209 +284,294 @@ function Provider({ operador }: { operador: boolean }) {
     }
   }
 
+  const modelosDoForm = editando ? modelosDe(editando) : [];
+  const opcoesModeloPapel = (provedor: string) => modelosDe(provedor);
+
   return (
-    <div className="cartao">
-      <h2 className="mb-1 text-[13px] font-semibold text-txt2">
-        Providers
-        <span className="sub2 block font-normal">
-          crie, edite e apague providers — no chat você escolhe o <b>provider</b> e o <b>modelo</b> de cada conversa
-        </span>
-      </h2>
+    <div className="flex flex-col gap-3" id="telaProviders">
+      {/* v3.117 — "quem atende o quê": o principal conversa/delega e o subagente executa */}
+      <div className="cartao" id="quemAtende">
+        <h2 className="mb-1 text-[13px] font-semibold text-txt2">
+          Quem atende o quê
+          <span className="sub2 block font-normal">
+            o <b>principal</b> conversa com você, delega e cuida da fila; o <b>subagente</b> faz o trabalho (ferramentas, arquivos, máquinas)
+          </span>
+        </h2>
+        <div className="grade-2 !gap-3 mt-3">
+          <div className="rounded-xl border border-borda p-3 flex flex-col gap-2">
+            <div className="rotulo m-0 text-[13px] font-semibold text-txt2">Principal</div>
+            <label className="rotulo m-0">provedor
+              <select
+                id="papelProvedorPrincipal"
+                className="campo mt-1"
+                disabled={!operador}
+                value={papeis.provedor_principal}
+                onChange={(e) => setPapeis({ ...papeis, provedor_principal: e.target.value, modelo_principal: "" })}
+              >
+                <option value="">padrão da conta{padraoNome ? ` (${padraoNome})` : ""}</option>
+                {ativos.map((p) => (
+                  <option key={p.id} value={p.nome}>{p.nome}{p.padrao ? " · padrão" : ""}</option>
+                ))}
+              </select>
+            </label>
+            <label className="rotulo m-0">modelo
+              <select
+                id="papelModeloPrincipal"
+                className="campo mt-1"
+                disabled={!operador}
+                value={papeis.modelo_principal}
+                onChange={(e) => setPapeis({ ...papeis, modelo_principal: e.target.value })}
+              >
+                <option value="">modelo preferido do provedor</option>
+                {[...new Set([...(papeis.modelo_principal ? [papeis.modelo_principal] : []), ...opcoesModeloPapel(papeis.provedor_principal)])].map((m) => (
+                  <option key={m} value={m}>{m}</option>
+                ))}
+              </select>
+            </label>
+          </div>
+          <div className="rounded-xl border border-borda p-3 flex flex-col gap-2">
+            <div className="rotulo m-0 text-[13px] font-semibold text-txt2">Subagente</div>
+            <label className="rotulo m-0">provedor
+              <select
+                id="papelProvedorSubagente"
+                className="campo mt-1"
+                disabled={!operador}
+                value={papeis.provedor_subagente}
+                onChange={(e) => setPapeis({ ...papeis, provedor_subagente: e.target.value, modelo_subagente: "" })}
+              >
+                <option value="">igual ao principal</option>
+                {ativos.map((p) => (
+                  <option key={p.id} value={p.nome}>{p.nome}{p.padrao ? " · padrão" : ""}</option>
+                ))}
+              </select>
+            </label>
+            <label className="rotulo m-0">modelo
+              <select
+                id="papelModeloSubagente"
+                className="campo mt-1"
+                disabled={!operador}
+                value={papeis.modelo_subagente}
+                onChange={(e) => setPapeis({ ...papeis, modelo_subagente: e.target.value })}
+              >
+                <option value="">modelo preferido do provedor</option>
+                {[...new Set([...(papeis.modelo_subagente ? [papeis.modelo_subagente] : []), ...opcoesModeloPapel(papeis.provedor_subagente)])].map((m) => (
+                  <option key={m} value={m}>{m}</option>
+                ))}
+              </select>
+            </label>
+          </div>
+        </div>
+        {operador && (
+          <button id="btnSalvarPapeis" className="btn mt-3 self-start" disabled={slvPapeis} onClick={() => void salvarPapeis()}>
+            {slvPapeis ? "salvando…" : "salvar quem atende"}
+          </button>
+        )}
+      </div>
 
-      <table className="tabela mt-3" id="listaProviders">
-        <thead>
-          <tr>
-            <th>provider</th>
-            <th>tipo · URL base</th>
-            <th>modelo(s)</th>
-            <th>status</th>
-            {operador && <th></th>}
-          </tr>
-        </thead>
-        <tbody>
-          {/* v3.60 — a lista é UMA: todo provedor é uma linha, com público/privado e padrão.
-              O antigo "padrão da casa" foi migrado para uma linha normal (Clauricio). */}
-          {lista.length === 0 && (
-            <tr>
-              <td colSpan={5}>
-                <span className="sub2">
-                  nenhum provedor cadastrado — sem provedor visível para esta conta o chat não aparece
-                </span>
-              </td>
-            </tr>
-          )}
+      {/* lista de provedores em cartões */}
+      <div className="cartao">
+        <h2 className="mb-1 text-[13px] font-semibold text-txt2">
+          Providers
+          <span className="sub2 block font-normal">
+            os serviços de modelo (URL, chave, modelo preferido, público/padrão). Descubra a lista de modelos de cada serviço pelo botão <b>modelos</b>.
+          </span>
+        </h2>
+        {lista.length === 0 && (
+          <div className="sub2 mt-3">nenhum provedor cadastrado — sem provedor visível para esta conta o chat não aparece</div>
+        )}
+        <div className="mt-3 flex flex-col gap-2" id="listaProviders">
           {lista.map((pr) => (
-            <tr key={pr.id} id={"prov-" + pr.nome} className={pr.ativo ? "" : "op-60"}>
-              {/* v3.71 — `data-rot` em cada célula: no celular a tabela vira cartão e o rótulo
-                 vem daí. Sem ele a linha do provedor ficava só com os valores, sem nome de campo. */}
-              <td data-rot="provedor">
-                <b className="mono">{pr.nome}</b>
-                <span className="sub2 block">
-                  {pr.publico ? "público — todo mundo vê" : "privado — só quem é desta conta"} ·{" "}
-                  {pr.escopo === "*" ? "conta do administrador" : `escopo: ${pr.escopo}`}
-                </span>
-              </td>
-              <td className="mono break-all" data-rot="serviço">
-                {pr.tipo === "ollama" ? "ollama" : "openai"} · {pr.base_url}
-              </td>
-              <td className="mono break-all" data-rot="modelos">
-                {pr.modelos.length ? pr.modelos.join(" · ") : pr.modelo || "—"}
-              </td>
-              <td data-rot="status">
-                {pr.padrao ? (
-                  <span className="chip chip-verde">padrão</span>
-                ) : pr.ativo ? (
-                  <span className="chip chip-verde">ativo</span>
-                ) : (
-                  <span className="chip">inativo</span>
-                )}
-                <span className="chip">{pr.publico ? "público" : "privado"}</span>
-                {pr.chave_mascarada ? <span className="chip">{pr.chave_mascarada}</span> : null}
-                {/* v3.71: os números de serviço desta linha, à vista — é o que o chat usa quando
-                    o provedor é escolhido (antes só apareciam no painel do padrão da casa) */}
-                {/* `w-full` sem `break-all`: no cartão a célula é flex, então o texto dividia a linha
-                    com os selos e quebrava LETRA A LETRA (achado na prova visual do celular). */}
-                <span className="sub2 mono block w-full text-right" id={"provNumeros-" + pr.nome}>
-                  temperatura {pr.temperatura} · janela {pr.contexto_tokens ? pr.contexto_tokens.toLocaleString("pt-BR") : "automática"} · reserva{" "}
-                  {pr.reserva_tokens.toLocaleString("pt-BR")} · espera {pr.silencio_s || "padrão"}
-                </span>
-              </td>
-              {operador && (
-                /* v3.71: `acoes-linha` (quebra em linha) — no celular eram seis botões numa
-                   linha só, estourando o cartão */
-                <td className="text-right" data-rot="ações">
-                  <span className="acoes-linha">
-                  <button className="btn btn-mini" disabled={rodando === pr.nome} onClick={() => void descobrir(pr)}>
-                    modelos
-                  </button>
-                  {!pr.padrao && (
-                    <button className="btn btn-mini ml-1" disabled={rodando === pr.nome} onClick={() => void definirPadrao(pr)}>
-                      padrão
+            <div key={pr.id} id={"prov-" + pr.nome} className={"rounded-xl border border-borda p-3 " + (pr.ativo ? "" : "op-60")}>
+              <div className="flex flex-wrap items-start justify-between gap-2">
+                <div className="min-w-0 flex-1">
+                  <div className="flex flex-wrap items-center gap-2">
+                    <b className="mono">{pr.nome}</b>
+                    {pr.padrao ? (
+                      <span className="chip chip-verde">padrão</span>
+                    ) : pr.ativo ? (
+                      <span className="chip chip-verde">ativo</span>
+                    ) : (
+                      <span className="chip">inativo</span>
+                    )}
+                    <span className="chip">{pr.publico ? "público" : "privado"}</span>
+                    {pr.chave_mascarada ? <span className="chip">{pr.chave_mascarada}</span> : null}
+                  </div>
+                  <div className="sub2 mt-1">
+                    {pr.publico ? "todo mundo vê" : "só esta conta vê"} · {pr.escopo === "*" ? "conta do administrador" : `escopo: ${pr.escopo}`}
+                  </div>
+                  <div className="sub2 mono break-all mt-1">{pr.tipo === "ollama" ? "ollama" : "openai"} · {pr.base_url}</div>
+                  <div className="sub2 mono break-all mt-1" data-rot="modelos">
+                    {(pr.modelos.length ? pr.modelos : pr.modelo ? [pr.modelo] : []).join(" · ") || "—"}
+                    {pr.modelos.length && pr.modelos_em ? ` (descobertos em ${pr.modelos_em.slice(0, 10)})` : ""}
+                  </div>
+                  <div className="sub2 mono mt-1" id={"provNumeros-" + pr.nome}>
+                    temperatura {pr.temperatura} · janela {pr.contexto_tokens ? pr.contexto_tokens.toLocaleString("pt-BR") : "automática"} · reserva{" "}
+                    {pr.reserva_tokens.toLocaleString("pt-BR")} · espera {pr.silencio_s || "padrão"}
+                  </div>
+                </div>
+                {operador && (
+                  <div className="acoes-linha justify-end">
+                    <button className="btn btn-mini" disabled={rodando === pr.nome} onClick={() => void descobrir(pr)}>
+                      modelos
                     </button>
-                  )}
-                  <button
-                    className="btn btn-mini ml-1"
-                    title={pr.publico ? "tornar privado (só esta conta vê)" : "tornar público (todos veem)"}
-                    disabled={rodando === pr.nome}
-                    onClick={() => void alternarPublico(pr)}
-                  >
-                    {pr.publico ? "tornar privado" : "tornar público"}
-                  </button>
-                  <button className="btn btn-mini ml-1" disabled={rodando === pr.nome} onClick={() => void alternar(pr)}>
-                    {pr.ativo ? "desligar" : "ligar"}
-                  </button>
-                  <button className="btn btn-mini ml-1" disabled={rodando === pr.nome} onClick={() => preencherNomeado(pr)}>
-                    {editando === pr.nome && formNomeadoAberto ? "editando…" : "editar"}
-                  </button>
-                  <button className="btn btn-mini" disabled={rodando === pr.nome} onClick={() => void apagarNomeado(pr)}>
-                    apagar
-                  </button>
-                  </span>
-                </td>
-              )}
-            </tr>
+                    {!pr.padrao && (
+                      <button className="btn btn-mini" disabled={rodando === pr.nome} onClick={() => void definirPadrao(pr)}>
+                        padrão
+                      </button>
+                    )}
+                    <button
+                      className="btn btn-mini"
+                      title={pr.publico ? "tornar privado (só esta conta vê)" : "tornar público (todos veem)"}
+                      disabled={rodando === pr.nome}
+                      onClick={() => void alternarPublico(pr)}
+                    >
+                      {pr.publico ? "tornar privado" : "tornar público"}
+                    </button>
+                    <button className="btn btn-mini" disabled={rodando === pr.nome} onClick={() => void alternar(pr)}>
+                      {pr.ativo ? "desligar" : "ligar"}
+                    </button>
+                    <button className="btn btn-mini" disabled={rodando === pr.nome} onClick={() => preencherNomeado(pr)}>
+                      {editando === pr.nome && formNomeadoAberto ? "editando…" : "editar"}
+                    </button>
+                    <button className="btn btn-mini" disabled={rodando === pr.nome} onClick={() => void apagarNomeado(pr)}>
+                      apagar
+                    </button>
+                  </div>
+                )}
+              </div>
+            </div>
           ))}
-        </tbody>
-      </table>
+        </div>
 
-      {operador && !formNomeadoAberto && (
-        <button
-          id="btnNovoProvedor"
-          className="btn mt-3 self-start"
-          onClick={() => {
-            setEditando(null);
-            setFormNomeadoAberto(true);
-          }}
-        >
-          + novo provider
-        </button>
-      )}
+        {operador && !formNomeadoAberto && (
+          <button
+            id="btnNovoProvedor"
+            className="btn mt-3 self-start"
+            onClick={() => {
+              setEditando(null);
+              setModeloLivre(false);
+              setFormNomeadoAberto(true);
+            }}
+          >
+            + novo provider
+          </button>
+        )}
+      </div>
 
       {/* form de criação/edição dos providers nomeados */}
       {formNomeadoAberto && operador && (
-        <div className="mt-3 flex max-w-[560px] flex-col gap-3 border-t border-borda pt-3" id="formNovoProvedor">
-          <label className="rotulo m-0">
-            nome (é o que aparece no seletor do chat)
-            <input id="provNome" className="campo mt-1" value={novo.nome} placeholder="ex.: claude, gemini, llama-local"
-              disabled={Boolean(editando)} onChange={(e) => setNovo({ ...novo, nome: e.target.value })} />
-          </label>
-          <label className="rotulo m-0">
-            tipo
-            <select id="provTipo" className="campo mt-1" value={novo.tipo} onChange={(e) => setNovo({ ...novo, tipo: e.target.value })}>
-              <option value="openai">OpenAI compatível (llama.cpp, LiteLLM, vLLM...)</option>
-              <option value="ollama">Ollama local</option>
-            </select>
-          </label>
-          <label className="rotulo m-0">
-            URL do serviço
-            <input id="provUrlNomeado" className="campo mt-1 mono" value={novo.base_url} placeholder="https://gw.exemplo.com/v1"
-              onChange={(e) => setNovo({ ...novo, base_url: e.target.value })} />
-          </label>
-          <label className="rotulo m-0">
-            chave {editando ? "(deixe em branco para manter a atual)" : ""}
-            <input id="provChaveNomeado" className="campo mt-1 mono" type="password" value={novo.chave} placeholder={editando ? "••••••" : "sk-…"}
-              onChange={(e) => setNovo({ ...novo, chave: e.target.value })} />
-          </label>
-          <label className="rotulo m-0">
-            modelo preferido (o chat pode trocar por outro descoberto)
-            <input id="provModeloNomeado" className="campo mt-1 mono" value={novo.modelo} placeholder="ex.: claude-sonnet-4-20250514"
-              onChange={(e) => setNovo({ ...novo, modelo: e.target.value })} />
-          </label>
-          {/* v3.71 — os quatro números de serviço do provedor, que a reescrita da 3.69 tinha
-              deixado sem tela (eles continuavam valendo no chat, mudáveis só por SQL). Campo
-              em branco não é enviado: o servidor preserva o que está gravado. */}
-          <div className="grade-2 !gap-3" id="formProvedorNumeros">
+        <div className="cartao" id="formNovoProvedor">
+          <h2 className="mb-1 text-[13px] font-semibold text-txt2">
+            {editando ? `editar ${editando}` : "novo provider"}
+          </h2>
+          <div className="mt-3 grid max-w-[560px] gap-3">
             <label className="rotulo m-0">
-              temperatura (0 = sempre igual, 1 = criativo)
-              <input id="provTemperatura" className="campo mt-1 mono" inputMode="decimal" value={novo.temperatura}
-                placeholder="0.2" onChange={(e) => setNovo({ ...novo, temperatura: e.target.value.replace(",", ".") })} />
+              nome (é o que aparece no seletor)
+              <input id="provNome" className="campo mt-1" value={novo.nome} placeholder="ex.: claude, gemini, llama-local"
+                disabled={Boolean(editando)} onChange={(e) => setNovo({ ...novo, nome: e.target.value })} />
+            </label>
+            <div className="grade-2 !gap-3">
+              <label className="rotulo m-0">
+                tipo
+                <select id="provTipo" className="campo mt-1" value={novo.tipo} onChange={(e) => setNovo({ ...novo, tipo: e.target.value })}>
+                  <option value="openai">OpenAI compatível (llama.cpp, LiteLLM, vLLM...)</option>
+                  <option value="ollama">Ollama local</option>
+                </select>
+              </label>
+              <label className="rotulo m-0">
+                URL do serviço
+                <input id="provUrlNomeado" className="campo mt-1 mono" value={novo.base_url} placeholder="https://gw.exemplo.com/v1"
+                  onChange={(e) => setNovo({ ...novo, base_url: e.target.value })} />
+              </label>
+            </div>
+            <label className="rotulo m-0">
+              chave {editando ? "(deixe em branco para manter a atual)" : ""}
+              <input id="provChaveNomeado" className="campo mt-1 mono" type="password" value={novo.chave} placeholder={editando ? "••••••" : "sk-…"}
+                onChange={(e) => setNovo({ ...novo, chave: e.target.value })} />
             </label>
             <label className="rotulo m-0">
-              janela de contexto em tokens (vazio = automático)
-              <input id="provJanela" className="campo mt-1 mono" inputMode="numeric" value={novo.janela}
-                placeholder="automático" onChange={(e) => setNovo({ ...novo, janela: e.target.value })} />
+              modelo preferido {modelosDoForm.length && !modeloLivre ? "(da lista descoberta)" : "(digite ou descubra a lista pelo botão \"modelos\")"}
+              {modelosDoForm.length && !modeloLivre ? (
+                <select
+                  id="provModeloNomeado"
+                  className="campo mt-1 mono"
+                  value={novo.modelo}
+                  onChange={(e) => {
+                    if (e.target.value === "__outro__") {
+                      setModeloLivre(true);
+                      setNovo({ ...novo, modelo: "" });
+                    } else {
+                      setNovo({ ...novo, modelo: e.target.value });
+                    }
+                  }}
+                >
+                  {!novo.modelo && <option value="">— escolha —</option>}
+                  {novo.modelo && !modelosDoForm.includes(novo.modelo) && <option value={novo.modelo}>{novo.modelo} (atual)</option>}
+                  {modelosDoForm.map((m) => (
+                    <option key={m} value={m}>{m}</option>
+                  ))}
+                  <option value="__outro__">outro modelo (digitar)…</option>
+                </select>
+              ) : (
+                <input id="provModeloNomeado" className="campo mt-1 mono" value={novo.modelo} placeholder="ex.: claude-sonnet-4-20250514"
+                  onChange={(e) => setNovo({ ...novo, modelo: e.target.value })} />
+              )}
             </label>
-            <label className="rotulo m-0">
-              reserva de tokens para a resposta
-              <input id="provReserva" className="campo mt-1 mono" inputMode="numeric" value={novo.reserva}
-                placeholder="1024" onChange={(e) => setNovo({ ...novo, reserva: e.target.value })} />
-            </label>
-            <label className="rotulo m-0">
-              espera máxima sem resposta (segundos; 0 = 180)
-              <input id="provEspera" className="campo mt-1 mono" inputMode="numeric" value={novo.espera}
-                placeholder="180" onChange={(e) => setNovo({ ...novo, espera: e.target.value })} />
-            </label>
-          </div>
-          <label className="check">
-            <input id="provGlobal" type="checkbox" checked={novo.paraTodos}
-              onChange={(e) => setNovo({ ...novo, paraTodos: e.target.checked })} />
-            pertence à conta do administrador (global) — desmarcado, fica no escopo desta conta
-          </label>
-          <label className="check">
-            <input id="provPublico" type="checkbox" checked={novo.publico}
-              onChange={(e) => setNovo({ ...novo, publico: e.target.checked })} />
-            público — qualquer conta vê e pode escolher no chat (desmarcado: privado, só quem é desta conta)
-          </label>
-          <label className="check">
-            <input id="provPadrao" type="checkbox" checked={novo.padrao}
-              onChange={(e) => setNovo({ ...novo, padrao: e.target.checked })} />
-            padrão — quem vê este provedor e não escolhe outro usa ele
-          </label>
-          <div>
-            <button id="btnSalvarProvedor" className="btn" disabled={rodando === "form"} onClick={() => void salvarNomeado()}>
-              {editando ? "salvar mudanças" : "cadastrar"}
-            </button>
-            <button className="btn btn-mini ml-2" onClick={() => { setFormNomeadoAberto(false); setEditando(null); setNovo({ nome: "", tipo: "openai", base_url: "", chave: "", modelo: "", paraTodos: true, publico: true, padrao: false, escopoOrig: "global", temperatura: "", janela: "", reserva: "", espera: "" }); }}>
-              fechar
-            </button>
+            {/* v3.71 — os quatro números de serviço do provedor. Campo em branco não é enviado:
+                o servidor preserva o que está gravado. */}
+            <div className="grade-2 !gap-3" id="formProvedorNumeros">
+              <label className="rotulo m-0">
+                temperatura (0 = sempre igual, 1 = criativo)
+                <input id="provTemperatura" className="campo mt-1 mono" inputMode="decimal" value={novo.temperatura}
+                  placeholder="0.2" onChange={(e) => setNovo({ ...novo, temperatura: e.target.value.replace(",", ".") })} />
+              </label>
+              <label className="rotulo m-0">
+                janela de contexto em tokens (vazio = automático)
+                <input id="provJanela" className="campo mt-1 mono" inputMode="numeric" value={novo.janela}
+                  placeholder="automático" onChange={(e) => setNovo({ ...novo, janela: e.target.value })} />
+              </label>
+              <label className="rotulo m-0">
+                reserva de tokens para a resposta
+                <input id="provReserva" className="campo mt-1 mono" inputMode="numeric" value={novo.reserva}
+                  placeholder="1024" onChange={(e) => setNovo({ ...novo, reserva: e.target.value })} />
+              </label>
+              <label className="rotulo m-0">
+                espera máxima sem resposta (segundos; 0 = 180)
+                <input id="provEspera" className="campo mt-1 mono" inputMode="numeric" value={novo.espera}
+                  placeholder="180" onChange={(e) => setNovo({ ...novo, espera: e.target.value })} />
+              </label>
+            </div>
+            <div className="flex flex-col gap-2">
+              <label className="check">
+                <input id="provGlobal" type="checkbox" checked={novo.paraTodos}
+                  onChange={(e) => setNovo({ ...novo, paraTodos: e.target.checked })} />
+                pertence à conta do administrador (global) — desmarcado, fica no escopo desta conta
+              </label>
+              <label className="check">
+                <input id="provPublico" type="checkbox" checked={novo.publico}
+                  onChange={(e) => setNovo({ ...novo, publico: e.target.checked })} />
+                público — qualquer conta vê e pode escolher (desmarcado: privado, só quem é desta conta)
+              </label>
+              <label className="check">
+                <input id="provPadrao" type="checkbox" checked={novo.padrao}
+                  onChange={(e) => setNovo({ ...novo, padrao: e.target.checked })} />
+                padrão — quem não tem outro escolhido usa este
+              </label>
+            </div>
+            <div>
+              <button id="btnSalvarProvedor" className="btn" disabled={rodando === "form"} onClick={() => void salvarNomeado()}>
+                {editando ? "salvar mudanças" : "cadastrar"}
+              </button>
+              <button className="btn btn-mini ml-2" onClick={() => { setFormNomeadoAberto(false); setEditando(null); setModeloLivre(false); setNovo({ nome: "", tipo: "openai", base_url: "", chave: "", modelo: "", paraTodos: true, publico: true, padrao: false, escopoOrig: "global", temperatura: "", janela: "", reserva: "", espera: "" }); }}>
+                fechar
+              </button>
+            </div>
           </div>
         </div>
       )}
-
     </div>
   );
 }
-
 
 /* ------------------------------------------------------- comportamento do agente */
 

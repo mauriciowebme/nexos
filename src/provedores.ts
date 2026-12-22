@@ -280,6 +280,69 @@ async function definirPadraoNoEscopo(escopo: string, id: number): Promise<void> 
 }
 
 /** Marca como padrão do escopo (um por escopo). A escolha do chat não depende disso. */
+/* v3.117 — "quem atende o quê": provedor + modelo de cada papel (principal e subagente),
+ * gravados na linha da CONTA em `provider_config`. Vazio = padrão de sempre. */
+export type PapeisConta = {
+  provedor_principal: string;
+  modelo_principal: string;
+  provedor_subagente: string;
+  modelo_subagente: string;
+};
+
+export async function salvarPapeis(
+  user: Usuario,
+  body: {
+    tenant?: unknown;
+    principal?: { provedor?: unknown; modelo?: unknown };
+    subagente?: { provedor?: unknown; modelo?: unknown };
+  },
+): Promise<{ escopo: string; papeis: PapeisConta; avisos: string[] }> {
+  const escopo = tenantFor(user, typeof body.tenant === "string" ? body.tenant : null);
+  const avisos: string[] = [];
+  const resolver = async (alvo: { provedor?: unknown; modelo?: unknown }, papel: string) => {
+    const nome = String(alvo?.provedor ?? "").trim();
+    const modelo = String(alvo?.modelo ?? "").trim();
+    if (!nome) return { provedor: "", modelo };
+    const r = await q<Linha>(
+      `SELECT * FROM provedores WHERE escopo = ANY($1) AND (nome = $2 OR id::text = $2)
+       ORDER BY (escopo = $3) DESC LIMIT 1`,
+      [[escopo, GLOBAL], nome, escopo],
+    );
+    const l = r.rows[0];
+    if (!l) throw erro422(`provedor "${nome}" não está cadastrado`);
+    if (!podeVerProvedor(user, l)) throw erro422(`provedor "${nome}" não está disponível para a sua conta`);
+    /* pedido do dono: escolher um provedor desligado não bloqueia — liga e avisa */
+    if (!l.ativo) {
+      await q(`UPDATE provedores SET ativo = true, atualizado_em = now() WHERE id = $1`, [l.id]);
+      avisos.push(`ativei o provedor "${l.nome}" (estava desligado) para o ${papel}`);
+    }
+    const cache = Array.isArray(l.modelos) ? (l.modelos as unknown[]).map(String) : [];
+    if (modelo && modelo !== l.modelo && cache.length && !cache.includes(modelo)) {
+      throw erro422(`o provedor "${l.nome}" não anuncia o modelo "${modelo}" — use "modelos" na linha do provedor para descobrir a lista`);
+    }
+    return { provedor: String(l.nome), modelo };
+  };
+  const p = await resolver(body.principal ?? {}, "principal");
+  const s = await resolver(body.subagente ?? {}, "subagente");
+  await q(
+    `INSERT INTO provider_config (escopo, base_url, modelo, provedor_principal, modelo_principal, provedor_subagente, modelo_subagente)
+     VALUES ($1, '', '', $2, $3, $4, $5)
+     ON CONFLICT (escopo) DO UPDATE SET
+       provedor_principal = EXCLUDED.provedor_principal, modelo_principal = EXCLUDED.modelo_principal,
+       provedor_subagente = EXCLUDED.provedor_subagente, modelo_subagente = EXCLUDED.modelo_subagente,
+       atualizado_em = now()`,
+    [escopo, p.provedor, p.modelo, s.provedor, s.modelo],
+  );
+  return {
+    escopo,
+    papeis: {
+      provedor_principal: p.provedor, modelo_principal: p.modelo,
+      provedor_subagente: s.provedor, modelo_subagente: s.modelo,
+    },
+    avisos,
+  };
+}
+
 export async function definirPadrao(user: Usuario, id: number, tenantArg?: string | null): Promise<ProvedorPub> {
   if (!user.operador) throw erro409("só o operador define o padrão");
   const escopo = tenantFor(user, tenantArg ?? null);
