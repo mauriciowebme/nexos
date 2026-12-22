@@ -10566,8 +10566,8 @@ await bloco(t, "v3.6: máquinas por usuário — hub WS, pareamento, run, escopo
 
   /* v3.116 (dono, 21/12): o resumo acompanha toda resposta final do principal (texto ou voz),
      sem corte de tamanho — o tamanho é decisão do modelo (sugestão ~30 s de fala). Fica
-     gravado em chat_mensagens.resumo_voz e volta ao abrir a conversa. Na tela (v3.116.2) é
-     o parágrafo final, texto corrido, sem rótulo. */
+     gravado em chat_mensagens.resumo_voz e volta ao abrir a conversa. Na tela (v3.116.3) fecha
+     a resposta com o rótulo "Resumo:" e o texto no corpo normal. */
   const blocoV3116 = "v3.116: resumo em toda resposta final (texto), sugestão de tamanho e gravado na conversa";
   await bloco(t, blocoV3116, async () => {
     const f = fiscal();
@@ -10678,19 +10678,21 @@ await bloco(t, "v3.6: máquinas por usuário — hub WS, pareamento, run, escopo
       f.check("v3.116 desligado: a mensagem gravada fica sem `resumo_voz`",
         daDesligada.length === 3 && (daDesligada[2]?.resumo_voz ?? null) === null, daDesligada.map((m) => m.resumo_voz));
 
-      /* 5) TELA (v3.116.2, dono 22/12): o resumo fecha a mensagem como texto corrido, sem o
-         rótulo "Resumo:" e sem a barra à esquerda — o bloco antigo parecia linha do rastro. */
+      /* 5) TELA (v3.116.3, dono 22/12): o resumo fecha a mensagem com o rótulo "Resumo:" e o
+         texto no corpo normal, sem a barra à esquerda do bloco antigo (que parecia rastro). */
       const raiz = await call("GET", "/");
       const nomeJs = /\/painel\/assets\/(index-[A-Za-z0-9_-]+\.js)/.exec(String(raiz.texto))?.[1] ?? "";
       const js = nomeJs ? await fetch(BASE + "/painel/assets/" + nomeJs).then((r) => r.text()) : "";
       const nomeCss = /\/painel\/assets\/(index-[A-Za-z0-9_-]+\.css)/.exec(String(raiz.texto))?.[1] ?? "";
       const css = nomeCss ? await fetch(BASE + "/painel/assets/" + nomeCss).then((r) => r.text()) : "";
       f.check("v3.116.2 o pacote do front traz a classe do resumo", js.length > 100000 && js.includes("chat-resumo"), js.length);
-      f.check("v3.116.2 o resumo sai sem o rótulo \"Resumo:\" (texto corrido, como conclusão)",
-        js.length > 100000 && !js.includes("Resumo:"), js.includes("Resumo:"));
+      f.check("v3.116.3 o resumo traz o rótulo \"Resumo:\" (para saber que é resumo)",
+        js.length > 100000 && js.includes("Resumo:"), js.includes("Resumo:"));
       const regra = /\.chat-resumo\{[^}]*\}/.exec(css)?.[0] ?? "";
-      f.check("v3.116.2 o resumo não tem barra lateral nem letra apagada (visual de rastro)",
+      f.check("v3.116.3 o resumo não tem barra lateral nem letra apagada (visual de rastro)",
         Boolean(regra) && !regra.includes("border-left") && !regra.includes("color:"), regra.slice(0, 160));
+      f.check("v3.116.3 o resumo tem respiro acima (margin-top >= 1rem), descolado da resposta",
+        /\.chat-resumo\{[^}]*margin-top:(1rem|1\.\d+rem|[2-9]rem|[1-9]\d+px|\d{2,}px)/.test(css), regra.slice(0, 160));
     } finally {
       if (chave) await call("DELETE", `/usuarios/${conta}`, { key: OPKEY });
       psql(`DELETE FROM chat_mensagens WHERE tenant='${conta}';
