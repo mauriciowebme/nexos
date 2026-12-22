@@ -27,7 +27,8 @@ const INTERVALO_FECHO = 1500;
 const LIMITE_FECHO = 5 * 60 * 1000;
 /* Depois de uma fala aceita (ou de uma resposta dele), a janela segue aberta por
    este tempo: as falas seguintes entram sem repetir "Nexos". Parou de falar e a
-   janela fechou = a palavra de ativação volta a ser exigida. */
+   janela fechou = a palavra de ativação volta a ser exigida. Ligar o modo conversa
+   também abre a janela: a primeira fala já entra sem chamar (v3.116.4). */
 const JANELA_CONVERSA = 45_000;
 /* Fala que termina num conector ("qual é a previsão de") fica retida este tempo
    esperando a continuação, em vez de virar dois comandos. */
@@ -467,6 +468,9 @@ export function useModoConversa({ conversaId, escopo, tenant, enviar, aoFechar }
         microfone = captura;
         trechos = separador;
         iniciarMicrofone();
+        /* v3.116.4: ligar o modo já abre a janela de conversa — a primeira fala entra
+           sem precisar chamar "Nexos" (dono, 22/12); depois vale o de sempre. */
+        abrirJanela();
       } catch (erro) {
         if (abertura !== pedido) return;
         setErroMicrofone(erro instanceof DOMException && erro.name === "NotAllowedError"
