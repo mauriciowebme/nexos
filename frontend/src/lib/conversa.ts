@@ -195,8 +195,57 @@ export function velocidadeDoCusto(custo: unknown): MedicaoEscrita | null {
   return { ateLetraMs: Math.max(0, Number(c.ms_ate_primeira_letra ?? 0)), escritaMs, tokEscrita, tokS };
 }
 
+/* v3.118.0: o relógio da ativação é o do primeiro bloco de voz; o da fila começa no fim. */
+export const JANELA_VOZ_MS = 45_000;
+export const VALIDADE_FALA_MS = 90_000;
+export const JUNTA_FALA_MS = 2_200;
+export type JanelaVoz = { inicio: number; fim: number };
+export type CapturaVoz = {
+  sessao: symbol;
+  conversaId: number | null;
+  ordem: number;
+  inicio: number;
+  fim: number;
+  naJanela: boolean;
+};
+
+export function capturaNaJanela(inicio: number, janelas: readonly JanelaVoz[]): boolean {
+  return janelas.some((janela) => inicio >= janela.inicio && inicio < janela.fim);
+}
+
+export function falaExpirada(fala: Pick<CapturaVoz, "fim">, agora: number): boolean {
+  return agora >= fala.fim + VALIDADE_FALA_MS;
+}
+
+export function podeContinuarFala(anterior: CapturaVoz, proxima: Pick<CapturaVoz, "inicio" | "sessao">): boolean {
+  return anterior.sessao === proxima.sessao && proxima.inicio > anterior.inicio && proxima.inicio <= anterior.fim + JUNTA_FALA_MS;
+}
+
+export type EstadoTarefaVoz = "pendente" | "na_fila" | "rodando" | "terminou" | "falhou" | "cancelado";
+
+export function estadoFechoVoz(estado: "pronto" | "erro", texto: string, cancelamentoAceito = false): EstadoTarefaVoz {
+  if (estado === "pronto") return "terminou";
+  if (cancelamentoAceito) return "cancelado";
+  /* v3.118.0: a rota reúne falha e cancelamento em erro; reconhece as frases de cancelamento do fecho. */
+  return /(?:^|[.!?]\s+|\n)(?:(?:eu\s+)?cancelei\s+(?:a tarefa|esse pedido|o pedido|a execução)|removi esse pedido da fila|(?:a tarefa|o pedido|a execução) (?:foi |está )?cancelad[ao])\b/iu.test(texto.trim())
+    ? "cancelado" : "falhou";
+}
+
+export function textoFechoVoz(
+  estado: EstadoTarefaVoz, texto: string, entrega: string, nomes: readonly string[],
+): string {
+  const rotulo = estado === "terminou" ? "Tarefa concluída." : estado === "cancelado" ? "Tarefa cancelada." : "A tarefa falhou.";
+  const linhaEntrega = /(?:^|\n)\[entregou: ([^\n]*)\]\s*$/iu;
+  const itens = (linhaEntrega.exec(entrega)?.[1] ?? "")
+    .split("; ").map((item) => item.replace(/\s*\((?:anexo, )?id: [^)]+\)$/u, "")).filter(Boolean);
+  const corpo = texto.replace(linhaEntrega, "").trim();
+  const entregas = [...new Set(itens.length ? itens : nomes)];
+  return [rotulo, entregas.length ? `Entrega: ${entregas.join(", ")}.` : "", corpo].filter(Boolean).join(" ");
+}
+
 type OpcoesTurno = {
   voz?: true;
+  captura?: CapturaVoz;
   aoTerminar?: (dados: Record<string, unknown> | null, erro?: string) => void;
 };
 
@@ -482,6 +531,20 @@ export function cancelar(chave: string, id: string): void {
   notifica(chave);
 }
 
+/* v3.118.0: remove somente voz ainda na fila da sessão. O turno já entregue ao transporte
+ * segue na conversa, junto com qualquer pergunta digitada. */
+export function retirarVozDaFila(chave: string, sessao: symbol, agora?: number): number {
+  const c = pega(chave);
+  const removidos = c.fila.filter(({ opcoes }) => opcoes?.captura?.sessao === sessao &&
+    (agora === undefined || falaExpirada(opcoes.captura, agora)));
+  if (!removidos.length) return 0;
+  const ids = new Set(removidos.map(({ id }) => id));
+  c.msgs = c.msgs.filter((m) => !ids.has(m.id));
+  c.fila = c.fila.filter((turno) => !ids.has(turno.id));
+  notifica(chave);
+  return removidos.length;
+}
+
 /** v3.18 (T001): a tela registrou o id da tarefa criada (transporte chama depois do POST /chat/tarefa) */
 export function registrarTarefa(chave: string, id: string): void {
   const c = pega(chave);
@@ -734,7 +797,15 @@ export async function reativar(
 async function bombeia(chave: string, memoria: string, tenant: string | undefined, transportar: Transportar): Promise<void> {
   const c = pega(chave);
   if (c.rodando) return;
-  const item = c.fila.shift();
+  let item = c.fila.shift();
+  /* v3.118.0: o prazo também vale na saída da fila, inclusive após timers suspensos.
+     O id adotado pelo rascunho pode preencher uma captura que originalmente ainda não tinha id. */
+  while (item?.opcoes?.captura && falaExpirada(item.opcoes.captura, performance.now())) {
+    const expirada = item;
+    c.msgs = c.msgs.filter((m) => m.id !== expirada.id);
+    expirada.opcoes?.aoTerminar?.(null, "Uma fala expirou na fila.");
+    item = c.fila.shift();
+  }
   if (!item) {
     notifica(chave);
     return;
@@ -759,7 +830,7 @@ async function bombeia(chave: string, memoria: string, tenant: string | undefine
        CRIA a conversa do turno. Antes ia sem o campo e caía na conversa mais recente da gaveta. */
     const saida = await transportar(
       { pergunta: item.texto, memoria, ...(tenant ? { tenant } : {}), ...(item.imagens?.length ? { imagens: item.imagens } : {}),
-        ...(item.arquivos?.length ? { anexos: item.arquivos } : {}), conversa_id: c.conversaId ?? 0,
+        ...(item.arquivos?.length ? { anexos: item.arquivos } : {}), conversa_id: item.opcoes?.captura?.conversaId ?? c.conversaId ?? 0,
         ...(item.opcoes?.voz ? { voz: true } : {}) },
       (e) => {
       const bolha = c.msgs.find((m) => m.id === vivoId);

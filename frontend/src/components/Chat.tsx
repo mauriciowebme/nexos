@@ -27,7 +27,8 @@ import {
   type FerramentaLinha,
   type Linha,
   type SegmentoRastro,
-  type Transportar, tarefaViva, falarNoTurno, type AnexoEnviado, type RetratoContexto, velocidadeDoCusto } from "../lib/conversa";
+  type Transportar, tarefaViva, falarNoTurno, type AnexoEnviado, type RetratoContexto, velocidadeDoCusto,
+  type EstadoTarefaVoz } from "../lib/conversa";
 import type { ChatHistorico, Compactacao, ProviderResp } from "../types";
 
 /** v3.73: número no jeito brasileiro (18.400), porque o do medidor é lido por gente. */
@@ -136,6 +137,15 @@ function MedidorContexto({ ctx }: { ctx: RetratoContexto }) {
 type TarefaStatus = { id: string; pergunta?: string; status: string; parcial: string; ferramentas?: unknown[]; telas?: unknown[]; aviso?: string | null; conversa_id?: number | null; tarefa_id?: string | null };
 
 type FechoTexto = { estado: "aguardando" | "pronto" | "erro"; tarefa_id: string | null };
+/* v3.118.0: os estados do pedido falado continuam visíveis enquanto o servidor trabalha. */
+const ROTULO_TAREFA_VOZ: Record<EstadoTarefaVoz, string> = {
+  pendente: "Aguardando resultado…",
+  na_fila: "Na fila",
+  rodando: "Em execução",
+  terminou: "Concluída",
+  falhou: "Falhou",
+  cancelado: "Cancelada",
+};
 type FilaFechosTexto = {
   id: number;
   chave: string;
@@ -1275,12 +1285,21 @@ export function Chat({
   const modoConversa = useModoConversa({
     conversaId,
     escopo: chaveRascunho,
+    chave,
+    conta: escopo.tenant,
     tenant: tenantParam,
-    enviar: (comando, aoTerminar) => {
-      enviarNaConversa(chave, comando, memoria, tenantParam, transportar, undefined, undefined, { voz: true, aoTerminar });
+    enviar: (comando, captura, aoTerminar) => {
+      enviarNaConversa(chave, comando, memoria, tenantParam, transportar, undefined, undefined, { voz: true, captura, aoTerminar });
     },
     aoFechar: (id) => aoFechar(id, chaveRascunho),
   });
+  const vozEmExecucao = snap.msgs.find((m) => m.voz && m.enviando && !m.naFila);
+  const vozNaFila = snap.fila.filter((turno) => turno.opcoes?.voz);
+
+  function digitar() {
+    if (modoConversa.ligado) modoConversa.desligar();
+    requestAnimationFrame(() => campoRef.current?.focus());
+  }
 
   /* a pílula de escrita acompanha o texto digitado (até ~5 linhas) em vez de esconder o
      restante atrás de um campo de altura fixa */
@@ -2186,26 +2205,70 @@ export function Chat({
                 </button>
               )}
               </div>
-              <div aria-live="polite" className={modoConversa.ligado ? "space-y-1 px-2 text-xs text-txt2" : "sr-only"}>
-                {modoConversa.ligado && (
-                  <>
-                    <p>{modoConversa.estado} · {modoConversa.janelaAberta ? "Pode falar sem dizer 'Nexos'" : "Comece com 'Nexos'"}</p>
-                    {/* v3.106: botão "Parar fala" — corta o áudio e a fila sem desligar o modo conversa */}
-                    {modoConversa.falando && (
-                      <button
-                        type="button"
-                        id="chatPararFala"
-                        className="btn btn-mini"
-                        title="parar de falar (o modo conversa continua ligado)"
-                        onClick={modoConversa.pararFala}
-                      >
-                        Parar fala
+              {/* v3.118.0: preparação e escuta têm estados independentes. A fila inclui
+                  tanto capturas locais quanto comandos que ainda não saíram do Chat. */}
+              <div className="space-y-1 px-2 text-xs text-txt2">
+                <div aria-live="polite">
+                  {modoConversa.ligado && <p>{[
+                    vozEmExecucao && "Pensando…",
+                    modoConversa.audioEstado,
+                    modoConversa.estadoEscuta,
+                  ].filter(Boolean).join(" · ")}</p>}
+                  {!modoConversa.ligado && modoConversa.audioEstado && <p>{modoConversa.audioEstado}</p>}
+                  {vozEmExecucao && <p className="break-words">Em execução · {vozEmExecucao.texto}</p>}
+                  {modoConversa.avisoFila && <p>{modoConversa.avisoFila}</p>}
+                  {modoConversa.ligado && modoConversa.semSintese && <p>A síntese de voz está indisponível.</p>}
+                  {modoConversa.semStt && <p>A transcrição do servidor está indisponível.</p>}
+                </div>
+                {(modoConversa.fila.length > 0 || vozNaFila.length > 0) && (
+                  <ul aria-label="Fila de voz" className="list-disc break-words pl-4">
+                    {vozNaFila.map((turno) => <li key={turno.id}>Na fila · {turno.texto}</li>)}
+                    {modoConversa.fila.map((fala) => <li key={fala.ordem}>{fala.texto}</li>)}
+                  </ul>
+                )}
+                {modoConversa.tarefas.map((tarefa) => (
+                  <div key={tarefa.id} className="flex flex-wrap items-center gap-2">
+                    <span role="status" title={tarefa.id} className="break-words">
+                      Tarefa · {ROTULO_TAREFA_VOZ[tarefa.estado]}{tarefa.pedido && ` · ${tarefa.pedido}`}
+                    </span>
+                    {tarefa.estado === "rodando" && (
+                      <button type="button" className="btn btn-mini" disabled={tarefa.cancelando || tarefa.cancelamentoAceito}
+                        onClick={() => modoConversa.cancelarTarefa(tarefa.id)}>
+                        {tarefa.cancelando || tarefa.cancelamentoAceito ? "Cancelando…" : "Cancelar tarefa"}
                       </button>
                     )}
-                    {modoConversa.aguardando && <p>Aguardando resultado…</p>}
-                    {modoConversa.semSintese && <p>A síntese de voz está indisponível.</p>}
-                  </>
-                )}
+                    {tarefa.resultado && (
+                      <button type="button" className="btn btn-mini" disabled={!!modoConversa.audioEstado}
+                        onClick={() => modoConversa.ouvirResultado(tarefa.id)}>Ouvir resultado</button>
+                    )}
+                  </div>
+                ))}
+                <div className="flex flex-wrap gap-2">
+                  {modoConversa.audioEstado && (
+                    <button type="button" id="chatPararFala" className="btn btn-mini"
+                      title="parar de falar (o modo conversa continua ligado)" onClick={modoConversa.pararFala}>
+                      Parar fala
+                    </button>
+                  )}
+                  {modoConversa.podeRetomar && (
+                    <button type="button" className="btn btn-mini" onClick={modoConversa.retomar}>Retomar</button>
+                  )}
+                  {modoConversa.tentarMicrofone && (
+                    <button type="button" className="btn btn-mini" onClick={modoConversa.retomar}>
+                      Tentar microfone novamente
+                    </button>
+                  )}
+                  {modoConversa.semStt && (
+                    <button type="button" className="btn btn-mini" onClick={modoConversa.consultarVoz}>Verificar voz novamente</button>
+                  )}
+                  {(modoConversa.ligado || modoConversa.semStt) && (
+                    <button type="button" className="btn btn-mini" onClick={digitar}>Digitar</button>
+                  )}
+                  {modoConversa.podeRepetir && (
+                    <button type="button" className="btn btn-mini" disabled={!!modoConversa.audioEstado}
+                      onClick={modoConversa.ouvirResposta}>Ouvir resposta novamente</button>
+                  )}
+                </div>
               </div>
               {modoConversa.erros.map((erro, i) => erro && (
                 <p key={i} role="alert" className="px-2 text-xs text-vermelho [overflow-wrap:anywhere]">{erro}</p>

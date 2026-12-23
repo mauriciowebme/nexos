@@ -12,7 +12,8 @@ import test from "node:test";
 import assert from "node:assert/strict";
 import {
   chaveConversa, definirConversa, enviar, estado, pedirParada, reativar, registrarTarefa, repetirUltima, semear, tarefaViva,
-  type Transportar,
+  capturaNaJanela, estadoFechoVoz, falaExpirada, JANELA_VOZ_MS, JUNTA_FALA_MS,
+  podeContinuarFala, retirarVozDaFila, textoFechoVoz, VALIDADE_FALA_MS, type Transportar,
 } from "../frontend/src/lib/conversa";
 
 const TENANT = "teste";
@@ -174,4 +175,93 @@ test("v3.106 — rascunho (conversa nova) manda conversa_id 0 e adota o id que o
   assert.equal(pedida, 0, "rascunho pede conversa NOVA (zero) — nunca a mais recente da gaveta");
   await new Promise((r) => setTimeout(r, 10));
   assert.equal(estado(chave).conversaId, 106, "a conversa adota o id criado pelo servidor");
+});
+
+/* v3.118.0: começo da captura, envelhecimento e continuação têm relógios próprios. */
+test("v3.118.0 — ativação usa o início da captura, inclusive entre duas janelas", () => {
+  const janelas = [{ inicio: 1000, fim: 1000 + JANELA_VOZ_MS }, { inicio: 50_000, fim: 95_000 }];
+  assert.equal(capturaNaJanela(45_999, janelas), true);
+  assert.equal(capturaNaJanela(46_000, janelas), false);
+  assert.equal(capturaNaJanela(49_999, janelas), false);
+  assert.equal(capturaNaJanela(50_000, janelas), true);
+});
+
+test("v3.118.0 — validade na fila começa no fim e independe da janela", () => {
+  const fim = 61_000;
+  assert.equal(falaExpirada({ fim }, fim + VALIDADE_FALA_MS - 1), false);
+  assert.equal(falaExpirada({ fim }, fim + VALIDADE_FALA_MS), true);
+});
+
+test("v3.118.0 — continuação usa o início capturado e exige a mesma sessão", () => {
+  const sessao = Symbol();
+  const anterior = { sessao, conversaId: 118, ordem: 1, inicio: 1000, fim: 3000, naJanela: true };
+  assert.equal(podeContinuarFala(anterior, { sessao, inicio: anterior.fim + JUNTA_FALA_MS }), true);
+  assert.equal(podeContinuarFala(anterior, { sessao, inicio: anterior.fim + JUNTA_FALA_MS + 1 }), false);
+  assert.equal(podeContinuarFala(anterior, { sessao, inicio: anterior.inicio - 1 }), false);
+  assert.equal(podeContinuarFala(anterior, { sessao: Symbol(), inicio: 3100 }), false);
+});
+
+test("v3.118.0 — desligar tira apenas voz não enviada da sessão", async () => {
+  const chave = chaveConversa(TENANT, "retirar-voz");
+  const sessao = Symbol();
+  const fim = performance.now();
+  const captura = { sessao, conversaId: 118, ordem: 1, inicio: fim - 1200, fim, naJanela: true };
+  const pedidos: string[] = [];
+  let liberar!: () => void;
+  const rodando = new Promise<void>((resolve) => { liberar = resolve; });
+  const transportar: Transportar = async ({ pergunta, conversa_id }) => {
+    pedidos.push(pergunta);
+    if (pergunta === "voz enviada") {
+      assert.equal(conversa_id, 118);
+      await rodando;
+    }
+    return { resposta: "ok", conversa_id: 118 };
+  };
+  enviar(chave, "voz enviada", "", TENANT, transportar, undefined, undefined, { voz: true, captura });
+  enviar(chave, "voz na fila", "", TENANT, transportar, undefined, undefined, { voz: true, captura });
+  const acabou = new Promise<void>((resolve) => {
+    enviar(chave, "texto na fila", "", TENANT, transportar, undefined, undefined, { aoTerminar: () => resolve() });
+  });
+  assert.equal(retirarVozDaFila(chave, Symbol()), 0);
+  assert.equal(retirarVozDaFila(chave, sessao, fim + VALIDADE_FALA_MS - 1), 0);
+  assert.equal(retirarVozDaFila(chave, sessao), 1);
+  assert.equal(estado(chave).msgs.some((m) => m.texto === "voz na fila"), false);
+  liberar();
+  await acabou;
+  assert.deepEqual(pedidos, ["voz enviada", "texto na fila"]);
+});
+
+test("v3.118.0 — a saída da fila avisa a expiração e segue para o próximo pedido", async () => {
+  const chave = chaveConversa(TENANT, "expirar-voz");
+  const fim = performance.now() - VALIDADE_FALA_MS;
+  const captura = { sessao: Symbol(), conversaId: 118, ordem: 1, inicio: fim - 1200, fim, naJanela: true };
+  const pedidos: string[] = [];
+  const transportar: Transportar = async ({ pergunta }) => {
+    pedidos.push(pergunta);
+    return { resposta: "ok", conversa_id: 118 };
+  };
+  enviar(chave, "em execução", "", TENANT, transportar);
+  const aviso = new Promise<string | undefined>((resolve) => {
+    enviar(chave, "fala antiga", "", TENANT, transportar, undefined, undefined, {
+      voz: true, captura, aoTerminar: (_dados, erro) => resolve(erro),
+    });
+  });
+  const acabou = new Promise<void>((resolve) => {
+    enviar(chave, "próximo pedido", "", TENANT, transportar, undefined, undefined, { aoTerminar: () => resolve() });
+  });
+  assert.equal(await aviso, "Uma fala expirou na fila.");
+  await acabou;
+  assert.equal(estado(chave).msgs.some((m) => m.texto === "fala antiga"), false);
+  assert.deepEqual(pedidos, ["em execução", "próximo pedido"]);
+});
+
+test("v3.118.0 — fecho fala o desfecho e os nomes das entregas", () => {
+  assert.equal(estadoFechoVoz("pronto", "Resultado"), "terminou");
+  assert.equal(estadoFechoVoz("erro", "Cancelei a tarefa em andamento."), "cancelado");
+  assert.equal(estadoFechoVoz("erro", "Há um resultado parcial.\nA tarefa foi cancelada pelo usuário."), "cancelado");
+  assert.equal(estadoFechoVoz("erro", "Não consegui entregar o resultado da tarefa."), "falhou");
+  assert.equal(estadoFechoVoz("erro", "Execução interrompida.", true), "cancelado");
+  assert.equal(textoFechoVoz("terminou", "Pronto.", "", ["resumo.pdf"]), "Tarefa concluída. Entrega: resumo.pdf. Pronto.");
+  assert.equal(textoFechoVoz("terminou", "Pronto.\n\n[entregou: mapa.csv (anexo, id: x)]",
+    "Pronto.\n\n[entregou: mapa.csv (anexo, id: x)]", []), "Tarefa concluída. Entrega: mapa.csv. Pronto.");
 });

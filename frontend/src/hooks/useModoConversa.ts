@@ -1,42 +1,97 @@
 import { useEffect, useLayoutEffect, useRef, useState } from "react";
 import { api, ApiErro, qs } from "../services/api";
 import { abrirMicrofone, separarFalas } from "../services/voz";
+import {
+  capturaNaJanela, chaveConversa, estadoFechoVoz, falaExpirada, JANELA_VOZ_MS, JUNTA_FALA_MS,
+  podeContinuarFala, retirarVozDaFila, textoFechoVoz, VALIDADE_FALA_MS,
+  type CapturaVoz, type EstadoTarefaVoz, type JanelaVoz,
+} from "../lib/conversa";
+import type { FechosDaConversa, MensagemServidor } from "../lib/conversas";
 
 type EstadoVoz = { stt: boolean; tts: boolean };
-type Fala = { pedido: AbortController; fonte?: AudioBufferSourceNode };
-type FechoVoz = {
-  estado: "aguardando" | "pronto" | "erro";
-  tarefa_id: string | null;
-  texto: string | null;
-};
+type Escuta = "ociosa" | "abrindo" | "ouvindo" | "pausada" | "retomar";
 type FinalDoTurno = (dados: Record<string, unknown> | null, erro?: string) => void;
-
 type Opcoes = {
   conversaId: number | null;
   escopo: string;
+  chave: string;
+  conta: string;
   tenant?: string;
-  enviar: (comando: string, aoTerminar: FinalDoTurno) => void;
+  enviar: (comando: string, captura: CapturaVoz, aoTerminar: FinalDoTurno) => void;
   aoFechar: (conversaId: number) => void;
 };
+type AudioCapturado = CapturaVoz & { wav: string };
+type TextoCapturado = CapturaVoz & { texto: string };
+type TarefaVoz = {
+  id: string;
+  pedido?: string;
+  estado: EstadoTarefaVoz;
+  ate: number;
+  resultado?: string;
+  anunciar?: boolean;
+  cancelando?: boolean;
+  cancelamentoAceito?: boolean;
+  guardarNaAba?: boolean;
+};
+type Registro = {
+  chave: string;
+  tarefas: Map<string, TarefaVoz>;
+  cursor: string | null;
+  relerCursor: boolean;
+  repetir?: string;
+  avisarResposta?: () => void;
+};
+type RespostaFalavel = { texto: string; registro: Registro; tarefa?: TarefaVoz };
+type Fala = {
+  resposta: RespostaFalavel;
+  pedido: AbortController;
+  buffers: AudioBuffer[];
+  fontes: AudioBufferSourceNode[];
+  pronta: boolean;
+};
+type FechoVoz = { estado: "aguardando" | "pronto" | "erro"; tarefa_id: string | null; texto: string | null };
+type HistoricoVoz = {
+  fechos?: FechosDaConversa;
+  mensagens: (MensagemServidor & { tarefa_subagente_id?: string | null })[];
+};
+
+/* v3.118.0: o fecho pertence à conversa, inclusive quando o Chat desmonta durante a tarefa. */
+const registros = new Map<string, Registro>();
+const INTERVALO_FECHO = 1500;
+const LIMITE_FECHO = 5 * 60_000;
+const PRAZO_STT = 25_000;
+const PRAZO_TTS = 20_000;
+const PRAZO_CONSULTA = 12_000;
+const MARGEM_ECO = 250;
+const LIMITE_FILA_STT = 8;
+
+/* v3.118.0: depois de recarregar a aba, os IDs ainda podem buscar o resultado no servidor.
+   O texto da conversa e o áudio permanecem fora do sessionStorage. */
+function lerRegistro(chave: string): Registro {
+  const tarefas = new Map<string, TarefaVoz>();
+  try {
+    const ids: unknown = JSON.parse(sessionStorage.getItem(chave) ?? "[]");
+    if (Array.isArray(ids)) {
+      for (const id of ids) {
+        if (typeof id === "string") tarefas.set(id, { id, estado: "pendente", ate: 0, guardarNaAba: true });
+      }
+    }
+  } catch { /* armazenamento indisponível: segue com o registro em memória */ }
+  return { chave, tarefas, cursor: null, relerCursor: true };
+}
+
+function guardarIds(registro: Registro) {
+  const ids = Array.from(registro.tarefas.values()).filter((tarefa) => tarefa.guardarNaAba).map((tarefa) => tarefa.id);
+  try {
+    if (ids.length) sessionStorage.setItem(registro.chave, JSON.stringify(ids));
+    else sessionStorage.removeItem(registro.chave);
+  } catch { /* a conversa ainda pode recuperar o histórico */ }
+}
 
 /* O Whisper medido no servidor escreveu "Nexus" onde foi dito "Nexos".
    A ativação aceita nexos, nexus, nexo e necos, com um chamado curto na frente
    ("ei", "oi", "olha", "escuta", "fala") — como o "Okay Nabu" do Home Assistant. */
 const ATIVACAO = /^(?:(?:ei|hei|oi|ol[áa]|olha|escuta|fala)[\s\p{P}]+)?n[ée][ckx]s?[ou]s?(?=$|[\s\p{P}])[\s\p{P}]*/iu;
-const INTERVALO_FECHO = 1500;
-const LIMITE_FECHO = 5 * 60 * 1000;
-/* Depois de uma fala aceita (ou de uma resposta dele), a janela segue aberta por
-   este tempo: as falas seguintes entram sem repetir "Nexos". Parou de falar e a
-   janela fechou = a palavra de ativação volta a ser exigida. Ligar o modo conversa
-   também abre a janela: a primeira fala já entra sem chamar (v3.116.4). */
-const JANELA_CONVERSA = 45_000;
-/* v3.117.2 (dono, 22/12): enquanto ELE fala a resposta o microfone fica calado — o eco da
-   própria voz não vira comando (era o que cortava a resposta e o fazia responder a si
-   mesmo). Um limiar só; o "Parar fala" segue calando no meio. */
-const LIMIAR_VOZ = 0.012;
-/* Fala que termina num conector ("qual é a previsão de") fica retida este tempo
-   esperando a continuação, em vez de virar dois comandos. */
-const JUNTA_ESPERA = 1500;
 const CONECTORES_FINAIS = new Set([
   "de", "da", "do", "das", "dos", "em", "no", "na", "nos", "nas", "para", "pra", "pro",
   "que", "qual", "quais", "quando", "onde", "como", "quem", "por", "com", "sem", "ao",
@@ -50,499 +105,939 @@ export function pareceIncompleta(texto: string): boolean {
   return CONECTORES_FINAIS.has(palavras[palavras.length - 1].toLowerCase());
 }
 
-export function useModoConversa({ conversaId, escopo, tenant, enviar, aoFechar }: Opcoes) {
+export function useModoConversa({ conversaId, escopo, chave, conta, tenant, enviar, aoFechar }: Opcoes) {
   const temMicrofone = typeof navigator.mediaDevices?.getUserMedia === "function"
     && typeof window.AudioWorkletNode === "function";
   const [vozServidor, setVozServidor] = useState<EstadoVoz | null>(null);
   const [ligado, setLigado] = useState(false);
+  const [escuta, setEscuta] = useState<Escuta>("ociosa");
   const [janelaAberta, setJanelaAberta] = useState(false);
-  const [transcrevendo, setTranscrevendo] = useState(false);
-  const [pensando, setPensando] = useState(false);
-  const [falando, setFalando] = useState(false);
-  const [aguardando, setAguardando] = useState(false);
+  const [audioEstado, setAudioEstado] = useState<"" | "Preparando áudio…" | "Falando…">("");
+  const [fila, setFila] = useState<{ ordem: number; texto: string }[]>([]);
+  const [tarefas, setTarefas] = useState<TarefaVoz[]>([]);
+  const [podeRepetir, setPodeRepetir] = useState(false);
+  const [avisoFila, setAvisoFila] = useState("");
   const [erroMicrofone, setErroMicrofone] = useState("");
+  const [erroStt, setErroStt] = useState("");
   const [erroChat, setErroChat] = useState("");
   const [erroFala, setErroFala] = useState("");
   const chat = useRef({ enviar, aoFechar });
+  const consultaVoz = useRef<() => void>(() => undefined);
   const controles = useRef<{
     alternar: () => void;
-    selecionar: (id: number | null, escopo: string) => void;
+    desligar: () => void;
+    selecionar: (id: number | null, escopo: string, chave: string) => void;
     pararFala: () => void;
+    retomar: () => void;
     enviarComando: (comando: string) => void;
+    ouvir: (tarefaId?: string) => void;
+    cancelarTarefa: (tarefaId: string) => void;
   } | null>(null);
 
   useLayoutEffect(() => {
     chat.current = { enviar, aoFechar };
   }, [enviar, aoFechar]);
 
+  /* v3.118.0: uma consulta nova substitui a anterior, inclusive ao ganhar foco ou rede. */
   useEffect(() => {
-    const consulta = new AbortController();
+    let consulta: AbortController | undefined;
+    function consultar() {
+      consulta?.abort();
+      const pedido = new AbortController();
+      consulta = pedido;
+      void api<EstadoVoz>("/voz/estado", { signal: pedido.signal })
+        .then((estado) => {
+          if (!pedido.signal.aborted) setVozServidor(estado);
+        })
+        .catch(() => {
+          if (!pedido.signal.aborted) setVozServidor({ stt: false, tts: false });
+        });
+    }
+    function consultarVisivel() {
+      if (document.visibilityState === "visible") consultar();
+    }
     setVozServidor(null);
-    void api<EstadoVoz>("/voz/estado", { signal: consulta.signal })
-      .then((estado) => {
-        if (!consulta.signal.aborted) setVozServidor(estado);
-      })
-      .catch(() => {
-        if (!consulta.signal.aborted) setVozServidor({ stt: false, tts: false });
-      });
-    return () => consulta.abort();
-  }, [tenant]);
+    consultaVoz.current = consultar;
+    consultar();
+    window.addEventListener("focus", consultarVisivel);
+    window.addEventListener("online", consultarVisivel);
+    document.addEventListener("visibilitychange", consultarVisivel);
+    return () => {
+      consulta?.abort();
+      consultaVoz.current = () => undefined;
+      window.removeEventListener("focus", consultarVisivel);
+      window.removeEventListener("online", consultarVisivel);
+      document.removeEventListener("visibilitychange", consultarVisivel);
+    };
+  }, [conta, tenant]);
 
   useLayoutEffect(() => {
-    let escutaAtiva = false;
-    let geracao = 0;
-    let pendentes = 0;
+    let ativo = false;
+    let encerrado = false;
+    let visivel = document.visibilityState === "visible";
+    let sessao = Symbol();
+    let ordem = 0;
     let escopoAtual = "";
-    let conversaSelecionada: number | null = null;
-    let conversaAtual: number | null = null;
-    let cursor: string | null = null;
+    let chaveAtual = "";
+    let selecionada: number | null = null;
+    let idAtual: number | null = null;
     let contexto: AudioContext | undefined;
     let microfone: Awaited<ReturnType<typeof abrirMicrofone>> | undefined;
     let abertura: AbortController | undefined;
     let trechos: ReturnType<typeof separarFalas> | undefined;
     let capturando = false;
-    let pedidoStt: AbortController | undefined;
-    let reinicio: number | undefined;
-    let falaAtual: Fala | null = null;
-    const filaFalas: string[] = [];
-    let pedidoFecho: AbortController | undefined;
-    let proximaConsulta: number | undefined;
-    const tarefas = new Map<string, number>();
-    let janelaConversa = 0;
+    let eco: number | undefined;
+    const janelas: JanelaVoz[] = [];
     let prazoJanela: number | undefined;
-    let retida: { texto: string; ate: number; prazo: number } | undefined;
-    const filaStt: string[] = [];
-    /* v3.117.2: texto que volta do STT enquanto ELE fala; espera a fala acabar para virar
-       comando (o áudio foi captado antes de a fala começar — não corta a resposta). */
-    const textoNaFala: string[] = [];
+    let filaTimer: number | undefined;
+    const filaStt: AudioCapturado[] = [];
+    const textoNaFala: TextoCapturado[] = [];
+    let stt: { fala: AudioCapturado; pedido: AbortController; prazo: number } | undefined;
+    let retida: TextoCapturado | undefined;
+    let prazoRetida: number | undefined;
+    let descartes = 0;
+    let ultimaAtividade = 0;
+    let falaAtual: Fala | undefined;
+    let pedidoOuvir = 0;
+    const filaFalas: RespostaFalavel[] = [];
+    let pedidoFecho: AbortController | undefined;
+    let proximoFecho: number | undefined;
+    let relerConversa = false;
+    let enviouVoz = false;
 
-    function pausarMicrofone() {
-      window.clearTimeout(reinicio);
-      capturando = false;
-      microfone?.ativar(false);
-      trechos?.limpar();
-    }
-
-    /* v3.116.5: o microfone fica ligado enquanto o modo está ligado — também durante a
-       transcrição e a fala dele (barge-in). Só a saída do modo desliga a captura. */
-    function iniciarMicrofone() {
-      if (!escutaAtiva || !microfone || capturando) return;
-      capturando = true;
-      microfone.ativar(true);
-    }
-
-    function agendarEscuta() {
-      window.clearTimeout(reinicio);
-      /* v3.117.2: nada de religar o microfone enquanto ele fala (pausarMicrofone em `falar`). */
-      if (escutaAtiva && !capturando && !falaAtual && !filaFalas.length) {
-        reinicio = window.setTimeout(iniciarMicrofone, 250);
+    function registro(id: number) {
+      const chave = chaveConversa(conta, `c${id}`);
+      let atual = registros.get(chave);
+      if (!atual) {
+        atual = lerRegistro(`nexos.voz.tarefas.${chave}`);
+        registros.set(chave, atual);
       }
+      return atual;
+    }
+
+    function publicarTarefas() {
+      const atual = idAtual === null ? undefined : registro(idAtual);
+      setTarefas(Array.from(atual?.tarefas.values() ?? [], (tarefa) => ({ ...tarefa })));
+      setPodeRepetir(Boolean(atual?.repetir));
+    }
+
+    /* v3.118.0: um stream aberto pelo Chat anterior ainda pode terminar depois da remontagem. */
+    function mudouRegistro() {
+      publicarTarefas();
+      agendarFecho();
+    }
+
+    function definirId(id: number | null) {
+      if (idAtual !== null && registro(idAtual).avisarResposta === mudouRegistro) {
+        registro(idAtual).avisarResposta = undefined;
+      }
+      idAtual = id;
+      if (id !== null) registro(id).avisarResposta = mudouRegistro;
+    }
+
+    function publicarFila() {
+      const audios = stt ? [stt.fala, ...filaStt] : filaStt;
+      setFila([
+        ...audios.map(({ ordem }, posicao) => ({ ordem, texto: stt && posicao === 0 ? "Transcrevendo…" : "Áudio aguardando transcrição" })),
+        ...textoNaFala.map(({ ordem, texto }) => ({ ordem, texto: texto || "Trecho sem texto" })),
+        ...(retida ? [{ ordem: retida.ordem, texto: `${retida.texto} (aguardando continuação)` }] : []),
+      ].sort((a, b) => a.ordem - b.ordem));
+    }
+
+    function avisarDescarte(quantidade: number, motivo: string) {
+      if (!quantidade || encerrado) return;
+      descartes += quantidade;
+      setAvisoFila(`Falas descartadas: ${descartes}. ${motivo}`);
     }
 
     function abrirJanela() {
-      janelaConversa = Date.now() + JANELA_CONVERSA;
+      const inicio = performance.now();
+      const fim = inicio + JANELA_VOZ_MS;
+      const ultima = janelas.at(-1);
+      if (ultima && inicio <= ultima.fim) ultima.fim = fim;
+      else janelas.push({ inicio, fim });
       window.clearTimeout(prazoJanela);
       setJanelaAberta(true);
-      prazoJanela = window.setTimeout(() => {
-        prazoJanela = undefined;
-        janelaConversa = 0;
-        setJanelaAberta(false);
-      }, JANELA_CONVERSA);
+      prazoJanela = window.setTimeout(() => setJanelaAberta(false), JANELA_VOZ_MS);
+    }
+
+    function pausarMicrofone(estado: Escuta) {
+      capturando = false;
+      microfone?.ativar(false);
+      trechos?.limpar();
+      setEscuta(estado);
+    }
+
+    function iniciarMicrofone() {
+      if (!ativo || !visivel || eco !== undefined || falaAtual?.fontes.length || abertura) return;
+      if (!microfone?.pronta() || contexto?.state !== "running") {
+        pausarMicrofone("retomar");
+        return;
+      }
+      if (!capturando) {
+        capturando = true;
+        microfone.ativar(true);
+        ultimaAtividade = performance.now();
+      }
+      setEscuta("ouvindo");
     }
 
     function limparRetida() {
-      window.clearTimeout(retida?.prazo);
+      window.clearTimeout(prazoRetida);
       retida = undefined;
     }
 
-    function enviarRetida() {
-      const texto = retida?.texto;
+    function soltarRetida() {
+      if (!retida) return;
+      const fala = retida;
       limparRetida();
-      if (texto && escutaAtiva) enviarComando(texto);
+      enviarComando(fala);
+      publicarFila();
     }
 
-    function aplicarTexto(texto: string) {
-      const limpo = texto.trim();
-      if (!limpo) return;
-      const ativou = ATIVACAO.test(limpo);
-      if (!ativou && Date.now() >= janelaConversa) return;
-      abrirJanela();
-      if (ativou) limparRetida();
-      const comando = ativou ? limpo.replace(ATIVACAO, "").trim() : limpo;
-      if (!comando) return;
-
-      if (retida && Date.now() >= retida.ate) enviarRetida();
-      const combinado = retida ? `${retida.texto} ${comando}` : comando;
-      limparRetida();
-      if (pareceIncompleta(combinado)) {
-        retida = {
-          texto: combinado,
-          ate: Date.now() + JUNTA_ESPERA,
-          prazo: window.setTimeout(enviarRetida, JUNTA_ESPERA),
-        };
-      } else {
-        enviarComando(combinado);
-      }
-    }
-
-    /* v3.117.2: o que voltou do STT durante a fala dele vira comando agora que a fala acabou. */
-    function aplicarPendentes() {
-      const pendentes = textoNaFala.splice(0);
-      for (const texto of pendentes) aplicarTexto(texto);
-    }
-
-    /* O microfone segue ligado durante a transcrição: a fala que terminar nesse meio
-       entra na fila e é transcrita em seguida, sem se perder.
-       v3.116.5: a fala que termina durante o turno entra na fila; antes era jogada fora.
-       v3.117.2: enquanto ELE fala o microfone fica pausado (`falar`) — o eco da própria
-       voz não entra; quem volta tarde do STT espera a fala acabar (`aplicarPendentes`). */
-    function receberFala(wav: string) {
-      if (pedidoStt) {
-        if (filaStt.length < 8) filaStt.push(wav);
+    /* v3.118.0: um conector espera a continuação captada no intervalo, inclusive se ela
+       ainda estiver no separador ou na fila de transcrição. O prazo da fala limita a espera. */
+    function conferirRetida() {
+      if (!retida) return;
+      window.clearTimeout(prazoRetida);
+      const agora = performance.now();
+      if (falaExpirada(retida, agora)) {
+        limparRetida();
+        avisarDescarte(1, "Uma fala expirou na fila.");
+        publicarFila();
         return;
       }
-      void transcrever(wav);
+      const inicio = trechos?.inicioEmAndamento();
+      const emCaptura = inicio !== undefined && podeContinuarFala(retida, { inicio, sessao });
+      if (emCaptura) trechos?.darMargem();
+      const proxima = textoNaFala[0] ?? stt?.fala ?? filaStt[0];
+      if (emCaptura || (proxima && podeContinuarFala(retida, proxima))) return;
+      if (agora >= retida.fim + JUNTA_FALA_MS) soltarRetida();
+      else prazoRetida = window.setTimeout(() => {
+        conferirRetida();
+        tocarSeLivre();
+      }, retida.fim + JUNTA_FALA_MS - agora);
     }
 
-    async function transcrever(audio_base64: string) {
+    function aplicarTexto(fala: TextoCapturado) {
+      if (falaExpirada(fala, performance.now())) {
+        avisarDescarte(1, "Uma fala expirou na fila.");
+        return;
+      }
+      const limpo = fala.texto.trim();
+      if (!limpo) return;
+      const ativou = ATIVACAO.test(limpo);
+      if (retida && (ativou || !podeContinuarFala(retida, fala))) soltarRetida();
+      if (!ativou && !fala.naJanela && !retida) {
+        avisarDescarte(1, "A janela fechou. Diga 'Nexos' antes do próximo pedido.");
+        return;
+      }
+      abrirJanela();
+      const comando = ativou ? limpo.replace(ATIVACAO, "").trim() : limpo;
+      if (!comando) return;
+      const combinada = retida ? { ...retida, fim: fala.fim, texto: `${retida.texto} ${comando}` } : { ...fala, texto: comando };
+      limparRetida();
+      if (pareceIncompleta(combinada.texto)) retida = combinada;
+      else enviarComando(combinada);
+    }
+
+    function aplicarPendentes() {
+      if (falaAtual?.fontes.length || eco !== undefined) return;
+      for (const texto of textoNaFala.splice(0)) aplicarTexto(texto);
+      conferirRetida();
+      publicarFila();
+    }
+
+    function receberFala(wav: string, inicio: number, fim: number) {
+      ultimaAtividade = performance.now();
+      if (filaStt.length >= LIMITE_FILA_STT) {
+        avisarDescarte(1, "A fila de transcrição está cheia.");
+        conferirRetida();
+        return;
+      }
+      filaStt.push({ wav, inicio, fim, sessao, conversaId: idAtual, ordem: ++ordem, naJanela: capturaNaJanela(inicio, janelas) });
+      seguirFilaStt();
+      conferirRetida();
+      publicarFila();
+    }
+
+    function seguirFilaStt() {
+      if (stt || !ativo || !visivel) return;
+      let proxima = filaStt.shift();
+      while (proxima && falaExpirada(proxima, performance.now())) {
+        avisarDescarte(1, "Uma fala expirou na fila.");
+        proxima = filaStt.shift();
+      }
+      if (proxima) void transcrever(proxima);
+    }
+
+    async function transcrever(fala: AudioCapturado) {
       const pedido = new AbortController();
-      pedidoStt = pedido;
-      setTranscrevendo(true);
+      const prazo = Math.min(PRAZO_STT, fala.fim + VALIDADE_FALA_MS - performance.now());
+      stt = { fala, pedido, prazo: window.setTimeout(() => pedido.abort(), prazo) };
       try {
         const { texto } = await api<{ texto: string }>("/voz/transcrever", {
           method: "POST",
-          body: JSON.stringify({ audio_base64 }),
+          body: JSON.stringify({ audio_base64: fala.wav }),
           signal: pedido.signal,
         });
-        if (pedidoStt !== pedido) return;
-        setErroMicrofone("");
-        /* v3.117.2: transcrição que volta enquanto ELE fala espera a fala acabar — não
-           corta a resposta (o áudio foi captado antes de a fala começar). */
-        if (falaAtual || filaFalas.length) {
-          if (textoNaFala.length < 8) textoNaFala.push(texto);
-          return;
-        }
-        aplicarTexto(texto);
+        if (stt?.pedido !== pedido) return;
+        setErroStt("");
+        const { wav: _wav, ...captura } = fala;
+        if (texto.trim()) textoNaFala.push({ ...captura, texto });
+        else avisarDescarte(1, "A transcrição não identificou palavras nesse trecho.");
       } catch (erro) {
-        if (pedidoStt !== pedido) return;
-        setErroMicrofone(erro instanceof Error ? erro.message : "Não foi possível transcrever o áudio.");
+        if (stt?.pedido !== pedido) return;
+        if (falaExpirada(fala, performance.now())) avisarDescarte(1, "Uma fala expirou na fila.");
+        else {
+          avisarDescarte(1, "Não foi possível transcrever um trecho.");
+          setErroStt(pedido.signal.aborted ? "A transcrição demorou demais." :
+            erro instanceof Error ? erro.message : "Não foi possível transcrever o áudio.");
+        }
       } finally {
-        if (pedidoStt === pedido) {
-          pedidoStt = undefined;
-          const proximo = filaStt.shift();
-          /* v3.116.5: a fila não é mais descartada — se agora ele está falando, a
-             transcrição seguinte volta quando a fala terminar (`seguirFilaStt`). */
-          if (proximo && escutaAtiva) {
-            void transcrever(proximo);
-          } else {
-            setTranscrevendo(false);
-            agendarEscuta();
-          }
+        if (stt?.pedido === pedido) {
+          window.clearTimeout(stt.prazo);
+          stt = undefined;
+          aplicarPendentes();
+          seguirFilaStt();
+          tocarSeLivre();
+          publicarFila();
         }
       }
     }
 
-    /* v3.116.5: retoma a fila de áudio já capturado — chamada quando a fala dele termina
-       ou é interrompida (antes a fila era simplesmente jogada fora). */
-    function seguirFilaStt() {
-      if (!escutaAtiva || pedidoStt || falaAtual || filaFalas.length) return;
-      const proximo = filaStt.shift();
-      if (proximo) void transcrever(proximo);
+    function expirarFila() {
+      const agora = performance.now();
+      /* v3.118.0: o prazo cobre áudio, texto transcrito e o que já entrou na fila do Chat. */
+      let quantidade = retirarVozDaFila(chaveAtual, sessao, agora);
+      while (filaStt[0] && falaExpirada(filaStt[0], agora)) {
+        filaStt.shift();
+        quantidade++;
+      }
+      while (textoNaFala[0] && falaExpirada(textoNaFala[0], agora)) {
+        textoNaFala.shift();
+        quantidade++;
+      }
+      if (quantidade) {
+        avisarDescarte(quantidade, "Uma ou mais falas expiraram na fila.");
+        publicarFila();
+      }
+      if (!falaAtual?.fontes.length && eco === undefined) conferirRetida();
+      anunciarResultado();
     }
 
-    async function tocarProxima() {
-      if (falaAtual) return;
-      const texto = filaFalas.shift();
-      if (texto === undefined) {
-        setFalando(false);
-        if (escutaAtiva) abrirJanela();
-        agendarEscuta();
-        seguirFilaStt();
-        aplicarPendentes();
-        return;
-      }
-      const fala: Fala = { pedido: new AbortController() };
+    /* v3.118.0: baixa e decodifica com o mic ligado. Só pausa após o separador fechar
+       e mantém a pausa até o fim de todos os blocos de reprodução, mais a margem contra eco. */
+    async function prepararProxima() {
+      if (falaAtual || !visivel) return;
+      const resposta = filaFalas.shift();
+      if (!resposta) return;
+      const fala: Fala = { resposta, pedido: new AbortController(), buffers: [], fontes: [], pronta: false };
       falaAtual = fala;
-      const concluir = () => {
-        if (falaAtual !== fala) return;
-        fala.fonte?.disconnect();
-        falaAtual = null;
-        void tocarProxima();
-      };
+      setAudioEstado("Preparando áudio…");
+      setErroFala("");
+      let prazo: number | undefined;
       try {
         const audio = contexto;
         if (!audio || audio.state !== "running") throw new Error("O navegador bloqueou a reprodução da fala.");
-        const { audio_base64 } = await api<{ audio_base64: string }>("/voz/falar", {
-          method: "POST",
-          body: JSON.stringify({ texto }),
-          signal: fala.pedido.signal,
-        });
-        if (falaAtual !== fala) return;
-        const bytes = Uint8Array.from(atob(audio_base64), (c) => c.charCodeAt(0));
-        const buffer = await audio.decodeAudioData(bytes.buffer);
-        if (falaAtual !== fala) return;
-        const fonte = audio.createBufferSource();
-        fala.fonte = fonte;
-        fonte.buffer = buffer;
-        fonte.onended = concluir;
-        fonte.connect(audio.destination);
-        fonte.start();
+        const partes = resposta.texto.trim().match(/[\s\S]{1,5000}(?=\s|$)|[\s\S]{1,5000}/gu) ?? [];
+        for (const parte of partes) {
+          if (!parte.trim()) continue;
+          prazo = window.setTimeout(() => falharFala(fala, "O áudio da resposta demorou demais."), PRAZO_TTS);
+          const { audio_base64 } = await api<{ audio_base64: string }>("/voz/falar", {
+            method: "POST",
+            body: JSON.stringify({ texto: parte }),
+            signal: fala.pedido.signal,
+          });
+          if (falaAtual !== fala) return;
+          const bytes = Uint8Array.from(atob(audio_base64), (c) => c.charCodeAt(0));
+          const buffer = await audio.decodeAudioData(bytes.buffer);
+          window.clearTimeout(prazo);
+          if (falaAtual !== fala) return;
+          fala.buffers.push(buffer);
+        }
+        fala.pronta = true;
+        tocarSeLivre();
       } catch (erro) {
-        if (falaAtual !== fala) return;
-        setErroFala(erro instanceof Error ? erro.message : "Não foi possível reproduzir a resposta.");
-        concluir();
+        falharFala(fala, erro instanceof Error ? erro.message : "Não foi possível reproduzir a resposta.");
+      } finally {
+        window.clearTimeout(prazo);
       }
     }
 
-    function falar(texto: string) {
-      limparRetida();
-      const partes = texto.trim().match(/[\s\S]{1,5000}(?=\s|$)|[\s\S]{1,5000}/gu);
-      if (!partes) return;
-      filaFalas.push(...partes);
-      setErroFala("");
-      setFalando(true);
-      /* v3.117.2: enquanto ele fala, o microfone fica calado — o eco da própria voz não vira
-         comando nem corta a resposta. Volta quando a fala termina (`tocarProxima`) ou no
-         "Parar fala"; o que foi captado antes da fala segue guardado (filaStt/textoNaFala). */
-      pausarMicrofone();
-      void tocarProxima();
+    function tocarSeLivre() {
+      const fala = falaAtual;
+      if (!fala?.pronta || fala.fontes.length || eco !== undefined || !visivel ||
+        trechos?.inicioEmAndamento() !== undefined ||
+        (capturando && retida && performance.now() < retida.fim + JUNTA_FALA_MS)) return;
+      const audio = contexto;
+      if (!audio || audio.state !== "running") {
+        falharFala(fala, "O navegador bloqueou a reprodução da fala.");
+        return;
+      }
+      if (!fala.buffers.length) {
+        encerrarFala(fala, true);
+        return;
+      }
+      if (ativo) pausarMicrofone("pausada");
+      setAudioEstado("Falando…");
+      try {
+        let instante = audio.currentTime;
+        for (const buffer of fala.buffers) {
+          const fonte = audio.createBufferSource();
+          fala.fontes.push(fonte);
+          fonte.buffer = buffer;
+          fonte.connect(audio.destination);
+          fonte.start(instante);
+          instante += buffer.duration;
+        }
+        fala.fontes.at(-1)!.onended = () => encerrarFala(fala, true);
+      } catch (erro) {
+        falharFala(fala, erro instanceof Error ? erro.message : "Não foi possível reproduzir a resposta.");
+      }
     }
 
-    function cancelarFalas() {
-      filaFalas.length = 0;
-      if (!falaAtual) return;
-      const { pedido, fonte } = falaAtual;
-      falaAtual = null;
-      pedido.abort();
-      if (fonte) {
+    function guardarResposta({ registro, tarefa, texto }: RespostaFalavel) {
+      if (tarefa) tarefa.anunciar = false;
+      else registro.repetir = texto;
+    }
+
+    function liberarFala(fala: Fala, cortar: boolean) {
+      falaAtual = undefined;
+      fala.pedido.abort();
+      for (const fonte of fala.fontes) {
         fonte.onended = null;
-        fonte.stop();
+        if (cortar) {
+          try { fonte.stop(); } catch { /* a fonte pode ter falhado antes de iniciar */ }
+        }
         fonte.disconnect();
       }
+      setAudioEstado("");
     }
 
-    /* v3.106: corta o que ele está falando (e a fila do TTS) SEM desligar o modo conversa —
-       o microfone volta a ouvir e a janela de conversa segue aberta. */
+    function encerrarFala(fala: Fala, terminou: boolean) {
+      if (falaAtual !== fala) return;
+      liberarFala(fala, !terminou);
+      if (terminou && !fala.resposta.tarefa && fala.resposta.registro.repetir === fala.resposta.texto) {
+        fala.resposta.registro.repetir = undefined;
+      }
+      if (terminou && fala.resposta.tarefa?.guardarNaAba) {
+        fala.resposta.tarefa.guardarNaAba = false;
+        guardarIds(fala.resposta.registro);
+      }
+      if (ativo && fala.fontes.length && visivel) {
+        abrirJanela();
+        aguardarEco();
+      } else {
+        iniciarMicrofone();
+        aplicarPendentes();
+      }
+      publicarTarefas();
+      void prepararProxima();
+    }
+
+    function aguardarEco() {
+      window.clearTimeout(eco);
+      eco = window.setTimeout(() => {
+        eco = undefined;
+        iniciarMicrofone();
+        aplicarPendentes();
+        tocarSeLivre();
+      }, MARGEM_ECO);
+    }
+
+    function falharFala(fala: Fala, mensagem: string) {
+      if (falaAtual !== fala) return;
+      guardarResposta(fala.resposta);
+      setErroFala(mensagem);
+      encerrarFala(fala, false);
+    }
+
+    function falar(resposta: RespostaFalavel) {
+      if (!resposta.texto.trim()) return;
+      if (resposta.tarefa) resposta.tarefa.anunciar = false;
+      filaFalas.push(resposta);
+      void prepararProxima();
+    }
+
+    function limparFalas() {
+      pedidoOuvir++;
+      if (falaAtual) guardarResposta(falaAtual.resposta);
+      for (const resposta of filaFalas) guardarResposta(resposta);
+      filaFalas.length = 0;
+      if (falaAtual?.fontes.length && !encerrado) aguardarEco();
+      if (falaAtual) liberarFala(falaAtual, true);
+      else setAudioEstado("");
+    }
+
     function pararFala() {
-      if (!falaAtual && !filaFalas.length) return;
-      cancelarFalas();
-      setFalando(false);
-      if (escutaAtiva) abrirJanela();
-      agendarEscuta();
-      seguirFilaStt();
-      aplicarPendentes();
+      if (!falaAtual) return;
+      guardarResposta(falaAtual.resposta);
+      for (const resposta of filaFalas) guardarResposta(resposta);
+      filaFalas.length = 0;
+      if (ativo && !falaAtual.fontes.length) abrirJanela();
+      encerrarFala(falaAtual, false);
     }
 
-    function pararFecho() {
-      window.clearTimeout(proximaConsulta);
-      proximaConsulta = undefined;
+    function historico(id: number, limite: number, sinal: AbortSignal) {
+      return api<HistoricoVoz>(`/conversas/${id}?` + qs({ tenant, limit: limite, fechos: "1" }), { signal: sinal });
+    }
+
+    function cancelarConsultaFecho() {
+      window.clearTimeout(proximoFecho);
+      proximoFecho = undefined;
       pedidoFecho?.abort();
       pedidoFecho = undefined;
-      for (const prazo of tarefas.values()) window.clearTimeout(prazo);
-      tarefas.clear();
+      relerConversa = false;
     }
 
-    function concluirFecho(tarefaId: string) {
-      window.clearTimeout(tarefas.get(tarefaId));
-      tarefas.delete(tarefaId);
-      if (!tarefas.size) {
-        pararFecho();
-        setAguardando(false);
-      }
-    }
-
-    function agendarFecho(id: number) {
-      proximaConsulta = window.setTimeout(() => {
-        proximaConsulta = undefined;
+    function agendarFecho(reler = false, atraso = 0) {
+      if (!visivel || idAtual === null) return;
+      relerConversa ||= reler;
+      if (pedidoFecho) return;
+      window.clearTimeout(proximoFecho);
+      const id = idAtual;
+      proximoFecho = window.setTimeout(() => {
+        proximoFecho = undefined;
         void consultarFecho(id);
-      }, INTERVALO_FECHO);
+      }, atraso);
     }
 
     async function consultarFecho(id: number) {
       const pedido = new AbortController();
       pedidoFecho = pedido;
+      const prazo = window.setTimeout(() => pedido.abort(), PRAZO_CONSULTA);
+      const atual = registro(id);
+      const vigente = () => pedidoFecho === pedido && idAtual === id && visivel;
+      let atraso = INTERVALO_FECHO;
+      let falhaDefinitiva = false;
       try {
+        if (relerConversa) {
+          relerConversa = false;
+          const { fechos } = await historico(id, 1, pedido.signal);
+          if (!vigente()) return;
+          if (!atual.tarefas.size) atual.cursor = fechos?.depois_de ?? null;
+          else if (atual.relerCursor && atual.cursor && atual.cursor === fechos?.depois_de &&
+            Array.from(atual.tarefas.values()).some((t) => ehPendente(t) && !fechos.pendentes.includes(t.id))) {
+            atual.cursor = null;
+            atual.relerCursor = false;
+          }
+          if (ativo) {
+            for (const tarefaId of fechos?.pendentes ?? []) {
+              if (!atual.tarefas.has(tarefaId)) atual.tarefas.set(tarefaId, { id: tarefaId, estado: "pendente", ate: 0 });
+            }
+          }
+        }
+        if (!temTarefaPendente(atual)) return;
         const fecho = await api<FechoVoz>("/chat/voz/fecho?" + qs({
-          conversa_id: id,
-          depois_de: cursor,
-          tenant,
+          conversa_id: id, depois_de: atual.cursor, tenant,
         }), { signal: pedido.signal });
-        if (pedidoFecho !== pedido || !fecho.tarefa_id) return;
-        const tarefaId = fecho.tarefa_id;
-        /* v3.113 (T077): tarefa em andamento devolve "aguardando" (a fila pode ser reordenada;
-           só avança o cursor quando o fecho saiu de verdade). */
-        if (!tarefas.has(tarefaId)) {
-          if (fecho.estado !== "aguardando") cursor = tarefaId;
-        } else if (fecho.estado !== "aguardando") {
-          cursor = tarefaId;
-          concluirFecho(tarefaId);
-          falar(fecho.texto ?? "O resultado não está disponível.");
+        if (!vigente()) return;
+        if (!fecho.tarefa_id) {
+          if (atual.cursor && atual.relerCursor) {
+            atual.cursor = null;
+            atual.relerCursor = false;
+            atraso = 0;
+          }
+          return;
+        }
+        const tarefa = atual.tarefas.get(fecho.tarefa_id);
+        if (fecho.estado === "aguardando") {
+          /* v3.118.0: depois dos fechos, a rota aponta o primeiro pendente por ordem.
+             O servidor reserva a menor ordem; as demais ficam na fila da conversa. */
+          for (const pendente of atual.tarefas.values()) {
+            if (ehPendente(pendente)) pendente.estado = pendente === tarefa ? "rodando" : "na_fila";
+          }
+          return;
+        }
+        if (tarefa && ehPendente(tarefa)) {
+          let mensagem: HistoricoVoz["mensagens"][number] | undefined;
+          try {
+            const h = await historico(id, 200, pedido.signal);
+            mensagem = h.mensagens.find((m) => m.tarefa_subagente_id === tarefa.id);
+          } catch { /* o fecho ainda tem o texto publicado */ }
+          if (!vigente()) return;
+          const texto = fecho.texto ?? mensagem?.texto ?? "";
+          tarefa.estado = estadoFechoVoz(fecho.estado, texto + "\n" + (mensagem?.texto ?? ""), tarefa.cancelamentoAceito);
+          const nomes = [
+            ...(mensagem?.anexos ?? []).map((a) => (a as { nome?: string } | null)?.nome ?? ""),
+            ...(mensagem?.telas ?? []).map((t) => (t as { titulo?: string } | null)?.titulo ?? ""),
+          ].filter(Boolean);
+          tarefa.resultado = textoFechoVoz(tarefa.estado, texto, mensagem?.texto ?? texto, nomes);
+          tarefa.anunciar = ativo;
           chat.current.aoFechar(id);
         }
+        atual.cursor = fecho.tarefa_id;
+        atraso = 0;
       } catch (erro) {
-        if (pedidoFecho !== pedido) return;
-        if (erro instanceof ApiErro && [401, 403, 404, 422].includes(erro.status)) {
-          pararFecho();
-          setAguardando(false);
-          setErroChat(`Falha ao consultar o resultado. ${erro.message}`);
+        if (!vigente()) return;
+        if (erro instanceof ApiErro && erro.status === 404 && atual.cursor) {
+          atual.cursor = null;
+          atual.relerCursor = false;
+          atraso = 0;
+        } else {
+          falhaDefinitiva = erro instanceof ApiErro && [401, 403, 404, 422].includes(erro.status);
+        }
+        if (falhaDefinitiva && temTarefaPendente(atual)) {
+          setErroChat(`Falha ao consultar o resultado. ${(erro as ApiErro).message}`);
         }
       } finally {
-        if (pedidoFecho === pedido) {
+        window.clearTimeout(prazo);
+        if (vigente()) {
           pedidoFecho = undefined;
-          agendarFecho(id);
+          publicarTarefas();
+          anunciarResultado();
+          if (relerConversa) agendarFecho(true);
+          else if (!falhaDefinitiva && temTarefaPendente(atual)) {
+            const emPrazo = Array.from(atual.tarefas.values()).some((t) => ehPendente(t) && Date.now() < t.ate);
+            agendarFecho(false, atraso && !emPrazo ? 10_000 : atraso);
+          }
         }
       }
     }
 
-    function acompanharFecho(id: number, tarefaId: string) {
-      if (tarefaId === cursor || tarefas.has(tarefaId)) return;
-      tarefas.set(tarefaId, window.setTimeout(() => {
-        concluirFecho(tarefaId);
-        setErroChat("O tempo de espera pelo resultado terminou.");
-      }, LIMITE_FECHO));
-      setAguardando(true);
-      if (proximaConsulta === undefined && !pedidoFecho) agendarFecho(id);
+    function ehPendente(tarefa: TarefaVoz) {
+      return tarefa.estado === "pendente" || tarefa.estado === "na_fila" || tarefa.estado === "rodando";
     }
 
-    function enviarComando(comando: string) {
-      const turno = geracao;
-      pendentes++;
-      setPensando(true);
+    function temTarefaPendente(atual: Registro) {
+      return Array.from(atual.tarefas.values()).some(ehPendente);
+    }
+
+    function anunciarResultado() {
+      if (!ativo || !visivel || !capturando || idAtual === null || falaAtual || stt || filaStt.length ||
+        textoNaFala.length || retida || trechos?.inicioEmAndamento() !== undefined) return;
+      const atual = registro(idAtual);
+      const tarefa = Array.from(atual.tarefas.values()).find((t) => t.anunciar && t.resultado);
+      if (!tarefa?.resultado) return;
+      /* v3.118.0: após 5 min, ofereça o resultado e aguarde uma pausa antes de falar. */
+      if (Date.now() >= tarefa.ate && performance.now() - ultimaAtividade < JUNTA_FALA_MS) return;
+      falar({ texto: tarefa.resultado, registro: atual, tarefa });
+    }
+
+    async function cancelarTarefa(tarefaId: string) {
+      if (idAtual === null) return;
+      const id = idAtual;
+      const tarefa = registro(id).tarefas.get(tarefaId);
+      if (tarefa?.estado !== "rodando" || tarefa.cancelando || tarefa.cancelamentoAceito) return;
+      tarefa.cancelando = true;
+      publicarTarefas();
+      try {
+        const r = await api<{ vivia: boolean }>(`/chat/tarefa/${encodeURIComponent(tarefaId)}/cancelar?` + qs({ tenant }), {
+          method: "POST", body: "{}",
+          signal: AbortSignal.timeout(PRAZO_CONSULTA),
+        });
+        tarefa.cancelamentoAceito = r.vivia;
+        if (!encerrado && idAtual === id && !r.vivia) setErroChat("O servidor não encontrou uma execução que pudesse cancelar.");
+      } catch (erro) {
+        if (!encerrado && idAtual === id) setErroChat(erro instanceof Error ? erro.message : "Não foi possível cancelar a tarefa.");
+      } finally {
+        tarefa.cancelando = false;
+        if (!encerrado && idAtual === id) {
+          publicarTarefas();
+          agendarFecho();
+        }
+      }
+    }
+
+    function enviarComando(fala: TextoCapturado) {
+      if (!ativo || !visivel || fala.sessao !== sessao) return;
+      if (falaExpirada(fala, performance.now())) {
+        avisarDescarte(1, "Uma fala expirou na fila.");
+        return;
+      }
       setErroChat("");
-      chat.current.enviar(comando, (dados, erro) => {
-        if (!escutaAtiva || geracao !== turno) return;
-        setPensando(--pendentes > 0);
+      enviouVoz = true;
+      chat.current.enviar(fala.texto, fala, (dados, erro) => {
+        const vigente = !encerrado && fala.sessao === sessao;
         if (typeof dados?.conversa_id !== "number" || typeof dados.resposta !== "string") {
-          setErroChat(erro || "Não foi possível obter a resposta do chat.");
+          if (vigente) {
+            if (erro === "Uma fala expirou na fila." || erro === "O comando foi cancelado.") avisarDescarte(1, erro);
+            else setErroChat(erro || "Não foi possível obter a resposta do chat.");
+          }
           return;
         }
-        conversaAtual = dados.conversa_id;
-        /* v3.114: com "resumo na voz" ligado, o servidor manda o resumo curto em `resumo_voz`
-           e a voz fala só ele; sem resumo (desligado, curto ou falhou), fala a resposta inteira. */
-        const resumo = typeof dados.resumo_voz === "string" ? dados.resumo_voz.trim() : "";
-        falar(resumo || dados.resposta);
-        if (typeof dados.tarefa_id === "string") {
-          // O servidor também devolve o id da tarefa que ocupava a vaga, com delegar.ok=false.
-          const delegacoes = Array.isArray(dados.ferramentas)
-            ? dados.ferramentas.filter((f) => f?.servidor === "agente" && f.nome === "delegar")
-            : [];
-          if (!delegacoes.length || delegacoes.some((f) => f.ok === true)) {
-            acompanharFecho(conversaAtual, dados.tarefa_id);
-          }
+        const id = dados.conversa_id;
+        const atual = registro(id);
+        const delegacoes = Array.isArray(dados.ferramentas)
+          ? dados.ferramentas.filter((f) => f?.servidor === "agente" && f.nome === "delegar") : [];
+        const delegacao = delegacoes.find((f) => f.ok === true);
+        if (typeof dados.tarefa_id === "string" && (!delegacoes.length || delegacao)) {
+          const saida = String(delegacao?.saida ?? "");
+          const estado = saida.startsWith("Na fila, id ") ? "na_fila" : saida.startsWith("Rodando, id ") ? "rodando" : "pendente";
+          const tarefa = atual.tarefas.get(dados.tarefa_id) ?? {
+            id: dados.tarefa_id, pedido: fala.texto, estado, ate: Date.now() + LIMITE_FECHO,
+          };
+          tarefa.guardarNaAba = true;
+          atual.tarefas.set(tarefa.id, tarefa);
+          guardarIds(atual);
+          atual.relerCursor = true;
         }
+        const resumo = typeof dados.resumo_voz === "string" ? dados.resumo_voz.trim() : "";
+        const resposta = { texto: resumo || dados.resposta, registro: atual };
+        if (vigente && idAtual !== id) definirId(id);
+        if (vigente && ativo && visivel) falar(resposta);
+        else guardarResposta(resposta);
+        atual.avisarResposta?.();
       });
     }
 
-    function cancelarAtividade() {
-      geracao++;
-      pendentes = 0;
-      cursor = null;
-      janelaConversa = 0;
-      window.clearTimeout(prazoJanela);
-      prazoJanela = undefined;
-      limparRetida();
+    function descartarCapturas(motivo: string) {
+      const quantidade = filaStt.length + textoNaFala.length + Number(!!stt) + Number(!!retida)
+        + Number(trechos?.inicioEmAndamento() !== undefined)
+        + (chaveAtual ? retirarVozDaFila(chaveAtual, sessao) : 0);
       filaStt.length = 0;
       textoNaFala.length = 0;
-      pausarMicrofone();
-      pedidoStt?.abort();
-      pedidoStt = undefined;
-      pararFecho();
-      cancelarFalas();
+      if (stt) {
+        window.clearTimeout(stt.prazo);
+        stt.pedido.abort();
+        stt = undefined;
+      }
+      limparRetida();
+      avisarDescarte(quantidade, motivo);
+      publicarFila();
     }
 
-    function limparEstados() {
-      setJanelaAberta(false);
-      setTranscrevendo(false);
-      setPensando(false);
-      setFalando(false);
-      setAguardando(false);
+    function perderEscuta() {
+      avisarDescarte(Number(trechos?.inicioEmAndamento() !== undefined), "A captura foi interrompida.");
+      limparFalas();
+      pausarMicrofone("retomar");
+      aplicarPendentes();
+      publicarTarefas();
     }
 
-    function pararEscuta() {
-      escutaAtiva = false;
-      cancelarAtividade();
-      abertura?.abort();
-      abertura = undefined;
+    function mudouAudio() {
+      if (!visivel) return;
+      if (contexto?.state !== "running" || (ativo && !abertura && !microfone?.pronta())) {
+        if (ativo && !abertura) perderEscuta();
+        else if (falaAtual) falharFala(falaAtual, "A reprodução do áudio foi interrompida.");
+      } else iniciarMicrofone();
+    }
+
+    function fecharAudio() {
       microfone?.parar();
       microfone = undefined;
       trechos = undefined;
-      if (contexto) void contexto.close().catch(() => undefined);
+      if (!contexto) return;
+      contexto.removeEventListener("statechange", mudouAudio);
+      void contexto.close().catch(() => undefined);
       contexto = undefined;
     }
 
-    async function alternar() {
-      if (escutaAtiva) {
-        pararEscuta();
-        limparEstados();
-        setLigado(false);
-        setErroMicrofone("");
-        setErroChat("");
-        setErroFala("");
-        return;
+    function obterContexto() {
+      if (!contexto || contexto.state === "closed") {
+        fecharAudio();
+        contexto = new AudioContext();
+        contexto.addEventListener("statechange", mudouAudio);
       }
-      escutaAtiva = true;
-      setLigado(true);
+      return contexto;
+    }
+
+    async function abrirOuRetomarMicrofone() {
+      if (!ativo || !visivel || abertura) return;
       setErroMicrofone("");
+      setErroStt("");
+      setEscuta("abrindo");
       const pedido = new AbortController();
       abertura = pedido;
       try {
-        // O clique libera o contexto antes das chamadas assíncronas ao servidor.
-        const audio = new AudioContext();
-        contexto = audio;
+        const audio = obterContexto();
+        // O clique libera o contexto antes da abertura assíncrona da faixa.
         if (audio.state !== "running") void audio.resume().catch(() => undefined);
-        const separador = separarFalas(audio.sampleRate, receberFala, LIMIAR_VOZ);
-        const captura = await abrirMicrofone(audio, (amostras) => {
-          if (capturando) separador.receber(amostras);
-        }, pedido.signal);
-        if (abertura !== pedido) {
-          captura.parar();
-          return;
+        if (!microfone?.pronta()) {
+          microfone?.parar();
+          microfone = undefined;
+          const separador = separarFalas(audio.sampleRate, receberFala);
+          const captura = await abrirMicrofone(audio, (amostras, inicio) => {
+            if (!capturando || !visivel || audio.state !== "running") return;
+            separador.receber(amostras, inicio);
+            conferirRetida();
+            tocarSeLivre();
+          }, pedido.signal, mudouAudio);
+          if (abertura !== pedido) {
+            captura.parar();
+            return;
+          }
+          microfone = captura;
+          trechos = separador;
         }
+        if (abertura !== pedido) return;
         abertura = undefined;
-        microfone = captura;
-        trechos = separador;
         iniciarMicrofone();
-        /* v3.116.4: ligar o modo já abre a janela de conversa — a primeira fala entra
-           sem precisar chamar "Nexos" (dono, 22/12); depois vale o de sempre. */
-        abrirJanela();
       } catch (erro) {
         if (abertura !== pedido) return;
+        abertura = undefined;
+        pausarMicrofone("retomar");
         setErroMicrofone(erro instanceof DOMException && erro.name === "NotAllowedError"
-          ? "Libere o microfone nas permissões do navegador e ligue o modo conversa por voz novamente."
+          ? "Libere o microfone nas permissões do navegador e tente novamente."
           : "Não foi possível iniciar o microfone. Tente novamente ou digite o comando.");
-        pararEscuta();
-        setLigado(false);
       }
     }
 
-    function selecionar(id: number | null, novoEscopo: string) {
+    function retomar() {
+      abrirJanela();
+      consultaVoz.current();
+      void abrirOuRetomarMicrofone();
+    }
+
+    async function ouvir(tarefaId?: string) {
+      if (!visivel || idAtual === null || falaAtual) return;
+      const atual = registro(idAtual);
+      const tarefa = tarefaId ? atual.tarefas.get(tarefaId) : undefined;
+      const texto = tarefaId ? tarefa?.resultado : atual.repetir;
+      if (!texto) return;
+      const pedido = ++pedidoOuvir;
+      const vigente = () => !encerrado && pedidoOuvir === pedido && visivel;
+      try {
+        const audio = obterContexto();
+        if (audio.state !== "running") {
+          await Promise.race([
+            audio.resume(),
+            new Promise<void>((_, reject) => window.setTimeout(() => reject(new Error("O navegador bloqueou a reprodução da fala.")), 1500)),
+          ]);
+        }
+        if (vigente() && !falaAtual) falar({ texto, tarefa, registro: atual });
+      } catch (erro) {
+        if (vigente()) {
+          setErroFala(erro instanceof Error ? erro.message : "Não foi possível reproduzir a resposta.");
+        }
+      }
+    }
+
+    function pararCaptura(motivo: string) {
+      descartarCapturas(motivo);
+      sessao = Symbol();
+      ordem = 0;
+      abertura?.abort();
+      abertura = undefined;
+      pausarMicrofone(ativo ? "pausada" : "ociosa");
+      window.clearTimeout(prazoJanela);
+      janelas.length = 0;
+      setJanelaAberta(false);
+    }
+
+    function desligar() {
+      ativo = false;
+      pararCaptura("O modo conversa por voz foi desligado.");
+      limparFalas();
+      fecharAudio();
+      window.clearInterval(filaTimer);
+      if (!encerrado) {
+        setLigado(false);
+        setErroMicrofone("");
+        setErroStt("");
+        setErroFala("");
+        publicarTarefas();
+      }
+    }
+
+    function alternar() {
+      if (ativo) {
+        desligar();
+        return;
+      }
+      ativo = true;
+      descartes = 0;
+      setAvisoFila("");
+      setLigado(true);
+      // v3.116.4: a janela abre no clique, mesmo enquanto o navegador abre a faixa.
+      abrirJanela();
+      filaTimer = window.setInterval(expirarFila, 1000);
+      void abrirOuRetomarMicrofone();
+      agendarFecho(true);
+    }
+
+    function selecionar(id: number | null, novoEscopo: string, novaChave: string) {
       const mesmoEscopo = escopoAtual === novoEscopo;
-      if (mesmoEscopo && conversaSelecionada === id) return;
-      // A adoção do rascunho pelo Chat mantém a mesma conversa e o fecho em curso.
-      const adotouRascunho = mesmoEscopo && conversaSelecionada === null && id !== null && id === conversaAtual;
+      if (mesmoEscopo && selecionada === id) return;
+      const adotouRascunho = mesmoEscopo && selecionada === null && id !== null && id === idAtual;
       escopoAtual = novoEscopo;
-      conversaSelecionada = id;
-      conversaAtual = id;
-      if (adotouRascunho) return;
-      cancelarAtividade();
-      limparEstados();
-      setErroChat("");
-      setErroFala("");
-      agendarEscuta();
+      selecionada = id;
+      if (!adotouRascunho) {
+        if (chaveAtual) {
+          pararCaptura("A conversa foi trocada.");
+          limparFalas();
+          cancelarConsultaFecho();
+        }
+        definirId(id);
+        enviouVoz = false;
+        setErroChat("");
+        setErroFala("");
+        setErroStt("");
+      }
+      chaveAtual = novaChave;
+      publicarTarefas();
+      if (ativo && !adotouRascunho) iniciarMicrofone();
+      if (!adotouRascunho && (ativo || (id !== null && temTarefaPendente(registro(id))))) agendarFecho(true);
+    }
+
+    /* v3.118.0: ao ocultar, descarte a captura local e preserve apenas o resultado de
+       pedidos já enviados. Na volta, valide a faixa e o contexto antes de mostrar Ouvindo. */
+    function ocultar() {
+      if (!visivel) return;
+      visivel = false;
+      if (ativo) pararCaptura("O painel ficou oculto.");
+      limparFalas();
+      cancelarConsultaFecho();
+      publicarTarefas();
+    }
+
+    function voltar() {
+      if (document.visibilityState !== "visible") return;
+      const voltou = !visivel;
+      visivel = true;
+      if (ativo && voltou) {
+        if (contexto && contexto.state !== "running" && contexto.state !== "closed") {
+          void contexto.resume().catch(() => undefined);
+        }
+        iniciarMicrofone();
+      }
+      if (voltou && idAtual !== null && (ativo || enviouVoz)) chat.current.aoFechar(idAtual);
+      if (!ativo && (idAtual === null || !temTarefaPendente(registro(idAtual)))) return;
+      agendarFecho(true);
+    }
+
+    function visibilidade() {
+      if (document.visibilityState === "visible") voltar();
+      else ocultar();
     }
 
     setLigado(false);
-    limparEstados();
-    controles.current = { alternar, selecionar, pararFala, enviarComando };
-    return () => {
-      controles.current = null;
-      pararEscuta();
+    setEscuta("ociosa");
+    setAvisoFila("");
+    setErroMicrofone("");
+    setErroStt("");
+    setAudioEstado("");
+    controles.current = {
+      alternar, desligar, selecionar, pararFala, retomar, ouvir, cancelarTarefa,
+      enviarComando: (texto) => {
+        const agora = performance.now();
+        enviarComando({ texto, sessao, ordem: ++ordem, conversaId: idAtual, inicio: agora, fim: agora, naJanela: true });
+      },
     };
-  }, [tenant]);
+    document.addEventListener("visibilitychange", visibilidade);
+    window.addEventListener("pagehide", ocultar);
+    window.addEventListener("pageshow", voltar);
+    window.addEventListener("focus", voltar);
+    window.addEventListener("online", voltar);
+    return () => {
+      encerrado = true;
+      controles.current = null;
+      desligar();
+      definirId(null);
+      window.clearTimeout(eco);
+      cancelarConsultaFecho();
+      document.removeEventListener("visibilitychange", visibilidade);
+      window.removeEventListener("pagehide", ocultar);
+      window.removeEventListener("pageshow", voltar);
+      window.removeEventListener("focus", voltar);
+      window.removeEventListener("online", voltar);
+    };
+  }, [conta, tenant]);
 
   useLayoutEffect(() => {
-    controles.current?.selecionar(conversaId, escopo);
-  }, [conversaId, escopo, tenant]);
+    controles.current?.selecionar(conversaId, escopo, chave);
+  }, [conversaId, escopo, chave, conta, tenant]);
 
   useEffect(() => {
     if (!ligado || !navigator.wakeLock) return;
@@ -555,10 +1050,10 @@ export function useModoConversa({ conversaId, escopo, tenant, enviar, aoFechar }
       solicitando = true;
       try {
         const nova = await navigator.wakeLock.request("screen");
-        if (encerrado) await nova.release();
+        if (encerrado || document.visibilityState !== "visible") await nova.release();
         else trava = nova;
       } catch {
-        // A escuta continua se o navegador não conceder o Wake Lock.
+        // A escuta no painel visível continua se o navegador não conceder o Wake Lock.
       } finally {
         solicitando = false;
       }
@@ -571,7 +1066,7 @@ export function useModoConversa({ conversaId, escopo, tenant, enviar, aoFechar }
       document.removeEventListener("visibilitychange", manterTelaAcesa);
       if (trava && !trava.released) void trava.release().catch(() => undefined);
     };
-  }, [ligado, tenant]);
+  }, [ligado, conta, tenant]);
 
   const disponivel = temMicrofone && vozServidor?.stt === true;
   return {
@@ -580,18 +1075,29 @@ export function useModoConversa({ conversaId, escopo, tenant, enviar, aoFechar }
     alternar: () => {
       if (ligado || disponivel) controles.current?.alternar();
     },
-    /* v3.106: botão "Parar fala" da tela — corta o áudio e a fila, sem desligar o modo */
-    falando,
+    desligar: () => controles.current?.desligar(),
     pararFala: () => controles.current?.pararFala(),
-    /* v3.108 — o reenvio de voz também fala a resposta e acompanha o fecho. */
     enviarComando: (comando: string) => controles.current?.enviarComando(comando),
-    estado: falando ? "Falando…" : transcrevendo ? "Transcrevendo…" : pensando ? "Pensando…" : "Ouvindo…",
-    janelaAberta,
-    aguardando,
+    retomar: () => controles.current?.retomar(),
+    ouvirResposta: () => void controles.current?.ouvir(),
+    ouvirResultado: (tarefaId: string) => void controles.current?.ouvir(tarefaId),
+    cancelarTarefa: (tarefaId: string) => void controles.current?.cancelarTarefa(tarefaId),
+    consultarVoz: () => consultaVoz.current(),
+    audioEstado,
+    estadoEscuta: escuta === "abrindo" ? "Abrindo microfone…" :
+      escuta === "ouvindo" ? (janelaAberta ? "Ouvindo…" : "Diga 'Nexos'") :
+      escuta === "retomar" ? "Escuta pausada · microfone indisponível" : "Escuta pausada",
+    podeRetomar: escuta === "retomar" && !erroMicrofone,
+    tentarMicrofone: !!erroMicrofone || !!erroStt,
+    fila,
+    tarefas,
+    podeRepetir,
+    avisoFila,
     aviso: !temMicrofone ? "Abra o painel por HTTPS para usar o microfone."
       : vozServidor === null ? "Consultando a voz do servidor…"
       : !vozServidor.stt ? "A transcrição do servidor está indisponível." : "",
+    semStt: temMicrofone && vozServidor?.stt === false,
     semSintese: vozServidor?.tts === false,
-    erros: [erroMicrofone, erroChat, erroFala],
+    erros: [erroMicrofone, erroStt, erroChat, erroFala],
   };
 }
