@@ -138,7 +138,6 @@ export function useModoConversa({ conversaId, escopo, chave, conta, tenant, envi
   const [audioEstado, setAudioEstado] = useState<"" | "Preparando áudio…" | "Falando…">("");
   const [fila, setFila] = useState<{ ordem: number; texto: string }[]>([]);
   const [tarefas, setTarefas] = useState<TarefaVoz[]>([]);
-  const [podeRepetir, setPodeRepetir] = useState(false);
   const [avisoFila, setAvisoFila] = useState("");
   const [erroMicrofone, setErroMicrofone] = useState("");
   const [erroStt, setErroStt] = useState("");
@@ -245,7 +244,6 @@ export function useModoConversa({ conversaId, escopo, chave, conta, tenant, envi
     function publicarTarefas() {
       const atual = idAtual === null ? undefined : registro(idAtual);
       setTarefas(Array.from(atual?.tarefas.values() ?? [], (tarefa) => ({ ...tarefa })));
-      setPodeRepetir(Boolean(atual?.repetir));
     }
 
     /* v3.118.0: um stream aberto pelo Chat anterior ainda pode terminar depois da remontagem. */
@@ -821,8 +819,8 @@ export function useModoConversa({ conversaId, escopo, chave, conta, tenant, envi
       const texto = viaVoz ? resumo || dados.resposta : resumo;
       if (!texto) { atual.avisarResposta?.(); return; }
       const resposta = { texto, registro: atual };
-      /* v3.119.2: guarda p/ repetir mesmo digitando — se o autoplay travar, o botão
-         "Ouvir resposta novamente" tem o que falar depois que o dono clicar na tela. */
+      /* v3.119.2: guarda p/ repetir mesmo digitando — o autofalante da resposta (e a
+         retomada depois do clique na tela) tem o que falar. */
       if (vigente && vozAtiva && !atual.repetir) atual.repetir = texto;
       if (vigente && idAtual !== id) definirId(id);
       if (vigente && vozAtiva && visivel) falar(resposta);
@@ -884,7 +882,7 @@ export function useModoConversa({ conversaId, escopo, chave, conta, tenant, envi
     /* v3.119.2: o Falar não depende mais do microfone para ter onde tocar — o contexto de
        áudio é garantido aqui (criado e liberado). O clique no botão é o que destrava o autoplay;
        sem gesto nenhum na página o navegador mesmo recusa, e a mensagem diz o que fazer. */
-    const ERRO_AUTOPLAY = "O navegador não deixou tocar a fala. Clique em algum lugar da tela e use “Ouvir resposta novamente”.";
+    const ERRO_AUTOPLAY = "O navegador não deixou tocar a fala. Clique em algum lugar da tela e depois no alto-falante da resposta.";
     async function garantirAudio(): Promise<AudioContext> {
       const audio = obterContexto();
       if (rodando(audio)) return audio;
@@ -1209,8 +1207,6 @@ export function useModoConversa({ conversaId, escopo, chave, conta, tenant, envi
     pararFala: () => controles.current?.pararFala(),
     enviarComando: (comando: string) => controles.current?.enviarComando(comando),
     retomar: () => controles.current?.retomar(),
-    ouvirResposta: () => void controles.current?.ouvir(),
-    ouvirResultado: (tarefaId: string) => void controles.current?.ouvir(tarefaId),
     falarTexto: (texto: string) => void controles.current?.falarTexto(texto),
     cancelarTarefa: (tarefaId: string) => void controles.current?.cancelarTarefa(tarefaId),
     consultarVoz: () => consultaVoz.current(),
@@ -1222,7 +1218,6 @@ export function useModoConversa({ conversaId, escopo, chave, conta, tenant, envi
     tentarMicrofone: !!erroMicrofone || !!erroStt,
     fila,
     tarefas,
-    podeRepetir,
     avisoFila,
     aviso: !temMicrofone ? "Abra o painel por HTTPS para usar o microfone."
       : vozServidor === null ? "Consultando a voz do servidor…"

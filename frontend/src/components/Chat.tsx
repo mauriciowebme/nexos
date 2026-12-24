@@ -2315,10 +2315,8 @@ export function Chat({
                   {modoConversa.semStt && (
                     <button type="button" className="btn btn-mini" onClick={modoConversa.consultarVoz}>Verificar voz novamente</button>
                   )}
-                  {modoConversa.podeRepetir && (
-                    <button type="button" className="btn btn-mini" disabled={!!modoConversa.audioEstado}
-                      onClick={modoConversa.ouvirResposta}>Ouvir resposta novamente</button>
-                  )}
+                  {/* v3.120.2: saiu o "Ouvir resposta novamente" (ordem do dono) — quem quiser
+                     ouvir uma resposta usa o autofalante que já mora nela. */}
                 </div>
               </div>
               {modoConversa.erros.map((erro, i) => erro && (
