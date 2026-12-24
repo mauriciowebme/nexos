@@ -1296,10 +1296,8 @@ export function Chat({
   const vozEmExecucao = snap.msgs.find((m) => m.voz && m.enviando && !m.naFila);
   const vozNaFila = snap.fila.filter((turno) => turno.opcoes?.voz);
 
-  function digitar() {
-    if (modoConversa.ligado) modoConversa.desligar();
-    requestAnimationFrame(() => campoRef.current?.focus());
-  }
+  /* v3.119: com o Ouvir ligado o campo segue livre — digitado vai como sempre (ordem do dono
+     em 24/12: "mesmo com o modo de ouvir habilitado eu ainda devo poder digitar"). */
 
   /* a pílula de escrita acompanha o texto digitado (até ~5 linhas) em vez de esconder o
      restante atrás de um campo de altura fixa */
@@ -1333,8 +1331,6 @@ export function Chat({
   const copiarResposta = (texto: string) => copiarTexto(texto, "resposta copiada");
 
   function enviar() {
-    /* v3.114: no modo conversa por voz o texto fica bloqueado — o envio vai pelo microfone. */
-    if (modoConversa.ligado) return;
     const texto = pergunta.trim();
     const imgs = anexos;
     const arqs = arquivos;
@@ -1360,7 +1356,10 @@ export function Chat({
         });
       return;
     }
-    enviarNaConversa(chave, pedido, memoria, tenantParam, transportar, imgs.length ? imgs : undefined, arqs.length ? arqs : undefined);
+    enviarNaConversa(chave, pedido, memoria, tenantParam, transportar, imgs.length ? imgs : undefined, arqs.length ? arqs : undefined,
+      /* v3.119.0: com `Falar` ligado, a mensagem digitada anuncia o resumo no fim do turno,
+         como a voz — e entra na fila do fecho quando vira tarefa delegada. */
+      modoConversa.falando ? { aoTerminar: modoConversa.registrarFinal(pedido) } : undefined);
   }
 
   /** v3.46 — arquivo de qualquer tamanho: sobe em blocos (com retomada) e o chat
@@ -1475,7 +1474,7 @@ export function Chat({
   /** T013: erro com botão visível de repetir a última pergunta */
   function repetirUltima() {
     const resultado = repetirUltimaNaConversa(
-      chave, memoria, tenantParam, transportar, modoConversa.ligado ? modoConversa.enviarComando : undefined,
+      chave, memoria, tenantParam, transportar, modoConversa.ouvindo ? modoConversa.enviarComando : undefined,
     );
     if (resultado === "sem-pergunta") toast("nenhuma pergunta para repetir", "erro");
     if (resultado === "voz-em-texto") toast("Repeti a mensagem em texto porque o modo conversa por voz está desligado.", "sucesso");
@@ -2079,9 +2078,8 @@ export function Chat({
                   ref={campoRef}
                   className="chat-campo"
                   rows={1}
-                  disabled={modoConversa.ligado}
-                  placeholder={modoConversa.ligado ? "Modo conversa por voz ligado — desligue para digitar" : editando !== null ? "reenviar pergunta editada… (Enter)" : rodando ? "próxima pergunta… (Enter fila)" : "pergunte qualquer coisa…"}
-                  title={modoConversa.ligado ? "Modo conversa por voz ligado — desligue para digitar" : editando !== null ? "Enter reenvia · Esc cancela a edição" : "Enter envia · Shift+Enter quebra linha"}
+                  placeholder={editando !== null ? "reenviar pergunta editada… (Enter)" : rodando ? "próxima pergunta… (Enter fila)" : "pergunte qualquer coisa…"}
+                  title={editando !== null ? "Enter reenvia · Esc cancela a edição" : "Enter envia · Shift+Enter quebra linha"}
                   enterKeyHint="send"
                   value={pergunta}
                 onChange={(e) => {
@@ -2110,7 +2108,7 @@ export function Chat({
               <button
                 id={botaoParar ? "chatParar" : "chatEnviar"}
                 className={"chat-enviar" + (botaoParar ? " chat-enviar-parando" : "")}
-                disabled={botaoParar ? snap.parando : modoConversa.ligado || !pergunta.trim()}
+                disabled={botaoParar ? snap.parando : !pergunta.trim()}
                 title={
                   botaoParar
                     ? snap.parando
@@ -2175,7 +2173,7 @@ export function Chat({
                 className={"chat-acao-icone" + (ditando ? " chat-mic-vivo" : "")}
                 title={ditando ? "parar de ditar" : "ditar a pergunta (voz)"}
                 aria-label="ditar"
-                disabled={modoConversa.ligado}
+                disabled={modoConversa.ouvindo}
                 onClick={alternarDitado}
               >
                 <svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="1.8" strokeLinecap="round" aria-hidden="true">
@@ -2183,21 +2181,39 @@ export function Chat({
                   <path d="M5 11a7 7 0 0 0 14 0M12 18v3" />
                 </svg>
               </button>
+              {/* v3.119.0: dois interruptores — Ouvir (microfone: você fala, ele escuta) e
+                  Falar (a voz dele: fala o resumo de toda tarefa, até das digitadas). */}
               <button
                 type="button"
-                id="chatModoConversa"
-                className={`chat-acao-icone !flex !w-auto gap-1.5 px-2 text-xs disabled:cursor-default disabled:opacity-50 ${modoConversa.ligado ? "!bg-sup2 !text-verde" : ""}`}
-                title={modoConversa.aviso || (modoConversa.ligado ? "Desligar modo conversa por voz" : "Ligar modo conversa por voz")}
-                aria-pressed={modoConversa.ligado}
-                disabled={ditando || (!modoConversa.disponivel && !modoConversa.ligado)}
-                onClick={modoConversa.alternar}
+                id="chatVozOuvir"
+                className={`chat-acao-icone !flex !w-auto gap-1.5 px-2 text-xs disabled:cursor-default disabled:opacity-50 ${modoConversa.ouvindo ? "!bg-sup2 !text-verde" : ""}`}
+                title={modoConversa.aviso || (modoConversa.ouvindo ? "Desligar a escuta" : "Ouvir — você fala, ele escuta")}
+                aria-pressed={modoConversa.ouvindo}
+                disabled={ditando || (!modoConversa.disponivel && !modoConversa.ouvindo)}
+                onClick={modoConversa.alternarOuvir}
               >
                 <svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor"
                   strokeWidth="1.8" strokeLinecap="round" strokeLinejoin="round" aria-hidden="true">
                   <rect x="9" y="3" width="6" height="12" rx="3" />
                   <path d="M5 10v2a7 7 0 0 0 14 0v-2M12 19v3" />
                 </svg>
-                Modo conversa por voz
+                Ouvir
+              </button>
+              <button
+                type="button"
+                id="chatVozFalar"
+                className={`chat-acao-icone !flex !w-auto gap-1.5 px-2 text-xs disabled:cursor-default disabled:opacity-50 ${modoConversa.falando ? "!bg-sup2 !text-verde" : ""}`}
+                title={modoConversa.falando ? "Desligar a voz dele" : "Falar — ele fala o resumo das tarefas"}
+                aria-pressed={modoConversa.falando}
+                disabled={!modoConversa.disponivelFalar && !modoConversa.falando}
+                onClick={modoConversa.alternarFalar}
+              >
+                <svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor"
+                  strokeWidth="1.8" strokeLinecap="round" strokeLinejoin="round" aria-hidden="true">
+                  <path d="M11 5 6 9H3v6h3l5 4V5z" />
+                  <path d="M15.5 8.5a5 5 0 0 1 0 7" />
+                </svg>
+                Falar
               </button>
               {editando !== null && (
                 <button className="btn btn-mini" title="cancelar a edição (Esc)" onClick={cancelarEdicao}>
@@ -2209,15 +2225,15 @@ export function Chat({
                   tanto capturas locais quanto comandos que ainda não saíram do Chat. */}
               <div className="space-y-1 px-2 text-xs text-txt2">
                 <div aria-live="polite">
-                  {modoConversa.ligado && <p>{[
+                  {modoConversa.ouvindo && <p>{[
                     vozEmExecucao && "Pensando…",
                     modoConversa.audioEstado,
                     modoConversa.estadoEscuta,
                   ].filter(Boolean).join(" · ")}</p>}
-                  {!modoConversa.ligado && modoConversa.audioEstado && <p>{modoConversa.audioEstado}</p>}
+                  {!modoConversa.ouvindo && modoConversa.audioEstado && <p>{modoConversa.audioEstado}</p>}
                   {vozEmExecucao && <p className="break-words">Em execução · {vozEmExecucao.texto}</p>}
                   {modoConversa.avisoFila && <p>{modoConversa.avisoFila}</p>}
-                  {modoConversa.ligado && modoConversa.semSintese && <p>A síntese de voz está indisponível.</p>}
+                  {modoConversa.semSintese && (modoConversa.ouvindo || modoConversa.falando) && <p>A síntese de voz está indisponível.</p>}
                   {modoConversa.semStt && <p>A transcrição do servidor está indisponível.</p>}
                 </div>
                 {(modoConversa.fila.length > 0 || vozNaFila.length > 0) && (
@@ -2246,7 +2262,7 @@ export function Chat({
                 <div className="flex flex-wrap gap-2">
                   {modoConversa.audioEstado && (
                     <button type="button" id="chatPararFala" className="btn btn-mini"
-                      title="parar de falar (o modo conversa continua ligado)" onClick={modoConversa.pararFala}>
+                      title="parar de falar agora (o Falar continua ligado)" onClick={modoConversa.pararFala}>
                       Parar fala
                     </button>
                   )}
@@ -2260,9 +2276,6 @@ export function Chat({
                   )}
                   {modoConversa.semStt && (
                     <button type="button" className="btn btn-mini" onClick={modoConversa.consultarVoz}>Verificar voz novamente</button>
-                  )}
-                  {(modoConversa.ligado || modoConversa.semStt) && (
-                    <button type="button" className="btn btn-mini" onClick={digitar}>Digitar</button>
                   )}
                   {modoConversa.podeRepetir && (
                     <button type="button" className="btn btn-mini" disabled={!!modoConversa.audioEstado}
