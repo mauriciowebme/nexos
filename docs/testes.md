@@ -1,6 +1,6 @@
 # Testes do nexos — lacunas preenchidas pela skill canônica `suite-de-testes`
 
-> **Última atualização:** 2026-12-22 · **Dono:** Mauricio
+> **Última atualização:** 2026-12-24 · **Dono:** Mauricio
 
 Este arquivo é o que a canônica exige em cada repo (`docs/testes.md`): **qual modo, qual alvo,
 onde entra o escopo de isolamento, papéis reais, onde a versão aparece na prova de release e qual
@@ -116,6 +116,8 @@ rodada (o modelo chamar `criar_usuario` duas vezes) — hoje a suíte prova que 
 que o segredo some da tela, não que a escrita é idempotente.
 
 ## 9. Estado da suíte hoje
+
+**v3.118.1 (23/12/2026, publicada 24/12; guarda de laço vira aviso, achado legível, identidade, teto do fecho e "Ouvindo."): 3 casos novos em `tests/guarda.test.ts`** — chamada repetida vira `[não executada]` sem matar o turno, bolha nunca mostra JSON cru, e o lembrete diz o que repetiu, quantas vezes e o que fazer. Blocos do e2e ajustados: `v3.74` (4 idas, 2 execuções, resposta final sem JSON) e `v3.0` — a frase nova de identidade entrou DENTRO do bloco fixo do prompt (o 1º parágrafo depois dele tem de ser as instruções da conta; o teste pegou vermelho de verdade). Bateria no `nexostest` (`scripts/up-test.sh`, volume limpo): `tsc` ok nas 3 configs; `npm run test:unit` 25/25; `npm run test:conversa` 13/13; e2e `v3.74` 31 OK, `v3.0` 38 OK, `v3.113` 42 OK, `v1.8` 42 OK; `npm run build:frontend` ok (bundle inalterado — front não mudou). Ambiente de teste derrubado.
 
 **v3.118.0 (23/12/2026, no ar; modo conversa endurecido — ideias do Codex, sem bloqueio de ação): bloco novo em `tests/conversa.test.ts` (13 testes; eram 7)** — cobre janela contada pelo início da captura, retenção/junta de fala, descarte avisado, fecho por estado e preparação independente da escuta. Prova no browser em produção (build novo servido por HTTPS, microfone falso por `addScriptToEvaluateOnNewDocument`, `/chat/stream` e `/voz/falar` simulados): (1) fala do usuário → 1 transcrição, 1 comando, 1 fala (`chats=1 abort=0 starts=1`), eco forte (ganho 0,4) durante toda a fala não transcreve nem corta (`transc=1 chats=1`), microfone volta depois (`chats=2`); (2) falei 4 s por cima durante o pensamento com a resposta já pronta (`Preparando áudio… · Ouvindo…`): a fala não tocou enquanto eu falava (`starts=0` até parar), meu trecho foi transcrito e virou o 2º comando (`chats=2 transc=2`), então a resposta tocou (`Falando… · Escuta pausada`) e o mic voltou (`Ouvindo…`); (3) `Parar fala` no meio corta (`abort=1`), devolve o microfone (`Ouvindo…`) e nova fala entra (`chats=3`). Nenhum `confirm` novo no front. `npx tsc` ok nas 3 configs; `npm run test:unit` 22/22; `npm run test:conversa` 13/13; `npm run build:frontend` ok (bundle `index-D6C8O2oi.js` 388,9 kB).
 
