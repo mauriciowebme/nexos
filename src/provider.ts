@@ -86,9 +86,14 @@ export const TETO_TOTAL_MS = 20 * 60_000; // mesmo escrevendo sem parar, 20 min 
 export const TETO_FERRAMENTA = MAX_TEXTO_MODELO; // caracteres de cada resultado de ferramenta que entra no payload
 
 /** v3.74 (T056): na 2ª chamada IDÊNTICA do turno o resultado volta com um lembrete;
- *  na 3ª, o turno é encerrado. O corte é duro porque já houve um aviso na cara do modelo
- *  e a volta custa ferramenta + contexto + tempo do dono esperando. */
+ *  na 3ª ela NÃO executa e o modelo é avisado para responder com o que tem (v3.118.1). */
 export const LIMIAR_ENVASE = 3;
+
+/** v3.118.1: na 3ª vez a chamada repetida NÃO é executada e o modelo recebe um aviso no
+ *  lugar do resultado ("já rodou, responda com o que tem"). Só depois de GUARDA_AVISOS_MAX
+ *  avisos o turno é encerrado — antes ele morria já na 3ª, mesmo quando a ferramenta tinha
+ *  dado certo, e o dono recebia "falhou" com o JSON cru da ferramenta (medido 23/12). */
+export const GUARDA_AVISOS_MAX = 2;
 
 type Linha = {
   escopo: string;
@@ -300,6 +305,14 @@ export async function initProvider(): Promise<void> {
     `UPDATE chat_mensagens m SET conversa_id = c.id
        FROM conversas c
       WHERE m.conversa_id IS NULL AND c.tenant = m.tenant AND c.memoria = m.memoria`,
+  );
+  /* v3.118.1: corrige SÓ a frase antiga que ficou salva nos campos de instruções — ela
+     dizia "Seu nome é Clauricio!" e o modelo entendia que o nome era de quem fala. Qualquer
+     outro texto do campo fica intocado (nada é semeado em campo vazio). */
+  await q(
+    `UPDATE provider_config
+        SET system_prompt = replace(system_prompt, 'Seu nome é Clauricio!', 'Você se chama Clauricio — esse é o SEU nome; quem fala com você é outra pessoa.')
+      WHERE system_prompt LIKE '%Seu nome é Clauricio!%'`,
   );
   /* v3.35.1: o texto das regras da casa NÃO é mais injetado no boot. Antes, cada subida regravava
      as regras em todo campo vazio — quem apagasse as instruções ("conversa pura") as via voltar
@@ -960,7 +973,11 @@ function vigiaSilencio(silencioMs: number, tetoMs: number) {
       return;
     }
     t = setTimeout(() => {
-      porque = `ficou sem mandar nada por ${Math.round(silencioMs / 1000)}s`;
+      /* v3.118.1: quando quem vence é o TETO (menor que o silêncio), o motivo diz o teto —
+         antes o texto usava o silêncio e dizia "180s" mesmo cortando em 30s (medido 23/12). */
+      porque = resto < silencioMs
+        ? `nao terminou em ${Math.round(tetoMs / 1000)}s (teto)`
+        : `ficou sem mandar nada por ${Math.round(silencioMs / 1000)}s`;
       ctrl.abort();
     }, Math.min(silencioMs, resto));
     /* unref: se a deriva sair por um caminho de erro, este relógio não segura o processo vivo */
@@ -1416,6 +1433,32 @@ function ultimoResultadoTool(mensagens: Mensagem[]): string {
   return "";
 }
 
+/** v3.118.1 — o achado da última ferramenta em texto legível, em vez do JSON cru:
+ *  o dono recebia `{"ok":true,"host":…}` na bolha quando o modelo parava (medido 23/12). */
+export function achadoEmTexto(achado: string): string {
+  const t = String(achado ?? "").trim();
+  if (!t) return "";
+  try {
+    const j = JSON.parse(t);
+    if (j && typeof j === "object" && !Array.isArray(j)) {
+      const direto = [j.resumo, j.texto, j.saida, j.mensagem, j.resultado, j.erro]
+        .filter((v: unknown) => typeof v === "string" && v.trim())
+        .map((v: string) => v.trim());
+      if (direto.length) return direto.join(" ").replace(/\s+/g, " ").slice(0, 600);
+      for (const chave of ["resultados", "resultado", "itens", "items", "linhas", "dados"]) {
+        const arr = (j as Record<string, unknown>)[chave];
+        if (Array.isArray(arr) && arr.length) {
+          const titulos = arr.slice(0, 5).map((x: any) =>
+            String(x?.titulo ?? x?.title ?? x?.nome ?? x?.texto ?? (typeof x === "string" ? x : "")).trim()
+          ).filter(Boolean);
+          if (titulos.length) return titulos.join(" · ").slice(0, 600);
+        }
+      }
+    }
+  } catch { /* não é JSON: segue o texto original */ }
+  return t.replace(/\s+/g, " ").slice(0, 600);
+}
+
 /** v3.113 (T083): linha factual (escrita pelo servidor) do que o fecho entregou — nome, tipo e
  *  id — para o principal ver no histórico e poder comentar, apontar e reusar o arquivo. */
 export function linhaEntregaFecho(
@@ -1540,6 +1583,12 @@ type TurnoPrincipal = {
   tarefa?: SubagenteCriada;
 };
 type TurnoSubagente = { modo: "subagente"; conversaId: number; cfg: CfgResolvida };
+
+/** v3.118.1 — quem fala com o assistant é a conta; evita o nome do assistente virar o nome
+ *  da pessoa ("sabe quem sou eu?" → "sei que seu nome é Clauricio", medido 23/12). */
+export function fraseQuemFala(tenant: string): string {
+  return `Quem fala com você é quem usa a conta "${tenant}". Clauricio é o SEU nome — nunca diga que Clauricio é o nome da pessoa.`;
+}
 
 const PROMPT_AGENTE =
   "Responda com frases curtas e naturais. " +
@@ -1882,7 +1931,12 @@ async function executarTurnoChat(
      conversa tanto quanto para o padrão da casa (antes, escolher um nomeado zerava as regras). */
   /* v3.109 — todo turno principal recebe a regra fixa de delegação antes das instruções da conta. */
   const instrucoes = await lerInstrucoes(tenant);
-  const systemPrompt = principal ? [PROMPT_AGENTE, instrucoes].filter(Boolean).join("\n\n") : instrucoes;
+  /* v3.118.1: quem fala é a conta — sem isso o "sabe quem sou eu?" só achava o nome do
+     assistente nas instruções (23/12, medido: "sei que seu nome é Clauricio"). Vai no MESMO
+     bloco do prompt fixo (sem parágrafo próprio) para as instruções da conta continuarem
+     sendo o 1º parágrafo depois dele — contrato que a suíte v3.0 confere no payload. */
+  const quemFala = principal ? ` ${fraseQuemFala(tenant)}` : "";
+  const systemPrompt = principal ? [PROMPT_AGENTE + quemFala, instrucoes].filter(Boolean).join("\n\n") : instrucoes;
   const mcpInterno = !principal && cfg.mcp_interno;
   const pacote = principal ? PACOTE_DELEGAR : await pacoteDeFerramentas(mcpInterno, { tenant, operador: user.operador });
   /* v3.117 (dono, 22/12): o principal usa o mesmo orçamento de rodadas da conta que o
@@ -2005,6 +2059,7 @@ async function executarTurnoChat(
      `baixar_arquivo` idêntico 3x num turno de 32 chamadas (medido no banco, 06/11). */
   const repetidas = new Map<string, { n: number; resumo: string }>();
   let encerradoPeloGuarda = false;
+  let avisosDoGuarda = 0;
   /* tool_calls que já ganharam resposta `tool`: fechando o turno pelo guarda, as que
      sobraram precisam de resposta mesmo assim, senão o histórico fica manco */
   const respondidas = new Set<string>();
@@ -2480,17 +2535,45 @@ async function executarTurnoChat(
       const vistaAntes = repetidas.get(chave);
       const vez = (vistaAntes?.n ?? 0) + 1;
       if (vez >= LIMIAR_ENVASE) {
-        encerradoPeloGuarda = true;
+        /* v3.118.1: em vez de matar o turno na hora (e entregar "falhou" com o JSON cru da
+           ferramenta mesmo quando ela deu certo), a chamada repetida não roda e o modelo
+           recebe o aviso para responder com o que já tem. Só depois de GUARDA_AVISOS_MAX
+           avisos o turno é encerrado. */
+        avisosDoGuarda++;
+        respondidas.add(String(c.id));
+        if (avisosDoGuarda > GUARDA_AVISOS_MAX) {
+          encerradoPeloGuarda = true;
+          rastro.push({
+            tipo: "guarda",
+            texto: `${nome} repetida pela ${vez}ª vez — turno encerrado pelo guarda do laço`,
+            em: decorrido(Date.now()),
+          });
+          emitir?.({ tipo: "guarda", texto: `${nome} repetida pela ${vez}ª vez — encerrando o turno` });
+          aviso =
+            aviso ??
+            `o modelo chamou \`${nome}\` pela ${vez}ª vez com os MESMOS argumentos; o turno foi encerrado para não girar em falso`;
+          mensagens.push({
+            role: "tool",
+            tool_call_id: String(c.id),
+            content: "[não executada] o turno foi encerrado: o modelo repetiu a mesma chamada com os mesmos argumentos.",
+          } as Mensagem);
+          break;
+        }
         rastro.push({
           tipo: "guarda",
-          texto: `${nome} repetida pela ${vez}ª vez — turno encerrado pelo guarda do laço`,
+          texto: `${nome} repetida pela ${vez}ª vez — chamada não executada; modelo avisado para responder com o que já tem`,
           em: decorrido(Date.now()),
         });
-        emitir?.({ tipo: "guarda", texto: `${nome} repetida pela ${vez}ª vez — encerrando o turno` });
-        aviso =
-          aviso ??
-          `o modelo chamou \`${nome}\` pela ${vez}ª vez com os MESMOS argumentos; o turno foi encerrado para não girar em falso`;
-        break;
+        emitir?.({ tipo: "guarda", texto: `${nome} repetida pela ${vez}ª vez — não executei de novo; pedindo a resposta` });
+        mensagens.push({
+          role: "tool",
+          tool_call_id: String(c.id),
+          content:
+            `[não executada] Esta mesma chamada já rodou neste turno com os MESMOS argumentos (${vez}ª vez). ` +
+            "O resultado está acima, no histórico desta conversa. NÃO repita a chamada: responda agora à pessoa " +
+            "com o que você já tem (ou mude o argumento se ainda falta algum dado).",
+        } as Mensagem);
+        continue;
       }
       /* v3.34: avisa a tela ANTES de executar — a linha viva "Consultando X… Ns" aparece
          enquanto a ferramenta roda (antes, a linha só nascia no fim e a trilha parecia parada) */
@@ -2644,7 +2727,10 @@ async function executarTurnoChat(
   /* v3.67: resposta VAZIA (ou só espaço/quebra de linha) não pode virar bolha em branco.
      Medido no chat do admin em 02/11: o "oi" voltou com 4 tokens de saída e zero caractere,
      e a tela ficou vazia sem explicar nada. Sem ferramenta chamada, a causa é o provedor. */
-  const respostaLimpa = String(texto ?? "").trim();
+  /* v3.118.1: o modelo às vezes abre a bolha com um "Ouvindo." solto (a tela de voz já
+     mostra "Ouvindo…"; a resposta não precisa repetir — medido 23/12, msg 1306). Só a 1ª
+     linha, e só quando ela é exatamente essa palavra. */
+  const respostaLimpa = String(texto ?? "").replace(/^\s*Ouvindo[.!…]*\s*(?:\n+|$)/i, "").trim();
   if (!respostaLimpa) {
     semResposta = true;
     const achado = ultimoResultadoTool(mensagens).trim();
@@ -2659,7 +2745,7 @@ async function executarTurnoChat(
       texto = achado;
     } else {
       texto = achado
-        ? `busquei, mas o modelo parou sem responder. O que a ferramenta achou: ${achado.slice(0, 600)}`
+        ? `busquei, mas o modelo parou sem responder. O que a ferramenta achou: ${achadoEmTexto(achado)}`
         : "o modelo chamou as ferramentas mas não devolveu resposta escrita";
       /* v3.113 (T078): depois de chamar ferramenta o aviso conta o que houve — a acusação de
          MCP ausente só cabe quando NENHUMA chamada aconteceu neste turno. */

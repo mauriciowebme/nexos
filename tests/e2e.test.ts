@@ -5584,12 +5584,22 @@ await bloco(t, "v3.6: máquinas por usuário — hub WS, pareamento, run, escopo
     f.check("v3.74 o fake atendeu (payload gravado no container)", pedidos.length > 0, `payloads=${pedidos.length}`);
     f.check("v3.74 a 3ª chamada IDÊNTICA não executou (só 2 no registro)", (d.ferramentas ?? []).length === 2, (d.ferramentas ?? []).map((x: any) => x.nome));
     f.check("v3.74 as duas executadas são a mesma ferramenta", (d.ferramentas ?? []).every((x: any) => x.nome === "list_gavetas"), (d.ferramentas ?? []).map((x: any) => x.nome));
-    f.check("v3.74 o turno parou na 3ª rodada (não girou até o teto)", pedidos.length === 3, pedidos.length);
     f.check("v3.74 a tela fica sabendo o motivo", /3ª vez|mesmos argumentos|encerrado/i.test(
       `${String(d.texto ?? "")} ${(d.rastro ?? []).map((s: any) => String(s.texto ?? "")).join(" ")}`), d.rastro);
     f.check("v3.74 a trilha ganhou a linha do guarda", (d.rastro ?? []).some((s: any) => s.tipo === "guarda" && /repetida pela 3ª vez/.test(String(s.texto ?? ""))), (d.rastro ?? []).map((s: any) => s.tipo).join(","));
     const respostaRepete = String(d.texto ?? "").split(" | ")[0].trim();
     f.check("v3.74 a resposta não ficou em branco", respostaRepete.length > 0, d.texto);
+    /* v3.118.1: o guarda NÃO mata mais o turno na 3ª — devolve um aviso `[não executada]` e o
+       modelo responde com o que já tem. Antes fechava `falhou` com o JSON cru da ferramenta. */
+    f.check("v3.118.1: a 3ª repetida virou aviso ao modelo e ele respondeu (4 idas, 2 execuções)",
+      pedidos.length === 4 && (d.ferramentas ?? []).length === 2 && respostaRepete === "pronto — resposta final do fake v374",
+      { idas: pedidos.length, exec: (d.ferramentas ?? []).length, resposta: respostaRepete });
+    const ultimoPayload = pedidos[pedidos.length - 1]?.messages ?? [];
+    f.check("v3.118.1: o aviso diz que a chamada não rodou e manda responder com o que tem",
+      ultimoPayload.some((x: any) => x.role === "tool" && /^\[não executada\]/.test(String(x.content ?? "")) && /NÃO repita/.test(String(x.content ?? ""))),
+      ultimoPayload.filter((x: any) => x.role === "tool").map((x: any) => String(x.content ?? "").slice(0, 80)));
+    f.check("v3.118.1: a resposta não mostra JSON cru de ferramenta nem diz que falhou",
+      !/\{"/.test(respostaRepete) && !/busquei, mas o modelo parou/.test(respostaRepete), respostaRepete);
     /* o modelo recebeu o lembrete DENTRO do resultado da 2ª chamada. A 3ª nunca foi enviada
        como executada: o guarda encerrou o turno ANTES de rodá-la, então o pedido que saiu
        para o provedor nunca ficou manco (chamada sem resposta `tool` derruba provedor). */

@@ -14,7 +14,7 @@ import test from "node:test";
 import assert from "node:assert/strict";
 
 // eslint-disable-next-line @typescript-eslint/no-var-requires
-const { chaveDaChamada, lembreteDeRepeticao, LIMIAR_ENVASE } = require("../dist/provider.js");
+const { chaveDaChamada, lembreteDeRepeticao, LIMIAR_ENVASE, GUARDA_AVISOS_MAX, achadoEmTexto, fraseQuemFala } = require("../dist/provider.js");
 // eslint-disable-next-line @typescript-eslint/no-var-requires
 const { textoSemCorte, paraTexto, MAX_TEXTO_MODELO } = require("../dist/ferramentas.js");
 
@@ -58,6 +58,27 @@ test("argumento circular não derruba o laço (a chave vira texto)", () => {
 
 test("o encerramento acontece na 3ª vez idêntica", () => {
   assert.equal(LIMIAR_ENVASE, 3, "mexeu no limiar, mexe no contrato do bloco v3.74");
+});
+
+test("v3.118.1: a 3ª repetida vira aviso ao modelo antes de encerrar (até 2 avisos)", () => {
+  assert.equal(GUARDA_AVISOS_MAX, 2, "menos avisos = turno morre cedo; mais = laço pago de novo");
+});
+
+test("v3.118.1: quem fala é a conta — o nome do assistente não vira o nome da pessoa", () => {
+  const f = fraseQuemFala("admin");
+  assert.match(f, /conta "admin"/);
+  assert.match(f, /Clauricio é o SEU nome/);
+  assert.match(f, /nunca diga que Clauricio é o nome da pessoa/);
+});
+
+test("v3.118.1: o achado da ferramenta vira texto legível, nunca JSON cru na bolha", () => {
+  const edicao = achadoEmTexto(JSON.stringify({ ok: true, host: "JPPCINFO02", resumo: "EDITADO local ocorrencias=1" }));
+  assert.match(edicao, /EDITADO local ocorrencias=1/);
+  assert.ok(!/[{}]/.test(edicao), edicao);
+  const lista = achadoEmTexto(JSON.stringify({ resultados: [{ titulo: "Alfa" }, { titulo: "Bravo" }] }));
+  assert.equal(lista, "Alfa · Bravo");
+  assert.equal(achadoEmTexto("texto puro sem json"), "texto puro sem json");
+  assert.equal(achadoEmTexto(""), "");
 });
 
 test("o lembrete diz o que repetiu, quantas vezes e o que fazer", () => {

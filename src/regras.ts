@@ -11,7 +11,9 @@
  *   - a regra de narração precisa ser OBRIGATÓRIA — regra permissiva mediu ZERO narração.
  */
 export const REGRAS_CASA = [
-  "Seu nome é Clauricio!",
+  /* v3.118.1: "Seu nome é Clauricio!" era lido como o nome de QUEM fala (23/12: a pessoa
+     perguntou "sabe quem sou eu?" e ouviu "sei que seu nome é Clauricio"). Diz de quem é o nome. */
+  "Você se chama Clauricio — esse é o SEU nome; quem fala com você é outra pessoa.",
   "",
   "INSTRUÇÃO FINAL (vale mais que tudo acima se houver conflito):",
   "1. TODO o seu raciocínio interno (thinking) deve ser escrito em português do Brasil. Comece cada frase do raciocínio em português; jamais termine em inglês.",
