@@ -223,6 +223,7 @@ export function useModoConversa({ conversaId, escopo, chave, conta, tenant, envi
     let prazoRetida: number | undefined;
     let descartes = 0;
     let ultimaAtividade = 0;
+    let prazoToque: number | undefined;
     let falaAtual: Fala | undefined;
     let pedidoOuvir = 0;
     const filaFalas: RespostaFalavel[] = [];
@@ -489,11 +490,34 @@ export function useModoConversa({ conversaId, escopo, chave, conta, tenant, envi
       }
     }
 
+    /* v3.120.4: a voz do Nexos espera o dono terminar de falar. Antes, uma pausa de
+       700 ms no meio da frase já fechava o trecho e soltava o áudio, que desligava o
+       microfone e descartava o resto da fala. Agora, com `Ouvir` ligado, o áudio só
+       começa quando não há trecho aberto, transcrição/fila pendente nem fala recente
+       (JUNTA_FALA_MS); a transcrição e o envio seguem rodando enquanto ele fala. */
+    function falaEmCurso() {
+      return escutando && (
+        trechos?.inicioEmAndamento() !== undefined ||
+        !!stt || filaStt.length > 0 || textoNaFala.length > 0 || !!retida ||
+        (capturando && performance.now() - ultimaAtividade < JUNTA_FALA_MS)
+      );
+    }
+
+    function agendarToque() {
+      if (prazoToque !== undefined) return;
+      prazoToque = window.setTimeout(() => {
+        prazoToque = undefined;
+        tocarSeLivre();
+      }, 120);
+    }
+
     function tocarSeLivre() {
       const fala = falaAtual;
-      if (!fala?.pronta || fala.fontes.length || eco !== undefined || !visivel ||
-        trechos?.inicioEmAndamento() !== undefined ||
-        (capturando && retida && performance.now() < retida.fim + JUNTA_FALA_MS)) return;
+      if (!fala?.pronta || fala.fontes.length || eco !== undefined || !visivel) return;
+      if (falaEmCurso()) {
+        agendarToque();
+        return;
+      }
       const audio = contexto;
       if (!audio || audio.state !== "running") {
         // v3.119.2: sem contexto do mic (Falar-puro) ou com ele suspenso — libera e tenta de novo.
@@ -730,9 +754,11 @@ export function useModoConversa({ conversaId, escopo, chave, conta, tenant, envi
     }
 
     function anunciarResultado() {
-      /* v3.119.0: quem manda falar é o `Falar`, não o microfone; sem captura em curso também. */
-      if (!vozAtiva || !visivel || idAtual === null || falaAtual || stt || filaStt.length ||
-        textoNaFala.length || retida || trechos?.inicioEmAndamento() !== undefined) return;
+      /* v3.119.0: quem manda falar é o `Falar`, não o microfone.
+         v3.120.4: não descarta mais o anúncio por causa da fala em curso — entra na fila
+         e `tocarSeLivre()` espera o dono terminar de falar (antes, o retorno antecipado
+         aqui fazia o resultado nunca sair se a captura estivesse aberta). */
+      if (!vozAtiva || !visivel || idAtual === null || falaAtual) return;
       const atual = registro(idAtual);
       const tarefa = Array.from(atual.tarefas.values()).find((t) => t.anunciar && t.resultado);
       if (!tarefa?.resultado) return;
@@ -1134,6 +1160,8 @@ export function useModoConversa({ conversaId, escopo, chave, conta, tenant, envi
       desligarOuvir();
       definirId(null);
       window.clearTimeout(eco);
+      window.clearTimeout(prazoToque);
+      prazoToque = undefined;
       cancelarConsultaFecho();
       document.removeEventListener("visibilitychange", visibilidade);
       window.removeEventListener("pagehide", ocultar);
