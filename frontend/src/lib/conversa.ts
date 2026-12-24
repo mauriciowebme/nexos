@@ -245,6 +245,9 @@ export function textoFechoVoz(
 
 type OpcoesTurno = {
   voz?: true;
+  /** v3.119.2: turno DIGITADO com o Falar ligado — pede o resumo falado (flag `voz` no corpo)
+      sem marcar a bolha como ditado (o repetir do ditado voltaria pela esteira de voz) */
+  anunciar?: true;
   captura?: CapturaVoz;
   aoTerminar?: (dados: Record<string, unknown> | null, erro?: string) => void;
 };
@@ -831,7 +834,7 @@ async function bombeia(chave: string, memoria: string, tenant: string | undefine
     const saida = await transportar(
       { pergunta: item.texto, memoria, ...(tenant ? { tenant } : {}), ...(item.imagens?.length ? { imagens: item.imagens } : {}),
         ...(item.arquivos?.length ? { anexos: item.arquivos } : {}), conversa_id: item.opcoes?.captura?.conversaId ?? c.conversaId ?? 0,
-        ...(item.opcoes?.voz ? { voz: true } : {}) },
+        ...(item.opcoes?.voz || item.opcoes?.anunciar ? { voz: true } : {}) },
       (e) => {
       const bolha = c.msgs.find((m) => m.id === vivoId);
       if (!bolha) return;

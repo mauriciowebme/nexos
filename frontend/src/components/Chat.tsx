@@ -1358,8 +1358,9 @@ export function Chat({
     }
     enviarNaConversa(chave, pedido, memoria, tenantParam, transportar, imgs.length ? imgs : undefined, arqs.length ? arqs : undefined,
       /* v3.119.0: com `Falar` ligado, a mensagem digitada anuncia o resumo no fim do turno,
-         como a voz — e entra na fila do fecho quando vira tarefa delegada. */
-      modoConversa.falando ? { aoTerminar: modoConversa.registrarFinal(pedido) } : undefined);
+         como a voz — e entra na fila do fecho quando vira tarefa delegada.
+         v3.119.2: `anunciar` liga a flag no corpo (o servidor só gera resumo_voz p/ turno de voz). */
+      modoConversa.falando ? { anunciar: true, aoTerminar: modoConversa.registrarFinal(pedido) } : undefined);
   }
 
   /** v3.46 — arquivo de qualquer tamanho: sobe em blocos (com retomada) e o chat
