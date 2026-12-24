@@ -8872,6 +8872,10 @@ await bloco(t, "v3.6: máquinas por usuário — hub WS, pareamento, run, escopo
         if (sistema0.startsWith("Fale à pessoa como se você mesmo estivesse respondendo")) {
           return json(res, { choices: [{ message: { role: "assistant", content: "Resumo do turno." } }] });
         }
+        /* v3.120.5: a decisão de juntar os fechos é uma chamada à parte — não é turno do agente */
+        if (sistema0.startsWith("Você é o assistente principal")) {
+          return json(res, { choices: [{ message: { role: "assistant", content: "{\"juntar\":false}" } }] });
+        }
         pedidos.push({ nomes, pergunta, resultados, stream: j.stream, sistema: sistema0 });
         const responder = (texto, chamadas = []) => {
           const message = { role: "assistant", content: texto };
@@ -9762,6 +9766,10 @@ await bloco(t, "v3.6: máquinas por usuário — hub WS, pareamento, run, escopo
             rpc({ content: [{ type: "text", text: ${JSON.stringify(resultadoMcp)} }] }));
         }
         ${roteiroDelegacao}
+        /* v3.120.5: a decisão de juntar os fechos é uma chamada à parte — não é turno do agente */
+        if (String(mensagens[0] && mensagens[0].content || "").startsWith("Você é o assistente principal")) {
+          return responder(JSON.stringify({ juntar: false }));
+        }
         if (fecho) return responder(fecho.estado === "cancelado" ? ${JSON.stringify(fechoCancelado)} : fecho.resultado);
         const resultados = mensagens.filter(m => m.role === "tool").map(m => m.content);
         pedidos.push({ nomes: nomesTools, pergunta, resultados });
@@ -10720,6 +10728,161 @@ await bloco(t, "v3.6: máquinas por usuário — hub WS, pareamento, run, escopo
       } catch { /* falso já expirado */ }
     }
     f.fechar(blocoV3116);
+  });
+
+  const blocoV31205 = "v3.120.5: fecho juntado — o principal avalia se as tarefas são do mesmo trabalho e fala um resumo só";
+  await bloco(t, blocoV31205, async () => {
+    const f = fiscal();
+    const container = process.env.CONTAINER ?? "";
+    const db = process.env.DBCONTAINER ?? container.replace("-api-", "-db-");
+    const porta = 9967;
+    const endereco = `http://127.0.0.1:${porta}`;
+    const conta = `chat1205-${randomBytes(4).toString("hex")}`;
+    const provedor = "suite-v31205";
+    const memoria = "suite-v31205";
+    const resumoJunto = "Juntei as duas: a pesquisa e o gráfico que saiu dela.";
+    const codigo = String.raw`
+      const http = require("node:http");
+      const pedidos = [];
+      const json = (res, dado) => { res.setHeader("content-type", "application/json"); res.end(JSON.stringify(dado)); };
+      const responder = (res, content, tool_calls) => json(res, { choices: [{ message: { role: "assistant", content, tool_calls } }] });
+      http.createServer(async (req, res) => {
+        const url = new URL(req.url, "http://localhost");
+        if (url.pathname === "/estado") return json(res, { pedidos });
+        let corpo = "";
+        for await (const parte of req) corpo += parte;
+        const j = JSON.parse(corpo || "{}");
+        const mensagens = j.messages || [];
+        const nomes = (j.tools || []).map(t => t.function.name);
+        const sistema = String(mensagens[0] && mensagens[0].content || "");
+        const ult = String((mensagens.filter(m => m.role === "user").at(-1) || {}).content || "");
+        if (sistema.startsWith("Você é o assistente principal")) {
+          const d = JSON.parse(ult);
+          const todo = [...d.feitos.map(x => x.pedido), ...d.pendentes.map(x => x.pedido)].join(" | ").toLowerCase();
+          const juntar = todo.includes("pesquisa") && !todo.includes("avulsa");
+          pedidos.push({ tipo: "decisao", juntou: juntar, pendentes: d.pendentes.length, feito: d.feitos.length });
+          return responder(res, JSON.stringify(juntar
+            ? { juntar: true, resumo: ${JSON.stringify(resumoJunto)} }
+            : { juntar: false }));
+        }
+        if (sistema.startsWith("Dê o fecho para ser falado em voz alta")) return responder(res, "Fecho: resumo curto da entrega.");
+        if (nomes.includes("delegar")) {
+          if (mensagens.some(m => m.role === "tool")) return responder(res, "Delegado e recebido.");
+          return responder(res, "", [{ id: "delegacao", type: "function",
+            function: { name: "delegar", arguments: JSON.stringify({ instrucao: ult }) } }]);
+        }
+        pedidos.push({ tipo: "subagente", pedido: ult });
+        if (/demor/i.test(ult)) {
+          setTimeout(() => responder(res, "Resposta completa: " + ult), 3000);
+          return;
+        }
+        return responder(res, "Resposta completa: " + ult);
+      }).listen(${porta}, "127.0.0.1");
+      setTimeout(() => process.exit(0), 120000);
+    `;
+    const psql = (sql: string) => execFileSync("docker", [
+      "exec", db, "sh", "-c", 'psql -v ON_ERROR_STOP=1 -U "$POSTGRES_USER" -d "$POSTGRES_DB" -tAc "$1"', "sh", sql,
+    ], { encoding: "utf8" }).trim();
+    const noFalso = (caminho: string) => JSON.parse(execFileSync("docker", [
+      "exec", container, "node", "-e",
+      "fetch(process.argv[1]).then(r=>r.text()).then(t=>process.stdout.write(t)).catch(e=>{console.error(e);process.exitCode=1;})",
+      endereco + caminho,
+    ], { encoding: "utf8", timeout: 5000 }));
+    type PedidoV31205 = { tipo: string; juntou?: boolean; pendentes?: number; feito?: number; pedido?: string };
+    const lerPedidos = () => noFalso("/estado").pedidos as PedidoV31205[];
+    const dormir = (ms: number) => new Promise((r) => setTimeout(r, ms));
+    const esperar = async <T>(ler: () => T, pronto: (v: T) => boolean, teto = 20_000) => {
+      const prazo = Date.now() + teto;
+      let v = ler();
+      while (!pronto(v) && Date.now() < prazo) { await dormir(150); v = ler(); }
+      return v;
+    };
+    let chave = "";
+    const enviar = (pergunta: string, conversa_id = 0) => call("POST", "/chat", {
+      key: chave, corpo: { pergunta, memoria, provedor, conversa_id },
+    });
+    const estadosConv = (id: number) => psql(`SELECT string_agg(id||'|'||status, ',' ORDER BY ordem, id) FROM chat_tarefas
+      WHERE tenant='${conta}' AND conversa_id=${id} AND tipo='subagente'`);
+
+    const subiu = Boolean(container && db && subirFalso(codigo, porta));
+    f.check("v3.120.5 provedor falso no ar com banco de teste configurado", subiu, { porta, container, db });
+    if (!subiu) return f.fechar(blocoV31205);
+
+    try {
+      const criada = await call("POST", "/usuarios", { key: OPKEY, corpo: { nome: conta, papel: "usuario" } });
+      chave = String(criada.json?.chave ?? "");
+      f.check("v3.120.5 conta isolada criada", criada.status === 201 && Boolean(chave), criada.status);
+      if (!chave) return f.fechar(blocoV31205);
+      psql(`INSERT INTO provider_config (escopo, base_url, modelo, max_rodadas, memoria_turnos, ferramentas_internas)
+        VALUES ('${conta}', '', '', 4, 0, true)`);
+      psql(`INSERT INTO provedores (escopo, nome, tipo, base_url, modelo, mcp_interno, ativo, contexto_tokens)
+        VALUES ('${conta}', '${provedor}', 'openai', '${endereco}/v1', 'v31205-falso', true, true, 32768)`);
+      const gaveta = await call("POST", "/gavetas", { key: chave, corpo: { memoria } });
+      f.check("v3.120.5 gaveta de teste criada", gaveta.status === 201, gaveta.texto);
+
+      /* ---- A: pesquisa -> gráfico (uma depende da outra): espera e fala UM resumo ---- */
+      const a1 = await enviar("Pesquisa sobre energia solar");
+      const convA = Number(a1.json?.conversa_id);
+      const idPesquisa = String(a1.json?.tarefa_id ?? "");
+      const a2 = await enviar("Gráfico demorado da pesquisa", convA);
+      const idGrafico = String(a2.json?.tarefa_id ?? "");
+      f.check("v3.120.5 A: dois pedidos encadeados na conversa recebem UUID próprio",
+        convA > 0 && UUID.test(idPesquisa) && UUID.test(idGrafico) && idPesquisa !== idGrafico, [idPesquisa, idGrafico]);
+      const eA = await esperar(() => estadosConv(convA),
+        (s) => s.includes(idPesquisa + "|terminou") && s.includes(idGrafico + "|rodando"));
+      f.check("v3.120.5 A: a primeira termina e a segunda (demorada) segue rodando",
+        eA.includes(idPesquisa + "|terminou") && eA.includes(idGrafico + "|rodando"), eA);
+      const fAguardando = await consultarFecho(chave, convA);
+      f.check("v3.120.5 A: com a pendente do mesmo trabalho o fecho ESPERA (aguardando, juntando, sem texto)",
+        fAguardando.status === 200 && fAguardando.json?.estado === "aguardando" &&
+        fAguardando.json?.juntando === true && fAguardando.json?.texto === null, fAguardando.json);
+      const fA = await aguardarFecho(chave, convA);
+      const idsA = Array.isArray(fA.json?.ids) ? [...(fA.json.ids as string[])].sort().join(",") : "";
+      f.check("v3.120.5 A: quando a segunda termina sai UM anúncio com o resumo juntado das duas",
+        fA.status === 200 && fA.json?.estado === "pronto" && fA.json?.juntou === true &&
+        fA.json?.texto === resumoJunto && fA.json?.tarefa_id === idGrafico &&
+        idsA === [idPesquisa, idGrafico].sort().join(","), fA.json);
+      const fDepois = await consultarFecho(chave, convA, idGrafico);
+      f.check("v3.120.5 A: depois do anúncio juntado o cursor passa pelas duas (não sobra fecho)",
+        fDepois.status === 200 && !fDepois.json?.tarefa_id, fDepois.json);
+
+      /* ---- B: pedidos independentes seguem um anúncio por tarefa ---- */
+      const b1 = await enviar("Tarefa avulsa A");
+      const convB = Number(b1.json?.conversa_id);
+      const idAvulsaA = String(b1.json?.tarefa_id ?? "");
+      const b2 = await enviar("Tarefa avulsa B demorada", convB);
+      const idAvulsaB = String(b2.json?.tarefa_id ?? "");
+      const eB = await esperar(() => estadosConv(convB),
+        (s) => s.includes(idAvulsaA + "|terminou") && s.includes(idAvulsaB + "|rodando"));
+      f.check("v3.120.5 B: independentes — a primeira termina com a segunda rodando",
+        eB.includes(idAvulsaA + "|terminou") && eB.includes(idAvulsaB + "|rodando"), eB);
+      const fB1 = await consultarFecho(chave, convB);
+      f.check("v3.120.5 B: pedido independente não espera nem junta — sai na hora com o próprio texto",
+        fB1.status === 200 && fB1.json?.estado === "pronto" && fB1.json?.tarefa_id === idAvulsaA &&
+        !fB1.json?.juntou && !fB1.json?.ids && String(fB1.json?.texto ?? "").length > 0,
+        fB1.json);
+      const fB2 = await aguardarFecho(chave, convB, idAvulsaA);
+      f.check("v3.120.5 B: a segunda sai no fecho próprio, depois do cursor",
+        fB2.status === 200 && fB2.json?.estado === "pronto" && fB2.json?.tarefa_id === idAvulsaB && !fB2.json?.juntou, fB2.json);
+
+      const decisoes = lerPedidos().filter((p) => p.tipo === "decisao");
+      f.check("v3.120.5 o principal foi consultado nos dois casos — juntar (A) e separar (B)",
+        decisoes.some((d) => d.juntou === true) && decisoes.some((d) => d.juntou === false), decisoes);
+      f.check("v3.120.5 a decisão recebeu o pedido pendente junto (não julgou só o que já tinha acabado)",
+        decisoes.some((d) => d.juntou === true && (d.pendentes ?? 0) > 0), decisoes);
+    } finally {
+      if (chave) await call("DELETE", `/usuarios/${conta}`, { key: OPKEY });
+      psql(`DELETE FROM chat_mensagens WHERE tenant='${conta}';
+        DELETE FROM chat_tarefas WHERE tenant='${conta}';
+        DELETE FROM conversas WHERE tenant='${conta}';
+        DELETE FROM gavetas WHERE tenant='${conta}';
+        DELETE FROM provider_config WHERE escopo='${conta}';
+        DELETE FROM provedores WHERE escopo='${conta}'`);
+      try {
+        execFileSync("docker", ["exec", container, "sh", "-c", pkill(porta)], { stdio: "ignore" });
+      } catch { /* falso já expirado */ }
+    }
+    f.fechar(blocoV31205);
   });
 
   await bloco(t, "freio de força bruta (último: bloqueia o IP)", async () => {

@@ -49,7 +49,15 @@ type Fala = {
   fontes: AudioBufferSourceNode[];
   pronta: boolean;
 };
-type FechoVoz = { estado: "aguardando" | "pronto" | "erro"; tarefa_id: string | null; texto: string | null };
+type FechoVoz = {
+  estado: "aguardando" | "pronto" | "erro";
+  tarefa_id: string | null;
+  texto: string | null;
+  /** v3.120.5: quando o principal juntou várias tarefas num anúncio só */
+  ids?: string[];
+  juntou?: boolean;
+  juntando?: boolean;
+};
 type HistoricoVoz = {
   fechos?: FechosDaConversa;
   mensagens: (MensagemServidor & { tarefa_subagente_id?: string | null })[];
@@ -712,9 +720,18 @@ export function useModoConversa({ conversaId, escopo, chave, conta, tenant, envi
             ...(mensagem?.anexos ?? []).map((a) => (a as { nome?: string } | null)?.nome ?? ""),
             ...(mensagem?.telas ?? []).map((t) => (t as { titulo?: string } | null)?.titulo ?? ""),
           ].filter(Boolean);
-          tarefa.resultado = textoFechoVoz(tarefa.estado, texto, mensagem?.texto ?? texto, nomes);
+          tarefa.resultado = fecho.juntou
+            ? texto
+            : textoFechoVoz(tarefa.estado, texto, mensagem?.texto ?? texto, nomes);
           tarefa.anunciar = vozAtiva;
           chat.current.aoFechar(id);
+        }
+        /* v3.120.5: no anúncio juntado (o principal decidiu falar vários resultados juntos),
+           as demais tarefas do grupo saem junto — marcadas sem anunciar de novo. */
+        for (const outro of fecho.ids ?? []) {
+          if (outro === fecho.tarefa_id) continue;
+          const t = atual.tarefas.get(outro);
+          if (t) { t.estado = "terminou"; t.resultado = ""; t.anunciar = false; }
         }
         atual.cursor = fecho.tarefa_id;
         atraso = 0;

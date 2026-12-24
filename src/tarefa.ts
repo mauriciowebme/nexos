@@ -3,7 +3,7 @@
 import { randomUUID } from "node:crypto";
 import type { PoolClient } from "pg";
 import { q, tx } from "./db";
-import { responderChat, gerarTituloAutomatico, reconstruirExecucaoSubagente, linhaEntregaFecho, type SegmentoRastro } from "./provider";
+import { responderChat, gerarTituloAutomatico, reconstruirExecucaoSubagente, linhaEntregaFecho, decidirFechosJuntos, type SegmentoRastro } from "./provider";
 import { tenantFor, type Usuario, log } from "./config";
 import { erro404, erro422 } from "./errors";
 import { mascararTexto, type ChamadaFerramenta } from "./ferramentas";
@@ -614,36 +614,100 @@ export async function consultarFechoVoz(
   if (opts.depoisDe !== null && !/^[0-9a-f]{8}-(?:[0-9a-f]{4}-){3}[0-9a-f]{12}$/.test(opts.depoisDe)) {
     throw erro422("depois_de precisa ser um UUID de tarefa");
   }
-  const { rows: [r] } = await q<{ cursor: string | null; id: string | null; status: string | null; texto: string | null }>(
-    /* v3.113 (T077/T087): o cursor anda pela hora de conclusão (`terminado_em`) — a fila pode
-       ser reordenada por `subagente_mover` depois de um fecho já entregue; e a voz fala o
-       resumo curto (`resumo_voz`), não a resposta completa publicada na conversa. */
-    `SELECT anterior.id AS cursor, tarefa.id, tarefa.status,
-            COALESCE(NULLIF(m.resumo_voz, ''), m.texto) AS texto
-     FROM conversas c
-     LEFT JOIN chat_tarefas anterior ON anterior.id = $3 AND anterior.conversa_id = c.id
-       AND anterior.tenant = c.tenant AND anterior.tipo = 'subagente'
-     LEFT JOIN LATERAL (
-       SELECT t.id, t.status FROM chat_tarefas t
-       WHERE t.tenant = c.tenant AND t.conversa_id = c.id AND t.tipo = 'subagente'
-         AND ($3::text IS NULL OR (t.id <> anterior.id AND (anterior.terminado_em IS NULL
-           OR t.terminado_em IS NULL OR (t.terminado_em, t.id) > (anterior.terminado_em, anterior.id))))
-       ORDER BY (t.terminado_em IS NULL), t.terminado_em, t.ordem, t.id LIMIT 1
-     ) tarefa ON true
-     LEFT JOIN chat_mensagens m ON m.tarefa_subagente_id = tarefa.id AND m.tenant = c.tenant AND m.conversa_id = c.id
-     WHERE c.id = $1 AND c.tenant = $2`,
-    [opts.conversaId, tenantFor(u, opts.tenant ?? null), opts.depoisDe],
-  );
-  if (!r) throw erro404("conversa não encontrada");
-  if (opts.depoisDe !== null && !r.cursor) throw erro404("tarefa de voz não encontrada");
-  if (!r.id || r.status === "rodando" || r.status === "na_fila") {
-    return { estado: "aguardando", tarefa_id: r.id, texto: null };
+  const tenant = tenantFor(u, opts.tenant ?? null);
+  const conversa = await q(`SELECT id FROM conversas WHERE id = $1 AND tenant = $2`, [opts.conversaId, tenant]);
+  if (!conversa.rowCount) throw erro404("conversa não encontrada");
+  if (opts.depoisDe !== null) {
+    const cursor = await q(
+      `SELECT id FROM chat_tarefas WHERE id = $1 AND tenant = $2 AND conversa_id = $3 AND tipo = 'subagente'`,
+      [opts.depoisDe, tenant, opts.conversaId],
+    );
+    if (!cursor.rowCount) throw erro404("tarefa de voz não encontrada");
   }
-  return {
+  /* v3.113 (T077/T087): o cursor anda pela hora de conclusão (`terminado_em`) — a fila pode
+     ser reordenada por `subagente_mover` depois de um fecho já entregue; e a voz fala o
+     resumo curto (`resumo_voz`), não a resposta completa publicada na conversa.
+     v3.120.5: devolve a JANELA depois do cursor (concluídas + as ainda na fila/rodando), não
+     só a próxima — o principal decide se elas saem juntas num anúncio só. */
+  const { rows } = await q<{ id: string; status: string; instrucao: string; texto: string | null; provedor: string; modelo: string }>(
+    `WITH ant AS (
+       SELECT terminado_em FROM chat_tarefas
+       WHERE id = $3 AND tenant = $2 AND conversa_id = $1 AND tipo = 'subagente'
+     )
+     SELECT t.id, t.status, t.pergunta AS instrucao,
+            COALESCE(NULLIF(m.resumo_voz, ''), m.texto) AS texto, t.provedor, t.modelo
+     FROM chat_tarefas t
+     LEFT JOIN chat_mensagens m
+       ON m.tarefa_subagente_id = t.id AND m.tenant = t.tenant AND m.conversa_id = t.conversa_id
+     WHERE t.tenant = $2 AND t.conversa_id = $1 AND t.tipo = 'subagente'
+       AND ($3::text IS NULL
+         OR (t.id <> $3::text AND (NOT EXISTS (SELECT 1 FROM ant)
+           OR (SELECT terminado_em FROM ant) IS NULL
+           OR t.terminado_em IS NULL
+           OR (t.terminado_em, t.id) > ((SELECT terminado_em FROM ant), $3::text))))
+     ORDER BY (t.terminado_em IS NULL), t.terminado_em, t.ordem, t.id
+     LIMIT 12`,
+    [opts.conversaId, tenant, opts.depoisDe],
+  );
+  const ehFinal = (status: string) => status === "terminou" || status === "falhou" || status === "cancelado";
+  const pendentes = rows.filter((r) => !ehFinal(r.status));
+  const feitos = rows.filter((r) => ehFinal(r.status));
+  if (!feitos.length) {
+    return { estado: "aguardando", tarefa_id: pendentes[0]?.id ?? null, texto: null };
+  }
+  const simples = (r: { id: string; status: string; texto: string | null }) => ({
     estado: r.status === "terminou" && r.texto !== null ? "pronto" : "erro",
     tarefa_id: r.id,
     texto: r.texto ?? FALHA_PUBLICACAO,
+  });
+  if (feitos.length === 1 && !pendentes.length) return simples(feitos[0]);
+  /* v3.120.5: duas ou mais na janela (ou uma pronta e outras ainda na fila) — o principal
+     avalia se são o mesmo trabalho e, se for, espera todas e fala um resumo só. */
+  const decisao = await decidirJuntarFechos(tenant, Boolean(u.operador), feitos, pendentes);
+  if (!decisao.juntar) return simples(feitos[0]);
+  if (pendentes.length) {
+    return { estado: "aguardando", tarefa_id: feitos[0].id, texto: null, juntando: true };
+  }
+  const resumo = decisao.resumo?.trim();
+  if (!resumo) return simples(feitos[0]);
+  return {
+    estado: feitos.some((f) => f.status === "terminou") ? "pronto" : "erro",
+    tarefa_id: feitos[feitos.length - 1].id,
+    ids: feitos.map((f) => f.id),
+    texto: resumo,
+    juntou: true,
   };
+}
+
+const cacheJuntar = new Map<string, { ate: number; juntar: boolean; resumo: string | null }>();
+
+async function decidirJuntarFechos(
+  tenant: string,
+  operador: boolean,
+  feitos: { id: string; status: string; instrucao: string; texto: string | null; provedor: string; modelo: string }[],
+  pendentes: { id: string; status: string; instrucao: string }[],
+): Promise<{ juntar: boolean; resumo: string | null }> {
+  const chave = [
+    feitos.map((f) => `${f.id}:${f.status}`).join(","),
+    pendentes.map((p) => `${p.id}:${p.status}`).join(","),
+  ].join("|");
+  const agora = Date.now();
+  const guardado = cacheJuntar.get(chave);
+  if (guardado && guardado.ate > agora) return guardado;
+  let decisao = { juntar: false, resumo: null as string | null };
+  try {
+    decisao = await decidirFechosJuntos(tenant, operador, {
+      provedor: feitos[0]?.provedor,
+      modelo: feitos[0]?.modelo,
+      feitos: feitos.map((f) => ({ instrucao: f.instrucao, estado: f.status, texto: f.texto ?? "" })),
+      pendentes: pendentes.map((p) => ({ instrucao: p.instrucao, estado: p.status })),
+    });
+  } catch (e) {
+    log(`fecho: decisão de juntar falhou: ${String(e)}`);
+  }
+  for (const [k, v] of cacheJuntar) if (v.ate <= agora) cacheJuntar.delete(k);
+  cacheJuntar.set(chave, { ...decisao, ate: agora + (pendentes.length ? 60_000 : 15_000) });
+  return decisao;
 }
 
 /* ---- consultas (Task 3) — SQL mora no domínio, não em app.ts ---- */

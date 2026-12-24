@@ -1744,6 +1744,77 @@ async function resumirFecho(cfg: CfgResolvida, instrucao: string, resultado: Res
   }
 }
 
+function lerJsonDeResposta(texto: string): Record<string, unknown> | null {
+  const tenta = (t: string) => {
+    try {
+      const v = JSON.parse(t) as unknown;
+      return v && typeof v === "object" && !Array.isArray(v) ? (v as Record<string, unknown>) : null;
+    } catch { return null; }
+  };
+  const limpo = texto.trim().replace(/^```(?:json)?\s*/i, "").replace(/```\s*$/i, "").trim();
+  const direto = tenta(limpo);
+  if (direto) return direto;
+  const i = limpo.indexOf("{");
+  const j = limpo.lastIndexOf("}");
+  return i >= 0 && j > i ? tenta(limpo.slice(i, j + 1)) : null;
+}
+
+/** v3.120.5 — o PRINCIPAL decide se os fechos que chegaram saem juntos, num anúncio só, ou
+ *  um por um. Com tarefas ainda na fila/rodando a resposta é só "juntar?" (o resumo
+ *  combinado vem quando todas terminarem); com todas concluídas, devolve também o resumo.
+ *  Falha do modelo ou resposta fora do formato = não juntar (o caminho antigo continua). */
+export async function decidirFechosJuntos(
+  tenant: string,
+  operador: boolean,
+  entrada: {
+    provedor?: string;
+    modelo?: string;
+    feitos: { instrucao: string; estado: string; texto: string }[];
+    pendentes: { instrucao: string; estado: string }[];
+  },
+): Promise<{ juntar: boolean; resumo: string | null }> {
+  const cfg = await resolverProvider(tenant, {
+    provedor: entrada.provedor || undefined,
+    modelo: entrada.modelo || undefined,
+    operador,
+    papel: "principal",
+  });
+  if (!cfg) return { juntar: false, resumo: null };
+  const temPendente = entrada.pendentes.length > 0;
+  const regra = "Você é o assistente principal desta conversa e vai decidir como anunciar em voz alta os resultados das tarefas que você delegou. " +
+    "Recebe `feitos` (tarefas já concluídas, com o pedido e o resumo do resultado) e `pendentes` (tarefas ainda rodando ou na fila, só com o pedido). " +
+    "Junte num único anúncio quando as tarefas são partes do mesmo trabalho ou uma depende da outra (por exemplo: pesquisar algo e depois gerar um gráfico, planilha, relatório ou sistema a partir dessa pesquisa; uma coisa que serve para gerar a outra). " +
+    "NÃO junte quando são pedidos independentes. " +
+    (temPendente
+      ? "Responda só JSON: {\"juntar\": true} ou {\"juntar\": false}."
+      : "Se decidir juntar, escreva também `resumo`: o anúncio falado em primeira pessoa, natural, como se você mesmo estivesse contando à pessoa os resultados juntos, cobrindo cada tarefa (o que cada uma entregou), sem listas nem markdown, até uns 30 segundos de fala. Responda só JSON: {\"juntar\": true, \"resumo\": \"...\"} ou {\"juntar\": false}.");
+  try {
+    const r = await chamarModelo(cfg, [
+      { role: "system", content: regra },
+      { role: "user", content: JSON.stringify({
+        instrucao: entrada.feitos[0]?.instrucao ?? "",
+        estado: entrada.feitos[0]?.estado ?? "",
+        feitos: entrada.feitos.map((f) => ({
+          pedido: mascararTexto(f.instrucao).slice(0, 600),
+          estado: f.estado,
+          resultado: mascararTexto(f.texto).slice(0, 1500),
+        })),
+        pendentes: entrada.pendentes.map((p) => ({
+          pedido: mascararTexto(p.instrucao).slice(0, 600),
+          estado: p.estado,
+        })),
+      }) },
+    ], { tetoMs: 30_000 });
+    const achado = lerJsonDeResposta(r.texto);
+    if (!achado || typeof achado.juntar !== "boolean") return { juntar: false, resumo: null };
+    const resumo = typeof achado.resumo === "string" ? achado.resumo.trim() : "";
+    return { juntar: achado.juntar, resumo: achado.juntar && resumo ? resumo : null };
+  } catch (e) {
+    log(`agente: decisão de juntar fechos falhou: ${String(e)}`);
+    return { juntar: false, resumo: null };
+  }
+}
+
 /** v3.114 — resposta DIRETA do principal: um resumo curto para a voz falar, enquanto o texto
  *  completo fica na bolha. v3.116: acompanha toda resposta final (texto ou voz), sem corte de
  *  tamanho; o tamanho do resumo é decisão do modelo (a sugestão é ~30 s de fala).
