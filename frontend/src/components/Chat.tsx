@@ -1296,6 +1296,19 @@ export function Chat({
   const vozEmExecucao = snap.msgs.find((m) => m.voz && m.enviando && !m.naFila);
   const vozNaFila = snap.fila.filter((turno) => turno.opcoes?.voz);
 
+  /* v3.120.1: a linha de estado da voz (Preparando/Falando/Escutando) mora junto com o
+     "Parar fala" na MESMA linha — antes o botão caía numa linha separada. */
+  const linhaVoz = modoConversa.ouvindo
+    ? [vozEmExecucao && "Pensando…", modoConversa.audioEstado, modoConversa.estadoEscuta].filter(Boolean).join(" · ")
+    : modoConversa.audioEstado;
+
+  /* v3.120.0: autofalante por resposta — guarda qual balão está falando para o botão
+     virar "parar" e voltar sozinho quando a fala termina. */
+  const [falandoId, setFalandoId] = useState<string | null>(null);
+  useEffect(() => {
+    if (!modoConversa.audioEstado) setFalandoId(null);
+  }, [modoConversa.audioEstado]);
+
   /* v3.119: com o Ouvir ligado o campo segue livre — digitado vai como sempre (ordem do dono
      em 24/12: "mesmo com o modo de ouvir habilitado eu ainda devo poder digitar"). */
 
@@ -1926,6 +1939,27 @@ export function Chat({
                       </svg>
                     </button>
                   )}
+                  {/* v3.120.0: autofalante — fala ESTA resposta na hora, sem depender do
+                     "Falar sempre". Clicar de novo (ou em outra resposta) para a fala. */}
+                  <button
+                    className={`chat-acao-icone ${falandoId === m.id && modoConversa.audioEstado ? "!bg-[color:var(--verde-suave)] !text-verde" : ""}`}
+                    title={falandoId === m.id && modoConversa.audioEstado ? "parar de falar" : "ouvir esta resposta"}
+                    aria-label={falandoId === m.id && modoConversa.audioEstado ? "parar de falar" : "ouvir esta resposta"}
+                    aria-pressed={falandoId === m.id && !!modoConversa.audioEstado}
+                    onClick={() => {
+                      if (falandoId === m.id && modoConversa.audioEstado) modoConversa.pararFala();
+                      else {
+                        setFalandoId(m.id);
+                        modoConversa.falarTexto(m.texto);
+                      }
+                    }}
+                  >
+                    <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor"
+                      strokeWidth="1.8" strokeLinecap="round" strokeLinejoin="round" aria-hidden="true">
+                      <path d="M11 5 6 9H3v6h3l5 4V5z" />
+                      <path d="M15.5 8.5a5 5 0 0 1 0 7" />
+                    </svg>
+                  </button>
                   {m.when && <span className="chat-hora">{fmtHora(m.when)}</span>}
                   {m.custo && Number(m.custo.tok_out ?? 0) > 0 && (
                     <span
@@ -2228,13 +2262,18 @@ export function Chat({
               {/* v3.118.0: preparação e escuta têm estados independentes. A fila inclui
                   tanto capturas locais quanto comandos que ainda não saíram do Chat. */}
               <div className="space-y-1 px-2 text-xs text-txt2">
-                <div aria-live="polite">
-                  {modoConversa.ouvindo && <p>{[
-                    vozEmExecucao && "Pensando…",
-                    modoConversa.audioEstado,
-                    modoConversa.estadoEscuta,
-                  ].filter(Boolean).join(" · ")}</p>}
-                  {!modoConversa.ouvindo && modoConversa.audioEstado && <p>{modoConversa.audioEstado}</p>}
+                <div aria-live="polite" className="space-y-1">
+                  {linhaVoz && (
+                    <p className="flex flex-wrap items-center gap-2">
+                      <span>{linhaVoz}</span>
+                      {modoConversa.audioEstado && (
+                        <button type="button" id="chatPararFala" className="btn btn-mini"
+                          title="parar de falar agora (o Falar continua ligado)" onClick={modoConversa.pararFala}>
+                          Parar fala
+                        </button>
+                      )}
+                    </p>
+                  )}
                   {vozEmExecucao && <p className="break-words">Em execução · {vozEmExecucao.texto}</p>}
                   {modoConversa.avisoFila && <p>{modoConversa.avisoFila}</p>}
                   {modoConversa.semSintese && (modoConversa.ouvindo || modoConversa.falando) && <p>A síntese de voz está indisponível.</p>}
@@ -2246,7 +2285,12 @@ export function Chat({
                     {modoConversa.fila.map((fala) => <li key={fala.ordem}>{fala.texto}</li>)}
                   </ul>
                 )}
-                {modoConversa.tarefas.map((tarefa) => (
+                {/* v3.120.0: a linha "Tarefa · Concluída · … Ouvir resultado" saiu (ordem do
+                   dono): a resposta pronta já tem o autofalante na própria mensagem. Fica
+                   aqui só o que ainda está em andamento, para poder cancelar. */}
+                {modoConversa.tarefas
+                  .filter((tarefa) => tarefa.estado === "pendente" || tarefa.estado === "na_fila" || tarefa.estado === "rodando")
+                  .map((tarefa) => (
                   <div key={tarefa.id} className="flex flex-wrap items-center gap-2">
                     <span role="status" title={tarefa.id} className="break-words">
                       Tarefa · {ROTULO_TAREFA_VOZ[tarefa.estado]}{tarefa.pedido && ` · ${tarefa.pedido}`}
@@ -2257,19 +2301,9 @@ export function Chat({
                         {tarefa.cancelando || tarefa.cancelamentoAceito ? "Cancelando…" : "Cancelar tarefa"}
                       </button>
                     )}
-                    {tarefa.resultado && (
-                      <button type="button" className="btn btn-mini" disabled={!!modoConversa.audioEstado}
-                        onClick={() => modoConversa.ouvirResultado(tarefa.id)}>Ouvir resultado</button>
-                    )}
                   </div>
                 ))}
                 <div className="flex flex-wrap gap-2">
-                  {modoConversa.audioEstado && (
-                    <button type="button" id="chatPararFala" className="btn btn-mini"
-                      title="parar de falar agora (o Falar continua ligado)" onClick={modoConversa.pararFala}>
-                      Parar fala
-                    </button>
-                  )}
                   {modoConversa.podeRetomar && (
                     <button type="button" className="btn btn-mini" onClick={modoConversa.retomar}>Retomar</button>
                   )}

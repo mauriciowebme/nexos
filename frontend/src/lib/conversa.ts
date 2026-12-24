@@ -21,6 +21,9 @@ export type EventoTransporte =
   /** v3.3: fotografia do texto acumulado no servidor (stream reanexável); o client usa
    *  como BASE e descarta o delta cujo efeito não passa dela (duplicata da corrida R2). */
   | { tipo: "parcial"; texto: string }
+  /** v3.119.3: trilha já feita no servidor no momento em que o stream religa (recarregar
+   *  a página no meio do turno) — o `parcial` traz o texto, isto traz o rastro. */
+  | { tipo: "rastro"; segmentos: SegmentoRastro[] }
   | { tipo: "descartar" }
   /** v3.8: fala de caminho da rodada — mostra e FICA (pedido do dono) */
   | { tipo: "fala"; texto: string }
@@ -644,6 +647,17 @@ export async function reativar(
         if (foto.length > bruto.length) bruto = foto;
         base = Math.max(base, bruto.length);
         bolha.texto = bruto;
+      } else if (e.tipo === "rastro") {
+        /* v3.119.3: o stream religado devolve a trilha já feita (pensamento, falas,
+           ferramentas) — religar no meio do turno não apaga o que já aconteceu.
+           O relógio do turno recua até o último instante conhecido para que as linhas
+           NOVAS (que chegam como evento ao vivo) continuem depois desta, na ordem. */
+        const segs = Array.isArray(e.segmentos) ? e.segmentos : [];
+        if (segs.length) {
+          bolha.rastro = ordenarRastro(segs.map((s) => ({ ...s })));
+          const ultimo = segs.reduce((m, s) => Math.max(m, typeof s.em === "number" ? s.em : 0), 0);
+          if (ultimo > 0) c.inicio = Date.now() - ultimo;
+        }
       } else if (e.tipo === "delta") {
         const pedaco = String(e.texto ?? "");
         if (bruto.length >= base) {

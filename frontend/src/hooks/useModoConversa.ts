@@ -155,6 +155,7 @@ export function useModoConversa({ conversaId, escopo, chave, conta, tenant, envi
     retomar: () => void;
     enviarComando: (comando: string) => void;
     ouvir: (tarefaId?: string) => void;
+    falarTexto: (texto: string) => void;
     cancelarTarefa: (tarefaId: string) => void;
     registrarFinal: (pedido: string) => (dados: Record<string, unknown> | null, erro?: string) => void;
   } | null>(null);
@@ -964,6 +965,24 @@ export function useModoConversa({ conversaId, escopo, chave, conta, tenant, envi
       }
     }
 
+    /* v3.120.0: o autofalante da resposta fala AQUELE texto na hora, sem depender do
+       "Falar sempre". Se já havia uma fala em curso, a nova substitui a antiga. */
+    async function falarTexto(texto: string) {
+      if (!visivel || idAtual === null || !texto.trim()) return;
+      if (falaAtual) pararFala();
+      const atual = registro(idAtual);
+      const pedido = ++pedidoOuvir;
+      const vigente = () => !encerrado && pedidoOuvir === pedido && visivel;
+      try {
+        await garantirAudio();
+        if (vigente() && !falaAtual) falar({ texto, registro: atual });
+      } catch (erro) {
+        if (vigente()) {
+          setErroFala(erro instanceof Error ? erro.message : "Não foi possível reproduzir a resposta.");
+        }
+      }
+    }
+
     function pararCaptura(motivo: string) {
       descartarCapturas(motivo);
       sessao = Symbol();
@@ -1099,7 +1118,7 @@ export function useModoConversa({ conversaId, escopo, chave, conta, tenant, envi
     setErroStt("");
     setAudioEstado("");
     controles.current = {
-      alternarOuvir, desligarOuvir, alternarFalar, selecionar, pararFala, retomar, ouvir, cancelarTarefa,
+      alternarOuvir, desligarOuvir, alternarFalar, selecionar, pararFala, retomar, ouvir, falarTexto, cancelarTarefa,
       enviarComando: (texto) => {
         const agora = performance.now();
         enviarComando({ texto, sessao, ordem: ++ordem, conversaId: idAtual, inicio: agora, fim: agora, naJanela: true });
@@ -1192,6 +1211,7 @@ export function useModoConversa({ conversaId, escopo, chave, conta, tenant, envi
     retomar: () => controles.current?.retomar(),
     ouvirResposta: () => void controles.current?.ouvir(),
     ouvirResultado: (tarefaId: string) => void controles.current?.ouvir(tarefaId),
+    falarTexto: (texto: string) => void controles.current?.falarTexto(texto),
     cancelarTarefa: (tarefaId: string) => void controles.current?.cancelarTarefa(tarefaId),
     consultarVoz: () => consultaVoz.current(),
     audioEstado,

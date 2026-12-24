@@ -15,6 +15,7 @@ import {
   capturaNaJanela, estadoFechoVoz, falaExpirada, JANELA_VOZ_MS, JUNTA_FALA_MS,
   podeContinuarFala, retirarVozDaFila, textoFechoVoz, VALIDADE_FALA_MS, type Transportar,
 } from "../frontend/src/lib/conversa";
+import type { EventoTransporte, SegmentoRastro } from "../frontend/src/lib/conversa";
 
 const TENANT = "teste";
 
@@ -264,4 +265,30 @@ test("v3.118.0 — fecho fala o desfecho e os nomes das entregas", () => {
   assert.equal(textoFechoVoz("terminou", "Pronto.", "", ["resumo.pdf"]), "Tarefa concluída. Entrega: resumo.pdf. Pronto.");
   assert.equal(textoFechoVoz("terminou", "Pronto.\n\n[entregou: mapa.csv (anexo, id: x)]",
     "Pronto.\n\n[entregou: mapa.csv (anexo, id: x)]", []), "Tarefa concluída. Entrega: mapa.csv. Pronto.");
+});
+
+test("v3.119.3 — religar no meio do turno devolve o rastro já feito (snapshot `rastro`)", async () => {
+  const chave = chaveConversa(TENANT, "c1193");
+  definirConversa(chave, 1193);
+  const segmentos: SegmentoRastro[] = [
+    { tipo: "pensamento", texto: "pensei", ms: 900, em: 0 },
+    { tipo: "narracao", texto: "falei", em: 900 },
+    { tipo: "ferramenta", servidor: "agente", nome: "health", ok: true, ms: 50, em: 1200 },
+  ];
+  const correr = async (_id: string, onEvent: (e: EventoTransporte) => void) => {
+    onEvent({ tipo: "parcial", texto: "pedaço" });
+    onEvent({ tipo: "rastro", segmentos });
+    return { resposta: "fim" };
+  };
+  await reativar(
+    chave,
+    { id: "tarefa-1193", pergunta: "pergunta 1193", parcial: "pedaço", conversaId: 1193 },
+    correr,
+  );
+  const bolha = estado(chave).msgs.find((m) => m.papel === "assistant");
+  assert.ok(bolha, "bolha da resposta existe");
+  const rastro = bolha?.rastro ?? [];
+  assert.equal(rastro.length, 3, "a trilha religada traz os 3 passos já feitos");
+  assert.equal(rastro[0].tipo, "pensamento");
+  assert.equal(rastro[2].tipo, "ferramenta");
 });

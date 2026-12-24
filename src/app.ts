@@ -1499,6 +1499,7 @@ function escopo(u: Usuario, req: { query?: unknown; body?: unknown }): Usuario {
       return;
     }
     return { id: t.id, status: t.status, parcial: t.parcial, ferramentas: t.ferramentas, aviso: t.aviso,
+      rastro: t.rastro ?? [],
       conversa_id: t.conversa_id === null ? null : Number(t.conversa_id),
       provedor: t.provedor, modelo: t.modelo, tarefa_id: t.tarefa_id };
   });
@@ -1580,6 +1581,7 @@ function escopo(u: Usuario, req: { query?: unknown; body?: unknown }): Usuario {
       enviar({ tipo: "parcial", texto: t.parcial });
       enviar({ tipo: "fim", dados: {
         resposta: t.parcial, ferramentas: t.ferramentas, aviso: t.aviso, telas: t.telas ?? [], anexos: t.anexos ?? [],
+        rastro: t.rastro ?? [],
         conversa_id: t.conversa_id === null ? null : Number(t.conversa_id), tarefa_id: t.tarefa_id,
       } });
       fechar();
@@ -1591,8 +1593,11 @@ function escopo(u: Usuario, req: { query?: unknown; body?: unknown }): Usuario {
       fechar();
       return;
     }
-    /* 4. rodando: snapshot do parcial e segue ao vivo pelo ouvinte */
+    /* 4. rodando: snapshot do parcial e da trilha já feita e segue ao vivo pelo ouvinte.
+       v3.119.3: o rastro (pensamento, falas, ferramentas) volta junto — recarregar a
+       página no meio do turno não apaga mais o que já tinha acontecido. */
     enviar({ tipo: "parcial", texto: t.parcial });
+    enviar({ tipo: "rastro", segmentos: t.rastro ?? [] });
   });
 
   /** Chat com streaming (SSE): o texto chega em pedaços, como o modelo escreve.

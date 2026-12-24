@@ -174,6 +174,8 @@ export async function initDb(dim: number): Promise<void> {
   await q(`ALTER TABLE chat_tarefas ADD COLUMN IF NOT EXISTS telas JSONB`);
   /* v3.44: prints/arquivos que a máquina mandou durante o turno */
   await q(`ALTER TABLE chat_tarefas ADD COLUMN IF NOT EXISTS anexos JSONB`);
+  /* v3.119.3: trilha em construção — recarregar no meio do turno devolve o rastro já feito */
+  await q(`ALTER TABLE chat_tarefas ADD COLUMN IF NOT EXISTS rastro JSONB`);
 
   /* v3.103: tarefas privadas do agente de voz. */
   await q(`ALTER TABLE chat_tarefas ADD COLUMN IF NOT EXISTS tipo TEXT NOT NULL DEFAULT 'chat'`);

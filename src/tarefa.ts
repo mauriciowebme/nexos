@@ -693,6 +693,19 @@ export async function rodarTarefa(id: string, u: Usuario): Promise<void> {
    * rodada > resposta completa). A fila promise serializa; o `await grava` antes do
    * UPDATE terminou dreneia tudo que ficou para trás. */
   let grava = Promise.resolve();
+  /* v3.119.3: trilha em andamento espelhada no banco — o stream religado (recarregar a
+     página no meio do turno) devolve o rastro já feito, não só o parcial. */
+  let rastroVivo = "";
+  const espelharRastro = (r: unknown[]) => {
+    const json = JSON.stringify(r ?? []);
+    if (json === rastroVivo) return;
+    rastroVivo = json;
+    grava = grava
+      .then(async () => {
+        await q(`UPDATE chat_tarefas SET rastro = $1::jsonb WHERE id = $2`, [json, id]);
+      })
+      .catch((e) => log(`tarefa ${id}: espelho da trilha falhou: ${e.message}`));
+  };
   const espelhar = (texto: string) => {
     grava = grava
       .then(async () => {
@@ -738,15 +751,17 @@ export async function rodarTarefa(id: string, u: Usuario): Promise<void> {
       },
       /* v3.18 (T001): o "parar" derruba a chamada do provider em curso
          v3.42: `falas` drena a fala que chegou no meio — o modelo vê antes da rodada seguinte */
-      { sinal: ctrl.signal, falas: () => drenarFalas(id), turnoId: id },
+      { sinal: ctrl.signal, falas: () => drenarFalas(id), turnoId: id, aoRastro: (r) => espelharRastro(r) },
     );
     await grava; // drena a fila ANTES do UPDATE final (ver nota acima)
     await q(
       `UPDATE chat_tarefas SET status = 'terminou', parcial = $1, ferramentas = $2::jsonb, aviso = $3,
-        telas = $4::jsonb, anexos = $5::jsonb, conversa_id = $6, turno_id = $7::text::uuid, atualizado_em = now()
+        telas = $4::jsonb, anexos = $5::jsonb, conversa_id = $6, turno_id = $7::text::uuid,
+        rastro = $8::jsonb, atualizado_em = now()
        WHERE id = $7`,
       [resp.resposta, JSON.stringify(resp.ferramentas ?? []), resp.aviso ?? null,
-       JSON.stringify(resp.telas ?? []), JSON.stringify(resp.anexos ?? []), resp.conversa_id, id],
+       JSON.stringify(resp.telas ?? []), JSON.stringify(resp.anexos ?? []), resp.conversa_id, id,
+       JSON.stringify(resp.rastro ?? [])],
     );
     notificarTarefa(id, { tipo: "fim", dados: resp });
     /* v3.18 (T016): primeira troca de uma gaveta nomeada ganha título automático —

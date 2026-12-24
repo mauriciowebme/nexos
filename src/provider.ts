@@ -267,6 +267,7 @@ export async function initProvider(): Promise<void> {
   );
   await q(`ALTER TABLE chat_mensagens ADD COLUMN IF NOT EXISTS conversa_id BIGINT`);
   await q(`ALTER TABLE chat_tarefas ADD COLUMN IF NOT EXISTS conversa_id BIGINT`);
+  await q(`ALTER TABLE chat_tarefas ADD COLUMN IF NOT EXISTS rastro JSONB`);
   await q(`ALTER TABLE chat_mensagens ADD COLUMN IF NOT EXISTS turno_id UUID`);
   await q(`ALTER TABLE chat_mensagens ADD COLUMN IF NOT EXISTS tarefa_subagente_id TEXT`);
   await q(`CREATE UNIQUE INDEX IF NOT EXISTS chat_fecho_tarefa_idx ON chat_mensagens (tarefa_subagente_id) WHERE tarefa_subagente_id IS NOT NULL`);
@@ -1574,7 +1575,9 @@ type PedidoChat = {
 };
 
 /** v3.109 — a tarefa de chat usa seu UUID para reencontrar a delegação ao reanexar. */
-type OpcoesTurno = { sinal?: AbortSignal; falas?: () => string[]; turnoId?: string; progresso?: (texto: string) => void };
+type OpcoesTurno = { sinal?: AbortSignal; falas?: () => string[]; turnoId?: string; progresso?: (texto: string) => void;
+  /** v3.119.3: a trilha em construção, avisada a cada linha (tarefa espelha no banco) */
+  aoRastro?: (rastro: SegmentoRastro[]) => void };
 type TurnoPrincipal = {
   modo: "principal";
   id: string;
@@ -2067,6 +2070,12 @@ async function executarTurnoChat(
      quando a rodada decide (fala, chama ferramenta ou responde) — assim o tempo dele NÃO
      carrega o tempo da ferramenta, que é linha separada. */
   const rastro: SegmentoRastro[] = [];
+  /* v3.119.3: cada linha nova da trilha é avisada a quem roda a tarefa — a tarefa espelha
+     no banco e o stream religado devolve o rastro já feito (recarregar no meio do turno) */
+  const anotar = (s: SegmentoRastro): void => {
+    rastro.push(s);
+    opts.aoRastro?.(rastro);
+  };
   /* v3.24 — o código da tela nasce na tela. Cada chamada de ferramenta acumula os argumentos
      crus; se for a ferramenta de tela, o campo `html` já desescapado é emitido em pedaços
      (só o que ainda não foi mostrado). O dono pediu: "quero ver o streaming digitando o código". */
@@ -2080,7 +2089,7 @@ async function executarTurnoChat(
     if (!bloco) return;
     const texto = bloco.texto.trim();
     const ms = Math.max(0, Date.now() - bloco.inicio);
-    if (texto) rastro.push({ tipo: "pensamento", texto, ms, em: decorrido(bloco.inicio) });
+    if (texto) anotar({ tipo: "pensamento", texto, ms, em: decorrido(bloco.inicio) });
     bloco = null;
   };
   /* v3.13: o raciocínio do modelo (reasoning_content/thinking) vai para a tela AO VIVO e
@@ -2119,7 +2128,7 @@ async function executarTurnoChat(
     const detalhe = `finish=${finish ?? "?"}, raciocínio ${raciocinio} chars`;
     log(`resposta vazia do provedor (${detalhe}) — repetindo ${vazias}/${MAX_REPETICOES_VAZIA}`);
     /* o que importa fica no começo da frase: a trilha da tela corta em 60 caracteres */
-    rastro.push({
+    anotar({
       tipo: "aviso",
       texto: vazias === 1
         ? `o provedor devolveu resposta vazia — repeti o pedido uma vez (${detalhe})`
@@ -2246,7 +2255,7 @@ async function executarTurnoChat(
         role: "user",
         content: `(a pessoa falou enquanto você trabalhava — leve isto em conta e ajuste a resposta) ${fala}`,
       });
-      rastro.push({ tipo: "interrupcao", texto: fala, em: Date.now() - inicio });
+      anotar({ tipo: "interrupcao", texto: fala, em: Date.now() - inicio });
       emitir?.({ tipo: "steer", texto: fala });
     }
     const podeExecutarFerramentas = rodadas <= maxRodadas;
@@ -2426,7 +2435,7 @@ async function executarTurnoChat(
       /* sem streaming não dá para medir quanto tempo foi pensamento: grava sem tempo e a
          tela escreve "Pensou" em vez de "Pensou por Ns" — não invento número que não medi */
       const bruto = String(r.pensamento).trim();
-      if (bruto) rastro.push({ tipo: "pensamento", texto: bruto, ms: 0, em: decorrido() });
+      if (bruto) anotar({ tipo: "pensamento", texto: bruto, ms: 0, em: decorrido() });
     }
     fecharBloco();
     if (!pedidas.length) {
@@ -2439,7 +2448,7 @@ async function executarTurnoChat(
           break;
         }
         repetiuPromessa = true;
-        rastro.push({ tipo: "aviso", texto: "o modelo prometeu consultar sem delegar — repeti o pedido uma vez", em: decorrido() });
+        anotar({ tipo: "aviso", texto: "o modelo prometeu consultar sem delegar — repeti o pedido uma vez", em: decorrido() });
         mensagens.push({ role: "user", content:
           "Você prometeu checar sem chamar delegar. Para uma consulta ao sistema, chame delegar. " +
           "Para gerenciar o subagente, use a ferramenta de gestão apropriada. Se já tem o resultado, responda direto." });
@@ -2469,7 +2478,7 @@ async function executarTurnoChat(
             role: "user",
             content: `(a pessoa falou enquanto você trabalhava — leve isto em conta e ajuste a resposta) ${fala}`,
           });
-          rastro.push({ tipo: "interrupcao", texto: fala, em: Date.now() - inicio });
+          anotar({ tipo: "interrupcao", texto: fala, em: Date.now() - inicio });
           emitir?.({ tipo: "steer", texto: fala });
         }
         continue;
@@ -2498,7 +2507,7 @@ async function executarTurnoChat(
     resetarNarracaoViva();
     if (falaRodada) {
       falas.push(falaRodada);
-      rastro.push({ tipo: "narracao", texto: falaRodada, em: emFala });
+      anotar({ tipo: "narracao", texto: falaRodada, em: emFala });
       emitir?.({ tipo: "fala", texto: falaRodada });
     } else if (emitir && haviaViva) {
       emitir({ tipo: "fala_fim" });
@@ -2543,7 +2552,7 @@ async function executarTurnoChat(
         respondidas.add(String(c.id));
         if (avisosDoGuarda > GUARDA_AVISOS_MAX) {
           encerradoPeloGuarda = true;
-          rastro.push({
+          anotar({
             tipo: "guarda",
             texto: `${nome} repetida pela ${vez}ª vez — turno encerrado pelo guarda do laço`,
             em: decorrido(Date.now()),
@@ -2559,7 +2568,7 @@ async function executarTurnoChat(
           } as Mensagem);
           break;
         }
-        rastro.push({
+        anotar({
           tipo: "guarda",
           texto: `${nome} repetida pela ${vez}ª vez — chamada não executada; modelo avisado para responder com o que já tem`,
           em: decorrido(Date.now()),
@@ -2593,7 +2602,7 @@ async function executarTurnoChat(
         resumo,
         ms: duracao,
       });
-      rastro.push({ tipo: "ferramenta", servidor: exec.servidor, nome: exec.nome, ok: exec.ok, ms: duracao, em: decorrido(antes) });
+      anotar({ tipo: "ferramenta", servidor: exec.servidor, nome: exec.nome, ok: exec.ok, ms: duracao, em: decorrido(antes) });
       emitir?.({ tipo: "ferramenta", servidor: exec.servidor, nome: exec.nome, ok: exec.ok, ms: exec.ms });
       /* v3.23: tela gerada aparece na hora, sem esperar o fim do turno */
       if (exec.tela) {
@@ -2611,16 +2620,16 @@ async function executarTurnoChat(
         const bytes = Math.floor((exec.visao.base64.length * 3) / 4);
         if (imagens.length >= MAX_IMGS_TURNO) {
           const t = `o modelo pediu mais de ${MAX_IMGS_TURNO} imagens neste turno — a última (${exec.nome}) ficou de fora`;
-          rastro.push({ tipo: "guarda", texto: t, em: decorrido(antes) });
+          anotar({ tipo: "guarda", texto: t, em: decorrido(antes) });
           emitir?.({ tipo: "guarda", texto: t });
         } else if (bytes > MAX_IMG_BYTES) {
           const t = `a imagem de ${exec.nome} tem ${(bytes / 1024 / 1024).toFixed(1)}MB e passa do teto de 4MB — não foi entregue ao modelo`;
-          rastro.push({ tipo: "guarda", texto: t, em: decorrido(antes) });
+          anotar({ tipo: "guarda", texto: t, em: decorrido(antes) });
           emitir?.({ tipo: "guarda", texto: t });
         } else {
           imagens.push({ mime: exec.visao.mime, base64: exec.visao.base64 });
           const t = `o modelo olhou uma imagem (${exec.nome}, ${Math.round(bytes / 1024)}KB)`;
-          rastro.push({ tipo: "guarda", texto: t, em: decorrido(antes) });
+          anotar({ tipo: "guarda", texto: t, em: decorrido(antes) });
           emitir?.({ tipo: "guarda", texto: t });
         }
       }
@@ -2671,7 +2680,7 @@ async function executarTurnoChat(
            dizia só "saída aparada em N caracteres", sem a ferramenta nem o tamanho original,
            e a tela mostrava menos do que o histórico ao reabrir a conversa. */
         const avisoGuarda = `saída de ${exec.nome} aparada em ${TETO_FERRAMENTA} caracteres (dos ${brutoTool.length})`;
-        rastro.push({
+        anotar({
           tipo: "guarda",
           texto: avisoGuarda,
           em: decorrido(antes),
