@@ -383,9 +383,22 @@ não vem e o cliente lê a resposta inteira. A chave é da conta (`provider_conf
 padrão `true`) e fica em Configurações → Comportamento → "falar só um resumo no modo conversa
 por voz". O fecho do subagente já trazia `resumo_voz` desde a v3.113.
 
+### v3.119 — dois interruptores na voz: Ouvir e Falar
+
+O modo conversa por voz virou dois interruptores independentes, e cada um lembra a última
+escolha por conta. **Ouvir** liga o microfone: você fala, ele escuta — a palavra "Nexos", a
+janela de 45 s e a transcrição moram aqui; com ele sozinho, a resposta aparece só na tela.
+**Falar** liga a voz dele: ele fala, sempre, o resumo de toda tarefa que terminar nesta
+conversa — inclusive as que você digitou ou que fecharam em outra janela (resposta digitada
+sem resumo não vira monólogo: fica só na tela). Os dois ligados são exatamente o modo
+conversa de antes. O botão único `Modo conversa por voz` virou `Ouvir` e `Falar`. Com o
+Ouvir ligado o campo de texto continua livre — pode digitar e falar na mesma conversa,
+misturando os dois (revoga o bloqueio da v3.114; ordem do dono em 24/12).
+
 ### v3.104 — voz do servidor (áudio→texto e texto→áudio)
 
-No Chat, clique em **Modo conversa**, ao lado do ditado. O microfone fica esperando
+No Chat, clique em **Ouvir** (na 3.119 em diante; antes, "Modo conversa"), ao lado do
+ditado. O microfone fica esperando
 por “Nexos”. Diga, por exemplo, “Nexos, veja minhas tarefas”. O Chat remove a palavra
 de ativação, executa o restante na conversa aberta e lê a resposta em voz alta.
 Se o turno delegar uma tarefa, o resultado aparece no histórico e também é lido.
