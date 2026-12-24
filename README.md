@@ -947,7 +947,7 @@ O nexos roda em qualquer ambiente com Docker. Segue um exemplo prático
 | `NEXOS_STT_MOTOR` | `whisper` | `fake` só para testes, com validação real do WAV |
 | `NEXOS_STT_FAKE_TEXTO` | `Nexos, oi teste.` | transcrição fixa do motor de teste |
 | `NEXOS_TTS_MOTOR` | `edge` | Edge com fallback Piper. `fake` gera uma senoide em WAV para testes |
-| `NEXOS_TTS_VOZ` | `pt-BR-FranciscaNeural` | voz principal no Edge TTS |
+| `NEXOS_TTS_VOZ` | `pt-BR-AntonioNeural` | voz principal no Edge TTS |
 | `NEXOS_TTS_PIPER_MODELO` | `/app/models-piper/pt_BR-cadu-medium.onnx` | modelo local do Piper, com o `.onnx.json` ao lado |
 | `HF_HUB_OFFLINE` | `1` na imagem de runtime | usa os modelos assados sem acessar o Hugging Face no boot |
 | `NEXOS_EMBEDDER_URL` | `http://127.0.0.1:8001` | URL usada pelo Node |

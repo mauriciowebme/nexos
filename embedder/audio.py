@@ -33,7 +33,7 @@ STT_MODELO = Path(os.environ.get("NEXOS_STT_DIR", "/app/models-whisper")) / os.e
     "NEXOS_STT_MODELO", "small"
 )
 TTS_MOTOR = os.environ.get("NEXOS_TTS_MOTOR", "edge")
-TTS_VOZ = os.environ.get("NEXOS_TTS_VOZ", "pt-BR-FranciscaNeural")
+TTS_VOZ = os.environ.get("NEXOS_TTS_VOZ", "pt-BR-AntonioNeural")
 PIPER_MODELO = Path(os.environ.get("NEXOS_TTS_PIPER_MODELO", "/app/models-piper/pt_BR-cadu-medium.onnx"))
 
 _whisper = None
