@@ -65,6 +65,11 @@ const PRAZO_CONSULTA = 12_000;
 const MARGEM_ECO = 250;
 const LIMITE_FILA_STT = 8;
 
+/* v3.119.2: leitura de estado fora do estreitamento do TS (audio.state não é "refinado" após await) */
+function rodando(audio: AudioContext): boolean {
+  return audio.state === "running";
+}
+
 /* v3.118.0: depois de recarregar a aba, os IDs ainda podem buscar o resultado no servidor.
    O texto da conversa e o áudio permanecem fora do sessionStorage. */
 function lerRegistro(chave: string): Registro {
@@ -459,8 +464,7 @@ export function useModoConversa({ conversaId, escopo, chave, conta, tenant, envi
       setErroFala("");
       let prazo: number | undefined;
       try {
-        const audio = contexto;
-        if (!audio || audio.state !== "running") throw new Error("O navegador bloqueou a reprodução da fala.");
+        const audio = await garantirAudio();
         const partes = resposta.texto.trim().match(/[\s\S]{1,5000}(?=\s|$)|[\s\S]{1,5000}/gu) ?? [];
         for (const parte of partes) {
           if (!parte.trim()) continue;
@@ -493,7 +497,8 @@ export function useModoConversa({ conversaId, escopo, chave, conta, tenant, envi
         (capturando && retida && performance.now() < retida.fim + JUNTA_FALA_MS)) return;
       const audio = contexto;
       if (!audio || audio.state !== "running") {
-        falharFala(fala, "O navegador bloqueou a reprodução da fala.");
+        // v3.119.2: sem contexto do mic (Falar-puro) ou com ele suspenso — libera e tenta de novo.
+        void garantirAudio().then(() => tocarSeLivre(), () => falharFala(fala, ERRO_AUTOPLAY));
         return;
       }
       if (!fala.buffers.length) {
@@ -872,6 +877,22 @@ export function useModoConversa({ conversaId, escopo, chave, conta, tenant, envi
       return contexto;
     }
 
+    /* v3.119.2: o Falar não depende mais do microfone para ter onde tocar — o contexto de
+       áudio é garantido aqui (criado e liberado). O clique no botão é o que destrava o autoplay;
+       sem gesto nenhum na página o navegador mesmo recusa, e a mensagem diz o que fazer. */
+    const ERRO_AUTOPLAY = "O navegador não deixou tocar a fala. Clique em algum lugar da tela e use “Ouvir resposta novamente”.";
+    async function garantirAudio(): Promise<AudioContext> {
+      const audio = obterContexto();
+      if (rodando(audio)) return audio;
+      await Promise.race([
+        audio.resume(),
+        new Promise<void>((_, reject) => window.setTimeout(() => reject(new Error(ERRO_AUTOPLAY)), 1500)),
+      ]);
+      // leitura via função: o TS estreitou `audio.state` no teste acima e não refaz após o await
+      if (!rodando(audio)) throw new Error(ERRO_AUTOPLAY);
+      return audio;
+    }
+
     async function abrirOuRetomarMicrofone() {
       if (!escutando || !visivel || abertura) return;
       setErroMicrofone("");
@@ -928,13 +949,7 @@ export function useModoConversa({ conversaId, escopo, chave, conta, tenant, envi
       const pedido = ++pedidoOuvir;
       const vigente = () => !encerrado && pedidoOuvir === pedido && visivel;
       try {
-        const audio = obterContexto();
-        if (audio.state !== "running") {
-          await Promise.race([
-            audio.resume(),
-            new Promise<void>((_, reject) => window.setTimeout(() => reject(new Error("O navegador bloqueou a reprodução da fala.")), 1500)),
-          ]);
-        }
+        await garantirAudio();
         if (vigente() && !falaAtual) falar({ texto, tarefa, registro: atual });
       } catch (erro) {
         if (vigente()) {
@@ -1009,6 +1024,8 @@ export function useModoConversa({ conversaId, escopo, chave, conta, tenant, envi
       vozAtiva = true;
       gravarFlagVoz(conta, "falar", true);
       setFalando(true);
+      // v3.119.2: destrava o áudio ainda dentro do gesto do clique (autoplay só libera aí).
+      void garantirAudio().catch(() => undefined);
       agendarFecho(true);
       anunciarResultado();
     }
