@@ -1,6 +1,6 @@
 # Próximos passos — Nexos
 
-> **Última atualização:** 2026-12-24 · **No ar:** **3.119.1** (push `b58aaa3`. Rótulos `Ouvir sempre`/`Falar sempre`/`Ditar por voz` e verde de ativo nos três. Bateria na árvore: `tsc` nas 4 configs ok, `test:unit` 25/25, `test:conversa` 13/13, `build` ok na raiz e no `frontend/` (bundle `index-CYZYL4Ke.js`). Prova no browser depois do deploy.) · **Versão anterior no ar:** 3.119.0 (push `0b19f88` — dois interruptores Ouvir/Falar, provada no browser em produção: Falar religa no reload, Ouvir com digitação livre, desligados persistem) · **Árvore:** 3.119.1 (publicada) · **Dono:** Mauricio
+> **Última atualização:** 2026-12-24 · **No ar:** **3.119.1** (push `b58aaa3`. Rótulos `Ouvir sempre`/`Falar sempre`/`Ditar por voz` e verde de ativo nos três. Bateria na árvore: `tsc` nas 4 configs ok, `test:unit` 25/25, `test:conversa` 13/13, `build` ok na raiz e no `frontend/` (bundle `index-CYZYL4Ke.js`). Prova no browser depois do deploy: rótulos e verde medidos em produção — ver testes.md §9.) · **Versão anterior no ar:** 3.119.0 (push `0b19f88` — dois interruptores Ouvir/Falar, provada no browser em produção: Falar religa no reload, Ouvir com digitação livre, desligados persistem) · **Árvore:** 3.119.1 (publicada) · **Dono:** Mauricio
 
 Este arquivo tem **só o que está em aberto** e as **10 versões mais novas** que estão no ar.
 Tarefa concluída **sai daqui** e release mais antiga que as dez listadas também: o histórico é o
