@@ -820,6 +820,9 @@ export function useModoConversa({ conversaId, escopo, chave, conta, tenant, envi
       const texto = viaVoz ? resumo || dados.resposta : resumo;
       if (!texto) { atual.avisarResposta?.(); return; }
       const resposta = { texto, registro: atual };
+      /* v3.119.2: guarda p/ repetir mesmo digitando — se o autoplay travar, o botão
+         "Ouvir resposta novamente" tem o que falar depois que o dono clicar na tela. */
+      if (vigente && vozAtiva && !atual.repetir) atual.repetir = texto;
       if (vigente && idAtual !== id) definirId(id);
       if (vigente && vozAtiva && visivel) falar(resposta);
       else if (viaVoz) guardarResposta(resposta);
@@ -884,12 +887,15 @@ export function useModoConversa({ conversaId, escopo, chave, conta, tenant, envi
     async function garantirAudio(): Promise<AudioContext> {
       const audio = obterContexto();
       if (rodando(audio)) return audio;
-      await Promise.race([
-        audio.resume(),
-        new Promise<void>((_, reject) => window.setTimeout(() => reject(new Error(ERRO_AUTOPLAY)), 1500)),
-      ]);
-      // leitura via função: o TS estreitou `audio.state` no teste acima e não refaz após o await
-      if (!rodando(audio)) throw new Error(ERRO_AUTOPLAY);
+      // O resume() sem gesto fica pendurado PARA SEMPRE no Chrome — corrida com settler:
+      // quem chegar primeiro vence; o prazo fala em 1,5 s e o resolve atrasado é ignorado.
+      await new Promise<void>((resolve, reject) => {
+        let resolvido = false;
+        const ok = () => { if (resolvido) return; resolvido = true; resolve(); };
+        const mau = () => { if (resolvido) return; resolvido = true; reject(new Error(ERRO_AUTOPLAY)); };
+        window.setTimeout(mau, 1500);
+        audio.resume().then(() => (rodando(audio) ? ok() : mau()), mau);
+      });
       return audio;
     }
 
