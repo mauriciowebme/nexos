@@ -2167,12 +2167,13 @@ export function Chat({
                   <path d="M21 12.5l-8.5 8.5a5 5 0 0 1-7-7l9-9a3.5 3.5 0 0 1 5 5l-9 9a2 2 0 0 1-3-3l8-8" />
                 </svg>
               </button>
-              {/* v3.18 (T022): ditado por voz do próprio navegador */}
+              {/* v3.18 (T022) · v3.119.1: ditado por voz com rótulo na tela — verdinho quando ativo, igual aos vizinhos */}
               <button
                 id="chatMic"
-                className={"chat-acao-icone" + (ditando ? " chat-mic-vivo" : "")}
+                className={"chat-acao-icone !flex !w-auto gap-1.5 px-2 text-xs" + (ditando ? " chat-mic-vivo !bg-[color:var(--verde-suave)]" : "")}
                 title={ditando ? "parar de ditar" : "ditar a pergunta (voz)"}
                 aria-label="ditar"
+                aria-pressed={ditando}
                 disabled={modoConversa.ouvindo}
                 onClick={alternarDitado}
               >
@@ -2180,14 +2181,16 @@ export function Chat({
                   <rect x="9" y="3" width="6" height="11" rx="3" />
                   <path d="M5 11a7 7 0 0 0 14 0M12 18v3" />
                 </svg>
+                Ditar por voz
               </button>
-              {/* v3.119.0: dois interruptores — Ouvir (microfone: você fala, ele escuta) e
-                  Falar (a voz dele: fala o resumo de toda tarefa, até das digitadas). */}
+              {/* v3.119.0: dois interruptores — Ouvir sempre (microfone: você fala, ele escuta) e
+                  Falar sempre (a voz dele: fala o resumo de toda tarefa, até das digitadas).
+                  v3.119.1: rótulos com "sempre" e o verde de ativo igual aos outros (ordem do dono). */}
               <button
                 type="button"
                 id="chatVozOuvir"
-                className={`chat-acao-icone !flex !w-auto gap-1.5 px-2 text-xs disabled:cursor-default disabled:opacity-50 ${modoConversa.ouvindo ? "!bg-sup2 !text-verde" : ""}`}
-                title={modoConversa.aviso || (modoConversa.ouvindo ? "Desligar a escuta" : "Ouvir — você fala, ele escuta")}
+                className={`chat-acao-icone !flex !w-auto gap-1.5 px-2 text-xs disabled:cursor-default disabled:opacity-50 ${modoConversa.ouvindo ? "!bg-[color:var(--verde-suave)] !text-verde" : ""}`}
+                title={modoConversa.aviso || (modoConversa.ouvindo ? "Desligar a escuta" : "Ouvir sempre — você fala, ele escuta")}
                 aria-pressed={modoConversa.ouvindo}
                 disabled={ditando || (!modoConversa.disponivel && !modoConversa.ouvindo)}
                 onClick={modoConversa.alternarOuvir}
@@ -2197,13 +2200,13 @@ export function Chat({
                   <rect x="9" y="3" width="6" height="12" rx="3" />
                   <path d="M5 10v2a7 7 0 0 0 14 0v-2M12 19v3" />
                 </svg>
-                Ouvir
+                Ouvir sempre
               </button>
               <button
                 type="button"
                 id="chatVozFalar"
-                className={`chat-acao-icone !flex !w-auto gap-1.5 px-2 text-xs disabled:cursor-default disabled:opacity-50 ${modoConversa.falando ? "!bg-sup2 !text-verde" : ""}`}
-                title={modoConversa.falando ? "Desligar a voz dele" : "Falar — ele fala o resumo das tarefas"}
+                className={`chat-acao-icone !flex !w-auto gap-1.5 px-2 text-xs disabled:cursor-default disabled:opacity-50 ${modoConversa.falando ? "!bg-[color:var(--verde-suave)] !text-verde" : ""}`}
+                title={modoConversa.falando ? "Desligar a voz dele" : "Falar sempre — ele fala o resumo das tarefas"}
                 aria-pressed={modoConversa.falando}
                 disabled={!modoConversa.disponivelFalar && !modoConversa.falando}
                 onClick={modoConversa.alternarFalar}
@@ -2213,7 +2216,7 @@ export function Chat({
                   <path d="M11 5 6 9H3v6h3l5 4V5z" />
                   <path d="M15.5 8.5a5 5 0 0 1 0 7" />
                 </svg>
-                Falar
+                Falar sempre
               </button>
               {editando !== null && (
                 <button className="btn btn-mini" title="cancelar a edição (Esc)" onClick={cancelarEdicao}>

@@ -1064,7 +1064,8 @@
     @apply mt-1 flex items-center justify-end gap-1 opacity-70;
   }
   .chat-mic-vivo {
-    color: var(--vermelho, #e5534b);
+    /* v3.119.1: o ditado ligado ficou verdinho, igual aos interruptores ao lado (era vermelho) */
+    color: var(--verde, #3fb950);
     animation: mic-pulso 1.2s ease-in-out infinite;
   }
   @keyframes mic-pulso {
