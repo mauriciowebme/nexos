@@ -3713,9 +3713,10 @@ await bloco(t, "v3.6: máquinas por usuário — hub WS, pareamento, run, escopo
       corpo: { tipo: "litellm", base_url: "http://127.0.0.1:9912/v1", modelo: "modelo-v38", chave: "***", temperatura: 0.2, system_prompt: "", mcp_interno: true, max_rodadas: 60, ativo: true, global: true },
     });
     f.check("max_rodadas aceita 60 (teto da conta)", r.status === 200, r.texto.slice(0, 160));
-    r = await call("PUT", "/config/provider", { key: OPKEY, corpo: { max_rodadas: 500, global: true } });
+    /* a rota legada exige base_url+modelo quando o provedor fica ativo (422 sem eles): o pedido leva o essencial */
+    r = await call("PUT", "/config/provider", { key: OPKEY, corpo: { base_url: "http://127.0.0.1:9912/v1", modelo: "modelo-v38", max_rodadas: 500, ativo: true, global: true } });
     f.check("max_rodadas aceita 500 (teto novo, v3.116.7)", r.status === 200, r.texto.slice(0, 160));
-    r = await call("PUT", "/config/provider", { key: OPKEY, corpo: { max_rodadas: 501, global: true } });
+    r = await call("PUT", "/config/provider", { key: OPKEY, corpo: { base_url: "http://127.0.0.1:9912/v1", modelo: "modelo-v38", max_rodadas: 501, ativo: true, global: true } });
     f.check("max_rodadas 501 é rejeitado (422)", r.status === 422, r.status);
 
     /* máquina falsa (mesmo wire do v3.6) para as tools andarem de verdade */
