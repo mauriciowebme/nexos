@@ -125,6 +125,9 @@ export type Subagente = {
   modelo: string;
   operador: boolean;
   provedorOperador: boolean;
+  /** v3.121.0: ids de tarefas abertas desta conversa com que o principal já decidiu, na
+   *  delegação, que este pedido sai no mesmo anúncio (grupo_fecho compartilhado). */
+  juntaCom?: string[];
 };
 type SubagenteSalva = Subagente & { id: string };
 type ConversaSubagente = { tenant: string; conversaId: number | string };
@@ -246,13 +249,36 @@ export async function criarSubagente(
   execucoesSubagente.set(id, execucao);
   const { proxima, criacao } = await tx<{ proxima?: SubagenteSalva; criacao: SubagenteCriada }>(async (c) => {
     await travarConversa(c, tarefa);
+    /* v3.121.0: a decisão da ENTRADA — o principal marcou que este pedido é o mesmo trabalho
+       de tarefas ainda abertas. Todas passam a compartilhar o mesmo `grupo_fecho` (id da
+       âncora); uma tarefa que já tinha grupo adota o grupo dela, e quem sai sem nada fica NULL. */
+    const alvos = (tarefa.juntaCom ?? []).filter((x) => /^[0-9a-f]{8}-(?:[0-9a-f]{4}-){3}[0-9a-f]{12}$/i.test(x));
+    let grupo: string | null = null;
+    if (alvos.length) {
+      const { rows } = await c.query<{ id: string; grupo: string | null }>(
+        `SELECT id, grupo_fecho::text AS grupo FROM chat_tarefas
+         WHERE tenant = $1 AND conversa_id = $2 AND tipo = 'subagente'
+           AND status IN ('rodando', 'na_fila') AND id = ANY($3::text[])`,
+        [tarefa.tenant, tarefa.conversaId, alvos],
+      );
+      if (rows.length) {
+        const antigos = rows.map((r) => r.grupo).filter((g): g is string => Boolean(g));
+        grupo = antigos[0] ?? rows[0].id;
+        await c.query(
+          `UPDATE chat_tarefas SET grupo_fecho = $4
+           WHERE tenant = $1 AND conversa_id = $2 AND tipo = 'subagente'
+             AND (id = ANY($3::text[]) OR grupo_fecho::text = ANY($5::text[]))`,
+          [tarefa.tenant, tarefa.conversaId, rows.map((r) => r.id), grupo, antigos],
+        );
+      }
+    }
     /* A ordem de criação segue a aquisição do lock, mesmo se o BEGIN esperou. */
     await c.query(
       `INSERT INTO chat_tarefas (id, tenant, conversa_id, turno_id, memoria, pergunta, provedor, modelo,
-        tipo, status, criado_em, subagente_operador, subagente_provedor_operador)
-       VALUES ($1, $2, $3, $4, $5, $6, $7, $8, 'subagente', 'na_fila', clock_timestamp(), $9, $10)`,
+        tipo, status, criado_em, subagente_operador, subagente_provedor_operador, grupo_fecho)
+       VALUES ($1, $2, $3, $4, $5, $6, $7, $8, 'subagente', 'na_fila', clock_timestamp(), $9, $10, $11)`,
       [id, tarefa.tenant, tarefa.conversaId, tarefa.turnoId, tarefa.memoria, tarefa.instrucao,
-       tarefa.provedor ?? "", tarefa.modelo, tarefa.operador, tarefa.provedorOperador],
+       tarefa.provedor ?? "", tarefa.modelo, tarefa.operador, tarefa.provedorOperador, grupo],
     );
     const proxima = await reservarProximaSubagente(c, tarefa);
     if (proxima?.id === id) return { proxima, criacao: { id, criada: true, situacao: "rodando" } };
@@ -294,6 +320,21 @@ export async function estadoSubagentes(tenant: string, conversaId: number) {
 }
 
 type ResultadoGestaoSubagente = { ok: boolean; texto: string };
+
+/** v3.121.0 — as tarefas ainda abertas (rodando ou na fila) desta conversa, com a instrução
+ *  inteira: a decisão da ENTRADA compara o pedido novo com elas. */
+export async function tarefasAbertas(
+  tenant: string,
+  conversaId: number,
+): Promise<{ id: string; status: string; instrucao: string }[]> {
+  const { rows } = await q<{ id: string; status: string; instrucao: string }>(
+    `SELECT id, status, pergunta AS instrucao FROM chat_tarefas
+     WHERE tenant = $1 AND conversa_id = $2 AND tipo = 'subagente' AND status IN ('rodando', 'na_fila')
+     ORDER BY ordem, id`,
+    [tenant, conversaId],
+  );
+  return rows;
+}
 
 export function cancelarSubagente(tenant: string, conversaId: number, alvo: unknown = {}) {
   return encerrarSubagente({ tenant, conversaId }, alvo, "cancelar");
@@ -629,13 +670,14 @@ export async function consultarFechoVoz(
      resumo curto (`resumo_voz`), não a resposta completa publicada na conversa.
      v3.120.5: devolve a JANELA depois do cursor (concluídas + as ainda na fila/rodando), não
      só a próxima — o principal decide se elas saem juntas num anúncio só. */
-  const { rows } = await q<{ id: string; status: string; instrucao: string; texto: string | null; provedor: string; modelo: string }>(
+  const { rows } = await q<{ id: string; status: string; instrucao: string; texto: string | null; provedor: string; modelo: string; grupo: string | null }>(
     `WITH ant AS (
        SELECT terminado_em FROM chat_tarefas
        WHERE id = $3 AND tenant = $2 AND conversa_id = $1 AND tipo = 'subagente'
      )
      SELECT t.id, t.status, t.pergunta AS instrucao,
-            COALESCE(NULLIF(m.resumo_voz, ''), m.texto) AS texto, t.provedor, t.modelo
+            COALESCE(NULLIF(m.resumo_voz, ''), m.texto) AS texto, t.provedor, t.modelo,
+            t.grupo_fecho AS grupo
      FROM chat_tarefas t
      LEFT JOIN chat_mensagens m
        ON m.tarefa_subagente_id = t.id AND m.tenant = t.tenant AND m.conversa_id = t.conversa_id
@@ -684,12 +726,12 @@ const cacheJuntar = new Map<string, { ate: number; juntar: boolean; resumo: stri
 async function decidirJuntarFechos(
   tenant: string,
   operador: boolean,
-  feitos: { id: string; status: string; instrucao: string; texto: string | null; provedor: string; modelo: string }[],
-  pendentes: { id: string; status: string; instrucao: string }[],
+  feitos: { id: string; status: string; instrucao: string; texto: string | null; provedor: string; modelo: string; grupo: string | null }[],
+  pendentes: { id: string; status: string; instrucao: string; grupo: string | null }[],
 ): Promise<{ juntar: boolean; resumo: string | null }> {
   const chave = [
-    feitos.map((f) => `${f.id}:${f.status}`).join(","),
-    pendentes.map((p) => `${p.id}:${p.status}`).join(","),
+    feitos.map((f) => `${f.id}:${f.status}:${f.grupo ?? ""}`).join(","),
+    pendentes.map((p) => `${p.id}:${p.status}:${p.grupo ?? ""}`).join(","),
   ].join("|");
   const agora = Date.now();
   const guardado = cacheJuntar.get(chave);
@@ -699,8 +741,8 @@ async function decidirJuntarFechos(
     decisao = await decidirFechosJuntos(tenant, operador, {
       provedor: feitos[0]?.provedor,
       modelo: feitos[0]?.modelo,
-      feitos: feitos.map((f) => ({ instrucao: f.instrucao, estado: f.status, texto: f.texto ?? "" })),
-      pendentes: pendentes.map((p) => ({ instrucao: p.instrucao, estado: p.status })),
+      feitos: feitos.map((f) => ({ instrucao: f.instrucao, estado: f.status, texto: f.texto ?? "", juntoNaEntrada: Boolean(f.grupo) })),
+      pendentes: pendentes.map((p) => ({ instrucao: p.instrucao, estado: p.status, juntoNaEntrada: Boolean(p.grupo) })),
     });
   } catch (e) {
     log(`fecho: decisão de juntar falhou: ${String(e)}`);

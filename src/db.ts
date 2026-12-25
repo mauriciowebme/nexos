@@ -199,6 +199,10 @@ export async function initDb(dim: number): Promise<void> {
   /* v3.113 (T077): carimbo da CONCLUSÃO — é por ele que o cursor do fecho anda (a ordem da
      fila pode mudar depois, a hora em que cada tarefa fechou não). */
   await q(`ALTER TABLE chat_tarefas ADD COLUMN IF NOT EXISTS terminado_em TIMESTAMPTZ`);
+  /* v3.121.0 — grupo de anúncio: na delegação o principal decide se o pedido novo é o mesmo
+     trabalho de tarefas já na fila; quem compartilha o mesmo `grupo_fecho` (id da âncora)
+     espera o grupo inteiro terminar e sai num anúncio só. NULL = sai sozinha. */
+  await q(`ALTER TABLE chat_tarefas ADD COLUMN IF NOT EXISTS grupo_fecho UUID`);
   await q(`UPDATE chat_tarefas SET terminado_em = atualizado_em
     WHERE terminado_em IS NULL AND status NOT IN ('rodando', 'na_fila')`);
 
