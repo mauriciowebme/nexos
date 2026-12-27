@@ -16,6 +16,7 @@ import {
   podeContinuarFala, retirarVozDaFila, tarefasQueSumiram, textoFechoVoz, VALIDADE_FALA_MS, type Transportar,
 } from "../frontend/src/lib/conversa";
 import type { EventoTransporte, SegmentoRastro } from "../frontend/src/lib/conversa";
+import { enderecoDe, lerEndereco } from "../frontend/src/lib/rota";
 
 const TENANT = "teste";
 
@@ -301,4 +302,30 @@ test("v3.122.1 — a tarefa que o servidor não lista mais como pendente é fant
   assert.deepEqual(tarefasQueSumiram(["a", "b"], ["a", "b"]), [], "tudo pendente no servidor = nada some");
   assert.deepEqual(tarefasQueSumiram(["a"], []), ["a"], "conversa sem tarefa aberta: o id local é fantasma");
   assert.deepEqual(tarefasQueSumiram([], ["a"]), [], "lista local vazia não inventa nada");
+});
+
+/* v3.122.3 — o endereço carrega a conversa aberta (#/chat/123 · #/chat/novo): era o que
+   faltava para o F5 cair na MESMA conversa em vez da mais recente da gaveta. */
+test("v3.122.3 — o endereço diz a tela e a conversa (ida e volta)", () => {
+  assert.deepEqual(lerEndereco("#/chat/123"), { vista: "chat", conversa: 123, novo: false });
+  assert.deepEqual(lerEndereco("#/chat/novo"), { vista: "chat", conversa: null, novo: true });
+  assert.deepEqual(lerEndereco("#/chat"), { vista: "chat", conversa: null, novo: false });
+  assert.deepEqual(lerEndereco("#/arquivos"), { vista: "arquivos", conversa: null, novo: false });
+  assert.deepEqual(lerEndereco(""), { vista: null, conversa: null, novo: false });
+  /* lixo depois de /chat não pode virar conversa */
+  assert.deepEqual(lerEndereco("#/chat/abc"), { vista: "chat", conversa: null, novo: false });
+  assert.deepEqual(lerEndereco("#/chat/0"), { vista: "chat", conversa: null, novo: false });
+  assert.deepEqual(lerEndereco("#/chat/12/34"), { vista: "chat", conversa: null, novo: false });
+  /* links antigos continuam caindo na tela nova */
+  assert.deepEqual(lerEndereco("#/buscar"), { vista: "arquivos", conversa: null, novo: false });
+  assert.deepEqual(lerEndereco("#/painel"), { vista: "chat", conversa: null, novo: false });
+  /* e o endereço do estado fecha a volta */
+  assert.equal(enderecoDe("chat", 123, false), "#/chat/123");
+  assert.equal(enderecoDe("chat", null, true), "#/chat/novo");
+  assert.equal(enderecoDe("chat", null, false), "#/chat");
+  assert.equal(enderecoDe("arquivos", 123, false), "#/arquivos");
+  for (const h of ["#/chat/7", "#/chat/novo", "#/chat", "#/maquinas"]) {
+    const r = lerEndereco(h);
+    assert.equal(enderecoDe(r.vista as string, r.conversa, r.novo), h, "ida e volta de " + h);
+  }
 });

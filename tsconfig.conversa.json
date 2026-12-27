@@ -11,5 +11,5 @@
     "lib": ["ES2022", "DOM"],
     "types": ["node"]
   },
-  "include": ["tests/conversa.test.ts", "frontend/src/lib/conversa.ts"]
+  "include": ["tests/conversa.test.ts", "frontend/src/lib/conversa.ts", "frontend/src/lib/rota.ts"]
 }

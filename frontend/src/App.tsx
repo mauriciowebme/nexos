@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useState } from "react";
+import { useCallback, useEffect, useRef, useState } from "react";
 import { useSessao } from "./hooks/useSessao";
 import { Login } from "./components/Login";
 import { Gavetas } from "./components/Gavetas";
@@ -7,7 +7,8 @@ import { Editor } from "./components/Editor";
 import { Fragment } from "react";
 import { Chat } from "./components/Chat";
 import { Conversas } from "./components/Conversas";
-import { criarConversa, listarConversas } from "./lib/conversas";
+import { abrirConversa, criarConversa, listarConversas } from "./lib/conversas";
+import { enderecoDe, lerEndereco } from "./lib/rota";
 import { Config, SECOES_CFG, type Aba } from "./components/Config";
 import { Maquinas } from "./components/Maquinas";
 import { Mcp } from "./components/Mcp";
@@ -56,17 +57,10 @@ const DENTRO_DO_CAMINHO = new Set<Vista>(["gavetas", "arquivos", "editor"]);
 /* v3.27 (dono, 27/10): a tela mora no ENDEREÇO (#/chat, #/painel, #/buscar...).
    O app é servido na raiz e o hash diz onde o usuário está: sobrevive ao F5,
    funciona no voltar/avançar e o link pode ser copiado com a tela certa. */
-const VISTAS_TODAS: Vista[] = [
-  "chat", "maquinas", "mcp", "habilidades", "buscar", "jobs", "gavetas", "config", "arquivos", "editor",
-];
-
+/* v3.122.3 — o endereço traz a tela E a conversa do chat (#/chat/123 · #/chat/novo):
+   ver `lib/rota.ts`. Aqui fica só o atalho do que esta tela precisa. */
 function vistaDoHash(): Vista | null {
-  const bruto = window.location.hash.replace(/^#\/?/, "").trim();
-  /* v3.48 (T050) — Buscar e Fila viraram abas de Arquivos: link salvo cai na tela nova */
-  if (bruto === "buscar" || bruto === "fila" || bruto === "jobs") return "arquivos";
-  /* v3.98: a tela Painel deixou de existir — link antigo cai no Chat */
-  if (bruto === "painel") return "chat";
-  return (VISTAS_TODAS as string[]).includes(bruto) ? (bruto as Vista) : null;
+  return (lerEndereco(window.location.hash).vista as Vista | null) ?? null;
 }
 
 /* v3.4 (política do dono, 21/10): o usuário comum só tem três lugares na tela —
@@ -174,27 +168,6 @@ export default function App() {
       .catch(() => undefined);
   }, [sessao.logado]);
 
-  /* v3.27 — o endereço acompanha a tela. replaceState (e não pushState) pra não
-     encher o histórico com cada clique de menu; a URL fica copiável e sobrevive ao F5. */
-  useEffect(() => {
-    const destino = "#/" + vista;
-    if (window.location.hash !== destino) window.history.replaceState(null, "", destino);
-  }, [vista]);
-
-  /* v3.27 — link com hash e voltar/avançar do navegador caem na tela certa */
-  useEffect(() => {
-    const aplicar = () => {
-      const v = vistaDoHash();
-      if (!v) return;
-      setVista(v);
-      /* v3.48 — link antigo (#/buscar, #/fila) abre a tela nova e a URL se corrige */
-      const destino = "#/" + v;
-      if (window.location.hash !== destino) window.history.replaceState(null, "", destino);
-    };
-    window.addEventListener("hashchange", aplicar);
-    return () => window.removeEventListener("hashchange", aplicar);
-  }, []);
-
   useEffect(() => {
     function antesDeSair(e: BeforeUnloadEvent) {
       if (sujo) {
@@ -278,17 +251,73 @@ export default function App() {
   /* v3.81 — estado das conversas: hooks ANTES do return do login (ordem de hooks fixa) */
   /* v3.81 — a conversa aberta. null = rascunho (a primeira mensagem cria a conversa no
      servidor); trocar de gaveta zera a escolha, porque a conversa é de uma gaveta. */
-  const [conversaSel, setConversaSel] = useState<number | null>(null);
+  /* v3.122.3 — a conversa aberta nasce do ENDEREÇO (#/chat/123 · #/chat/novo): o F5 cai na
+     mesma conversa em que a pessoa estava. Sem nada no endereço (primeira visita), cai na
+     mais recente da gaveta como antes. */
+  const [conversaSel, setConversaSel] = useState<number | null>(() => lerEndereco(window.location.hash).conversa);
   /* v3.97 (T072): "nova conversa" abre um RASCUNHO (sem id) — a linha no servidor só nasce na
      primeira pergunta. Antes o clique criava na hora e deixava "nova conversa · 0 mensagens". */
-  const [rascunho, setRascunho] = useState(false);
+  const [rascunho, setRascunho] = useState(() => lerEndereco(window.location.hash).novo);
   const [recargaConversas, setRecargaConversas] = useState(0);
   const [resetChat, setResetChat] = useState(0);
   const [listaAberta, setListaAberta] = useState(false);
+  /* v3.122.3 — o id que veio do endereço só vale depois de conferido: existe, é desta conta e
+     desta gaveta. "novo" é o rascunho do endereço (fica em conversa nova, salvo turno vivo). */
+  const [pendenteEndereco, setPendenteEndereco] = useState<"conferir" | "novo" | null>(() => {
+    const r = lerEndereco(window.location.hash);
+    if (r.vista !== "chat") return null;
+    if (r.novo) return "novo";
+    return r.conversa !== null ? "conferir" : null;
+  });
+  /* trocar de GAVETA zera a escolha (a conversa é de uma gaveta). A PRIMEIRA leitura do
+     escopo não zera nada: é ela que está restaurando o que o endereço trazia. */
+  const escopoAnterior = useRef<string | null>(null);
   useEffect(() => {
+    if (!sessao.logado) return;
+    const atual = `${sessao.sessao.tenant}|${sessao.sessao.memoria}`;
+    if (escopoAnterior.current === null) {
+      escopoAnterior.current = atual;
+      return;
+    }
+    if (escopoAnterior.current === atual) return;
+    escopoAnterior.current = atual;
     setConversaSel(null);
     setRascunho(false);
-  }, [sessao.sessao.tenant, sessao.sessao.memoria]);
+    setPendenteEndereco(null);
+  }, [sessao.logado, sessao.sessao.tenant, sessao.sessao.memoria]);
+
+  /* v3.27 — o endereço acompanha a tela. replaceState (e não pushState) pra não
+     encher o histórico com cada clique de menu; a URL fica copiável e sobrevive ao F5.
+     v3.122.3 — no chat o endereço leva TAMBÉM a conversa aberta (#/chat/123 · #/chat/novo):
+     era o que faltava para o F5 não trocar de conversa. */
+  useEffect(() => {
+    const destino = enderecoDe(vista, conversaSel, rascunho);
+    if (window.location.hash !== destino) window.history.replaceState(null, "", destino);
+  }, [vista, conversaSel, rascunho]);
+
+  /* v3.27 — link com hash e voltar/avançar do navegador caem na tela certa; v3.122.3 — no
+     chat a conversa do endereço é aplicada junto (voltar/avançar entre conversas troca a
+     conversa aberta, como se espera de um link). */
+  useEffect(() => {
+    const aplicar = () => {
+      const r = lerEndereco(window.location.hash);
+      if (!r.vista) return;
+      const v = r.vista as Vista;
+      setVista(v);
+      if (v === "chat") {
+        setRascunho(r.novo);
+        setConversaSel(r.conversa);
+        /* o que chegou pelo endereço passa pela mesma conferência do boot */
+        setPendenteEndereco(r.novo ? "novo" : r.conversa !== null ? "conferir" : null);
+      }
+      /* v3.48 — link antigo (#/buscar, #/fila) abre a tela nova e a URL se corrige */
+      const destino = enderecoDe(v, r.conversa, r.novo);
+      if (window.location.hash !== destino) window.history.replaceState(null, "", destino);
+    };
+    window.addEventListener("hashchange", aplicar);
+    return () => window.removeEventListener("hashchange", aplicar);
+  }, []);
+
 
   /* "+ nova conversa": cria a conversa no servidor e abre (nada é apagado) */
   const novaConversa = useCallback(() => {
@@ -314,7 +343,7 @@ export default function App() {
 
   /* abriu o chat sem conversa escolhida: volta na mais recente da gaveta (ou cria a primeira) */
   useEffect(() => {
-    if (!sessao.logado || vista !== "chat" || conversaSel !== null || rascunho) return;
+    if (!sessao.logado || vista !== "chat" || conversaSel !== null || rascunho || pendenteEndereco !== null) return;
     let vivo = true;
     const t = sessao.sessao;
     const tenantArg = t.operador && t.tenant ? t.tenant : undefined;
@@ -326,7 +355,56 @@ export default function App() {
     return () => {
       vivo = false;
     };
-  }, [sessao.logado, vista, conversaSel, rascunho, sessao.sessao.memoria, sessao.sessao.tenant, sessao.sessao.operador]);
+  }, [sessao.logado, vista, conversaSel, rascunho, pendenteEndereco, sessao.sessao.memoria, sessao.sessao.tenant, sessao.sessao.operador]);
+
+  /* v3.122.3 — o que veio do ENDEREÇO é conferido antes de valer:
+     · #/chat/123 — abre a MESMA conversa depois do F5. Antes o refresh caía sempre na mais
+       recente da gaveta (outra conversa). Se o id não existe mais, é de outra conta ou de
+       outra gaveta, cai na mais recente como antes (nunca tela de erro por link velho).
+     · #/chat/novo — fica em conversa nova (era o outro jeito de o F5 trocar de conversa).
+       Exceção: se a última da gaveta tem turno VIVO, o F5 caiu no meio da primeira pergunta
+       dela — abre aquela, que é a que esta aba acabou de mandar. */
+  useEffect(() => {
+    if (!sessao.logado || vista !== "chat" || pendenteEndereco === null) return;
+    let vivo = true;
+    const t = sessao.sessao;
+    const tenantArg = t.operador && t.tenant ? t.tenant : undefined;
+    void (async () => {
+      if (pendenteEndereco === "conferir") {
+        const id = conversaSel;
+        if (id === null) {
+          setPendenteEndereco(null);
+          return;
+        }
+        const ok = await abrirConversa(id, { tenant: tenantArg, limit: 1 })
+          .then((r) => String(r.conversa.memoria ?? "") === String(t.memoria ?? ""))
+          .catch(() => false);
+        if (!vivo) return;
+        setPendenteEndereco(null);
+        if (!ok) setConversaSel(null);
+        return;
+      }
+      const r = await listarConversas({ memoria: t.memoria, tenant: tenantArg, limit: 1 }).catch(() => null);
+      const ultima = r?.conversas?.[0];
+      let viva = false;
+      if (ultima && Number(ultima.mensagens ?? 0) > 0) {
+        const tv = await get<{ tarefas?: { status?: string }[] }>(
+          "/chat/tarefas?" +
+            qs({ memoria: t.memoria, conversa_id: String(ultima.id), ...(tenantArg ? { tenant: tenantArg } : {}) }),
+        ).catch(() => null);
+        viva = (tv?.tarefas ?? []).some((x) => x.status === "rodando" || x.status === "na_fila");
+      }
+      if (!vivo) return;
+      setPendenteEndereco(null);
+      if (viva && ultima) {
+        setRascunho(false);
+        setConversaSel(ultima.id);
+      }
+    })();
+    return () => {
+      vivo = false;
+    };
+  }, [sessao.logado, vista, pendenteEndereco, conversaSel, sessao.sessao.memoria, sessao.sessao.tenant, sessao.sessao.operador]);
 
   /* um turno terminou: a lista atualiza */
   const turnoGravado = useCallback(() => {
@@ -521,6 +599,10 @@ export default function App() {
               selecionada={conversaSel}
               recarga={recargaConversas}
               onSelecionar={(id) => {
+                /* v3.122.3: zerar o rascunho também aqui — no desktop já era assim; com o
+                   rascunho de pé o endereço sairia #/chat/novo e o F5 voltaria para a tela
+                   vazia em vez da conversa escolhida. */
+                setRascunho(false);
                 setConversaSel(id);
                 setListaAberta(false);
               }}
