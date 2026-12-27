@@ -121,6 +121,9 @@ type Linha = {
   ativo: boolean;
   /** v3.114: resumo curto para a voz na resposta direta do principal (da CONTA). */
   resumo_voz: boolean | null;
+  /** v3.123: modo de ativação da conversa por voz (da CONTA). true = cada frase precisa
+     começar com "Nexos" (sem janela de 45 s); false = a janela de 45 s de sempre. */
+  voz_palavra_sempre: boolean | null;
   /** v3.71: interruptor das ferramentas do nexos como DECISÃO DA CONTA.
      null = "ninguém decidiu" (o chat herda o que a linha do provedor diz). */
   ferramentas_internas: boolean | null;
@@ -220,6 +223,9 @@ export async function initProvider(): Promise<void> {
      direta do principal sai com um resumo curto (1–2 frases) ao lado do texto completo.
      Vale por CONTA; desligado, a voz lê a resposta inteira. */
   await q(`ALTER TABLE provider_config ADD COLUMN IF NOT EXISTS resumo_voz BOOLEAN NOT NULL DEFAULT true`);
+  /* v3.123 — modo de ativação da conversa por voz: por PADRÃO cada frase precisa começar
+     com "Nexos" (sem janela de 45 s); desligado na tela, volta a janela de 45 s. */
+  await q(`ALTER TABLE provider_config ADD COLUMN IF NOT EXISTS voz_palavra_sempre BOOLEAN NOT NULL DEFAULT true`);
   await q(
     `CREATE TABLE IF NOT EXISTS chat_mensagens (
        id BIGSERIAL PRIMARY KEY,
@@ -527,6 +533,8 @@ export async function lerComportamentoConta(tenant: string): Promise<{
   modelo_subagente: string;
   /** v3.114: resumo curto para a voz na resposta direta do principal */
   resumo_voz: boolean;
+  /** v3.123: conversa por voz só pela palavra "Nexos" (sem janela de 45 s) */
+  voz_palavra_sempre: boolean;
   /** v3.71: NULL = ninguém mexeu no interruptor (o chat herda da linha do provedor) */
   ferramentas_internas: boolean | null;
 }> {
@@ -545,6 +553,7 @@ export async function lerComportamentoConta(tenant: string): Promise<{
     modelo_subagente: String(l?.modelo_subagente ?? ""),
     verbatim_turnos: Number(l?.verbatim_turnos ?? VERBATIM_PADRAO),
     resumo_voz: l?.resumo_voz !== false,
+    voz_palavra_sempre: l?.voz_palavra_sempre !== false,
     ferramentas_internas:
       l && l.ferramentas_internas !== null && l.ferramentas_internas !== undefined
         ? Boolean(l.ferramentas_internas)
@@ -580,6 +589,8 @@ export async function salvarInstrucoes(
     ferramentas_internas?: unknown;
     /** v3.114: resumo curto para a voz na resposta direta do principal */
     resumo_voz?: unknown;
+    /** v3.123: conversa por voz só pela palavra "Nexos" (sem janela de 45 s) */
+    voz_palavra_sempre?: unknown;
   },
 ): Promise<{
   escopo: string;
@@ -594,6 +605,8 @@ export async function salvarInstrucoes(
   ferramentas_internas: boolean | null;
   /** v3.114: resumo curto para a voz na resposta direta do principal */
   resumo_voz: boolean;
+  /** v3.123: conversa por voz só pela palavra "Nexos" (sem janela de 45 s) */
+  voz_palavra_sempre: boolean;
   comp: Opcoes;
 }> {
   const escopo = tenantFor(user, typeof body.tenant === "string" ? body.tenant : null);
@@ -649,19 +662,25 @@ export async function salvarInstrucoes(
     body.resumo_voz === undefined
       ? anterior?.resumo_voz !== false
       : Boolean(body.resumo_voz);
+  /* v3.123 — modo de ativação da conversa por voz (da CONTA): ausente = preserva */
+  const vozPalavraSempre =
+    body.voz_palavra_sempre === undefined
+      ? anterior?.voz_palavra_sempre !== false
+      : Boolean(body.voz_palavra_sempre);
   await q(
     `INSERT INTO provider_config (escopo, base_url, modelo, system_prompt, max_rodadas, memoria_turnos, verbatim_turnos,
        threshold_k, tail_chars_cap, pairs_block_cap, summary_chars_cap, max_pairs, compactacao_percent,
-       ferramentas_internas, resumo_voz)
-     VALUES ($1, '', '', $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, $13)
+       ferramentas_internas, resumo_voz, voz_palavra_sempre)
+     VALUES ($1, '', '', $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, $13, $14)
      ON CONFLICT (escopo) DO UPDATE SET system_prompt = EXCLUDED.system_prompt, max_rodadas = EXCLUDED.max_rodadas,
        memoria_turnos = EXCLUDED.memoria_turnos, verbatim_turnos = EXCLUDED.verbatim_turnos,
        threshold_k = EXCLUDED.threshold_k, tail_chars_cap = EXCLUDED.tail_chars_cap,
        pairs_block_cap = EXCLUDED.pairs_block_cap, summary_chars_cap = EXCLUDED.summary_chars_cap,
        max_pairs = EXCLUDED.max_pairs, compactacao_percent = EXCLUDED.compactacao_percent,
        ferramentas_internas = EXCLUDED.ferramentas_internas, resumo_voz = EXCLUDED.resumo_voz,
+       voz_palavra_sempre = EXCLUDED.voz_palavra_sempre,
        atualizado_em = now()`,
-    [escopo, texto, maxRodadas, memoriaTurnos, verbatimTurnos, thresholdK, tailCharsCap, pairsBlockCap, summaryCharsCap, maxPairs, compactacaoPercent, ferramentasInternas, resumoVoz],
+    [escopo, texto, maxRodadas, memoriaTurnos, verbatimTurnos, thresholdK, tailCharsCap, pairsBlockCap, summaryCharsCap, maxPairs, compactacaoPercent, ferramentasInternas, resumoVoz, vozPalavraSempre],
   );
   return {
     escopo,
@@ -674,6 +693,7 @@ export async function salvarInstrucoes(
     compactacao_percent: compactacaoPercent,
     ferramentas_internas: ferramentasInternas,
     resumo_voz: resumoVoz,
+    voz_palavra_sempre: vozPalavraSempre,
     comp: {
       thresholdK,
       protectLastN: verbatimTurnos,
@@ -762,6 +782,8 @@ export async function verProvider(user: Usuario, tenantArg?: string | null) {
     memoria_turnos: comportamento.memoria_turnos,
     verbatim_turnos: comportamento.verbatim_turnos,
     resumo_voz: comportamento.resumo_voz,
+    /* v3.123 — modo de ativação da conversa por voz: padrão = só pela palavra "Nexos" */
+    voz_palavra_sempre: comportamento.voz_palavra_sempre,
     /* v3.117 — "quem atende o quê" gravado na conta (vazio = padrão de sempre) */
     papeis: {
       provedor_principal: comportamento.provedor_principal,

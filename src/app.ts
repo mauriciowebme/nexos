@@ -78,6 +78,7 @@ import {
   buscarMensagensChat,
   cortarParaReenviar,
   historicoChat,
+  lerComportamentoConta,
   limparChat,
   responderChat,
   truncarParaRegenerar,
@@ -1415,10 +1416,17 @@ function escopo(u: Usuario, req: { query?: unknown; body?: unknown }): Usuario {
     return consultarFechoVoz(u, { conversaId, depoisDe: s.depois_de ?? null, tenant: s.tenant ?? null });
   });
 
+  /* v3.123 — além do que o servidor sabe fazer (transcrição/síntese), diz o MODO de ativação
+     da conta: `voz_palavra_sempre` (padrão true) = cada frase precisa começar com "Nexos",
+     sem janela de 45 s; false = a janela de 45 s de sempre. O chat decide o modo por aqui
+     porque é esta rota que ele já consulta ao abrir, ao voltar o foco e ao voltar a rede. */
   app.get("/voz/estado", async (req, reply) => {
-    usuario(req);
+    const u = usuario(req);
+    const s = req.query as Record<string, string>;
     reply.header("cache-control", "no-store");
-    return detectarVoz();
+    const tenant = tenantFor(u, typeof s.tenant === "string" ? s.tenant : null);
+    const comportamento = await lerComportamentoConta(tenant);
+    return { ...(await detectarVoz()), voz_palavra_sempre: comportamento.voz_palavra_sempre };
   });
 
   // Reserva espaço para o envelope JSON além do campo base64.

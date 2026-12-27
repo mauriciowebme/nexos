@@ -224,6 +224,20 @@ export function podeContinuarFala(anterior: CapturaVoz, proxima: Pick<CapturaVoz
   return anterior.sessao === proxima.sessao && proxima.inicio > anterior.inicio && proxima.inicio <= anterior.fim + JUNTA_FALA_MS;
 }
 
+/** v3.123 — modo de ativação da conversa por voz, escolhido na conta (Configurações):
+ *  · "palavra" (padrão): cada frase precisa começar com "Nexos" — não existe janela;
+ *  · "janela": diz "Nexos" e qualquer fala entra pelos 45 s seguintes (o de antes). */
+export type ModoAtivacao = "palavra" | "janela";
+export type DecisaoFala = "aceita" | "sem-palavra" | "janela-fechada";
+
+/** v3.123 — decide o que fazer com uma fala transcrita (puro, provado em test:conversa).
+ *  `continua` = a fala completa uma frase retida (mesma fala): entra sem repetir a palavra. */
+export function decidirFala(p: { ativou: boolean; continua: boolean; naJanela: boolean; modo: ModoAtivacao }): DecisaoFala {
+  if (p.ativou || p.continua) return "aceita";
+  if (p.modo === "palavra") return "sem-palavra";
+  return p.naJanela ? "aceita" : "janela-fechada";
+}
+
 export type EstadoTarefaVoz = "pendente" | "na_fila" | "rodando" | "terminou" | "falhou" | "cancelado";
 
 /** v3.122.1 — a lista local de tarefas da voz pode guardar id que o servidor já não tem

@@ -587,6 +587,8 @@ function Comportamento({ operador, tenant }: { operador: boolean; tenant: string
   const [verbatim, setVerbatim] = useState("20");
   /* v3.114/v3.116 — resumo que acompanha toda resposta final (na voz, é o que é falado) */
   const [resumoVoz, setResumoVoz] = useState(true);
+  /* v3.123 — modo de ativação da conversa por voz (padrão: só pela palavra "Nexos") */
+  const [vozPalavraSempre, setVozPalavraSempre] = useState(true);
   /* v3.56 — compactação com a mecânica do mini-compress (gatilho + tetos das partes A/B/C) */
   const [thresholdK, setThresholdK] = useState("200");
   const [percentual, setPercentual] = useState("90");
@@ -606,6 +608,7 @@ function Comportamento({ operador, tenant }: { operador: boolean; tenant: string
       setMemoria(String(r.memoria_turnos ?? 12));
       setVerbatim(String(r.verbatim_turnos ?? 20));
       setResumoVoz(r.resumo_voz !== false);
+      setVozPalavraSempre(r.voz_palavra_sempre !== false);
       setThresholdK(String(r.comp?.thresholdK ?? 200));
       setPercentual(String(r.comp?.percentualJanela ?? 90));
       setTailCap(String(r.comp?.tailCharsCap ?? 80000));
@@ -632,6 +635,7 @@ function Comportamento({ operador, tenant }: { operador: boolean; tenant: string
         memoria_turnos: number;
         verbatim_turnos: number;
         resumo_voz?: boolean;
+        voz_palavra_sempre?: boolean;
         comp?: ProviderResp["comp"];
       }>("/config/instrucoes", {
         texto,
@@ -639,6 +643,7 @@ function Comportamento({ operador, tenant }: { operador: boolean; tenant: string
         memoria_turnos: Number(memoria),
         verbatim_turnos: Number(verbatim),
         resumo_voz: resumoVoz,
+        voz_palavra_sempre: vozPalavraSempre,
         threshold_k: Number(thresholdK),
         compactacao_percent: Number(percentual),
         tail_chars_cap: Number(tailCap),
@@ -752,6 +757,23 @@ function Comportamento({ operador, tenant }: { operador: boolean; tenant: string
         </label>
         <span className="dica mt-1 block" id="provResumoVozDica">
           ligado, cada resposta final ganha um resumo curto, que aparece embaixo da resposta; no modo conversa por voz, a voz fala só o resumo. desligado, nenhum resumo é gerado e a voz lê a resposta inteira.
+        </span>
+
+        {/* v3.123 — modo de ativação da conversa por voz (pedido do dono, 27/12):
+            padrão = cada frase precisa começar com "Nexos" (sem janela de 45 s);
+            desligado = a janela de 45 s como antes. */} 
+        <label className="check mt-3">
+          <input
+            id="provVozPalavraSempre"
+            type="checkbox"
+            checked={vozPalavraSempre}
+            disabled={!operador}
+            onChange={(e) => setVozPalavraSempre(e.target.checked)}
+          />
+          ativar a conversa por voz só pela palavra "Nexos"
+        </label>
+        <span className="dica mt-1 block" id="provVozPalavraSempreDica">
+          ligado (padrão): cada frase precisa começar com "Nexos" (vale "Nexus", "nexo"); o que vem depois é o pedido — não existe janela de tempo. desligado: diz "Nexos" e qualquer fala entra por 45 segundos; passou disso, precisa dizer de novo.
         </span>
 
         {/* v3.56 — compactação com a MESMA mecânica do mini-compress do Hermes:

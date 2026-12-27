@@ -224,6 +224,8 @@ export type ProviderResp = {
   verbatim_turnos: number;
   /** v3.114: no modo conversa por voz, a resposta direta fala um resumo curto */
   resumo_voz?: boolean;
+  /** v3.123: conversa por voz só pela palavra "Nexos" (sem janela de 45 s); padrão true */
+  voz_palavra_sempre?: boolean;
   compactacao_percent?: number;
   /** v3.56 — compactação com a mecânica do mini-compress (é da conta) */
   comp?: {

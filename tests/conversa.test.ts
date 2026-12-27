@@ -17,6 +17,7 @@ import {
 } from "../frontend/src/lib/conversa";
 import type { EventoTransporte, SegmentoRastro } from "../frontend/src/lib/conversa";
 import { enderecoDe, lerEndereco } from "../frontend/src/lib/rota";
+import { decidirFala } from "../frontend/src/lib/conversa";
 
 const TENANT = "teste";
 
@@ -328,4 +329,26 @@ test("v3.122.3 — o endereço diz a tela e a conversa (ida e volta)", () => {
     const r = lerEndereco(h);
     assert.equal(enderecoDe(r.vista as string, r.conversa, r.novo), h, "ida e volta de " + h);
   }
+});
+
+/* v3.123 — modo de ativação da conversa por voz (escolha da conta em Configurações):
+   "palavra" (padrão) = cada frase precisa começar com Nexos/Nexus, sem janela;
+   "janela" = a janela de 45 s de sempre. */
+test("v3.123 — decidirFala: modo palavra (padrão) só aceita com a palavra ou continuação", () => {
+  const base = { naJanela: false, modo: "palavra" as const };
+  assert.equal(decidirFala({ ...base, ativou: true, continua: false }), "aceita");
+  assert.equal(decidirFala({ ...base, ativou: false, continua: false }), "sem-palavra");
+  /* continuação da frase retida entra sem repetir a palavra */
+  assert.equal(decidirFala({ ...base, ativou: false, continua: true }), "aceita");
+  /* na janela nem importa: no modo palavra não existe janela */
+  assert.equal(decidirFala({ ...base, naJanela: true, ativou: false, continua: false }), "sem-palavra");
+  assert.equal(JANELA_VOZ_MS, 45_000);
+});
+
+test("v3.123 — decidirFala: modo janela (desligado) mantém os 45 s de hoje", () => {
+  const base = { modo: "janela" as const, continua: false };
+  assert.equal(decidirFala({ ...base, ativou: true, naJanela: false }), "aceita");
+  assert.equal(decidirFala({ ...base, ativou: false, naJanela: true }), "aceita");
+  assert.equal(decidirFala({ ...base, ativou: false, naJanela: false }), "janela-fechada");
+  assert.equal(decidirFala({ ...base, ativou: false, naJanela: false, continua: true }), "aceita");
 });

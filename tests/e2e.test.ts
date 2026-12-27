@@ -10648,6 +10648,35 @@ await bloco(t, "v3.6: máquinas por usuário — hub WS, pareamento, run, escopo
       /* 7) conta comum não mexe na chave (só operador salva configurações) */
       const comum = await call("PUT", "/config/instrucoes", { key: chave, corpo: { tenant: conta, resumo_voz: false } });
       f.check("v3.114 conta comum recebe 403 ao tentar desligar o resumo", comum.status === 403, comum.status);
+
+      /* 8) v3.123 — modo de ativação da conversa por voz (`voz_palavra_sempre`, da CONTA):
+         padrão LIGADO (cada frase começa com "Nexos", sem janela de 45 s); desligado volta a
+         janela. A tela lê em /config/provider e o chat pelo /voz/estado (mesma verdade). */
+      const verPadrao = await call("GET", `/config/provider?tenant=${conta}`, { key: OPKEY });
+      f.check("v3.123 voz_palavra_sempre nasce ligado (padrão true) no GET /config/provider",
+        verPadrao.status === 200 && verPadrao.json?.voz_palavra_sempre === true, verPadrao.json?.voz_palavra_sempre);
+      const estadoPadrao = await call("GET", `/voz/estado?tenant=${conta}`, { key: OPKEY });
+      f.check("v3.123 /voz/estado devolve o modo da conta (true = só pela palavra)",
+        estadoPadrao.status === 200 && estadoPadrao.json?.voz_palavra_sempre === true,
+        [estadoPadrao.status, estadoPadrao.json?.voz_palavra_sempre]);
+      const janelaOn = await call("PUT", "/config/instrucoes", { key: OPKEY, corpo: { tenant: conta, voz_palavra_sempre: false } });
+      f.check("v3.123 PUT /config/instrucoes desliga (volta a janela de 45 s) e devolve o valor",
+        janelaOn.status === 200 && janelaOn.json?.voz_palavra_sempre === false &&
+        janelaOn.json?.resumo_voz === true && janelaOn.json?.max_rodadas === 3,
+        [janelaOn.status, janelaOn.json?.voz_palavra_sempre, janelaOn.json?.max_rodadas]);
+      const verJanela = await call("GET", `/config/provider?tenant=${conta}`, { key: OPKEY });
+      const estadoJanela = await call("GET", `/voz/estado?tenant=${conta}`, { key: OPKEY });
+      f.check("v3.123 desligado: tela e /voz/estado leem false (os dois juntos)",
+        verJanela.json?.voz_palavra_sempre === false && estadoJanela.json?.voz_palavra_sempre === false,
+        [verJanela.json?.voz_palavra_sempre, estadoJanela.json?.voz_palavra_sempre]);
+      const semCampo = await call("PUT", "/config/instrucoes", { key: OPKEY, corpo: { tenant: conta, max_rodadas: 3 } });
+      f.check("v3.123 PUT sem `voz_palavra_sempre` preserva o desligado",
+        semCampo.status === 200 && semCampo.json?.voz_palavra_sempre === false, semCampo.json?.voz_palavra_sempre);
+      const religadoModo = await call("PUT", "/config/instrucoes", { key: OPKEY, corpo: { tenant: conta, voz_palavra_sempre: true } });
+      f.check("v3.123 religar devolve true (só pela palavra de novo)",
+        religadoModo.status === 200 && religadoModo.json?.voz_palavra_sempre === true, religadoModo.json?.voz_palavra_sempre);
+      const comumModo = await call("PUT", "/config/instrucoes", { key: chave, corpo: { tenant: conta, voz_palavra_sempre: false } });
+      f.check("v3.123 conta comum recebe 403 ao tentar mudar o modo", comumModo.status === 403, comumModo.status);
     } finally {
       if (chave) await call("DELETE", `/usuarios/${conta}`, { key: OPKEY });
       psql(`DELETE FROM chat_mensagens WHERE tenant='${conta}';

@@ -2,13 +2,15 @@ import { useEffect, useLayoutEffect, useRef, useState } from "react";
 import { api, ApiErro, qs } from "../services/api";
 import { abrirMicrofone, separarFalas } from "../services/voz";
 import {
-  capturaNaJanela, chaveConversa, estadoFechoVoz, falaExpirada, JANELA_VOZ_MS, JUNTA_FALA_MS,
+  capturaNaJanela, chaveConversa, decidirFala, estadoFechoVoz, falaExpirada, JANELA_VOZ_MS, JUNTA_FALA_MS,
   podeContinuarFala, retirarVozDaFila, tarefasQueSumiram, textoFechoVoz, VALIDADE_FALA_MS,
   type CapturaVoz, type EstadoTarefaVoz, type JanelaVoz,
 } from "../lib/conversa";
 import type { FechosDaConversa, MensagemServidor } from "../lib/conversas";
 
-type EstadoVoz = { stt: boolean; tts: boolean };
+/* v3.123: `voz_palavra_sempre` é o MODO de ativação da conta — true (padrão) = cada frase
+   precisa começar com "Nexos" (sem janela); false = a janela de 45 s de sempre. */
+type EstadoVoz = { stt: boolean; tts: boolean; voz_palavra_sempre?: boolean };
 type Escuta = "ociosa" | "abrindo" | "ouvindo" | "pausada" | "retomar";
 type FinalDoTurno = (dados: Record<string, unknown> | null, erro?: string) => void;
 type Opcoes = {
@@ -145,6 +147,9 @@ export function useModoConversa({ conversaId, escopo, chave, conta, tenant, envi
   const [falando, setFalando] = useState(false);
   const [escuta, setEscuta] = useState<Escuta>("ociosa");
   const [janelaAberta, setJanelaAberta] = useState(false);
+  /* v3.123: modo de ativação vindo de /voz/estado (o efeito do áudio é longo e só depende de
+     conta/tenant — o modo vive num ref para valer na hora sem derrubar a escuta). */
+  const palavraSempre = useRef(true);
   const [audioEstado, setAudioEstado] = useState<"" | "Preparando áudio…" | "Falando…">("");
   const [fila, setFila] = useState<{ ordem: number; texto: string }[]>([]);
   const [tarefas, setTarefas] = useState<TarefaVoz[]>([]);
@@ -180,9 +185,15 @@ export function useModoConversa({ conversaId, escopo, chave, conta, tenant, envi
       consulta?.abort();
       const pedido = new AbortController();
       consulta = pedido;
-      void api<EstadoVoz>("/voz/estado", { signal: pedido.signal })
+      void api<EstadoVoz>("/voz/estado?" + qs({ tenant }), { signal: pedido.signal })
         .then((estado) => {
-          if (!pedido.signal.aborted) setVozServidor(estado);
+          if (pedido.signal.aborted) return;
+          setVozServidor(estado);
+          if (typeof estado.voz_palavra_sempre === "boolean") {
+            palavraSempre.current = estado.voz_palavra_sempre;
+            /* modo pela palavra: a janela de 45 s deixa de existir (e some a que estava aberta) */
+            if (estado.voz_palavra_sempre) setJanelaAberta(false);
+          }
         })
         .catch(() => {
           if (!pedido.signal.aborted) setVozServidor({ stt: false, tts: false });
@@ -364,11 +375,26 @@ export function useModoConversa({ conversaId, escopo, chave, conta, tenant, envi
       if (!limpo) return;
       const ativou = ATIVACAO.test(limpo);
       if (retida && (ativou || !podeContinuarFala(retida, fala))) soltarRetida();
-      if (!ativou && !fala.naJanela && !retida) {
+      /* v3.123 — `retida` aqui (sobrevivente à linha de cima) é a CONTINUAÇÃO de uma frase
+         ou a mesma fala: entra sem repetir a palavra.
+         · palavra-sempre (padrão): só entra com "Nexos/Nexus" no começo da frase (ou a
+           continuação); não existe janela de tempo.
+         · janela: a janela de 45 s aberta pela última ativação ainda vale na captura. */
+      const decisao = decidirFala({
+        ativou,
+        continua: Boolean(retida),
+        naJanela: fala.naJanela,
+        modo: palavraSempre.current ? "palavra" : "janela",
+      });
+      if (decisao === "sem-palavra") {
+        avisarDescarte(1, "Diga 'Nexos' no começo da frase.");
+        return;
+      }
+      if (decisao === "janela-fechada") {
         avisarDescarte(1, "A janela fechou. Diga 'Nexos' antes do próximo pedido.");
         return;
       }
-      abrirJanela();
+      if (!palavraSempre.current) abrirJanela();
       const comando = ativou ? limpo.replace(ATIVACAO, "").trim() : limpo;
       if (!comando) return;
       const combinada = retida ? { ...retida, fim: fala.fim, texto: `${retida.texto} ${comando}` } : { ...fala, texto: comando };
@@ -1083,7 +1109,8 @@ export function useModoConversa({ conversaId, escopo, chave, conta, tenant, envi
       setAvisoFila("");
       setOuvindo(true);
       // v3.116.4: a janela abre no clique, mesmo enquanto o navegador abre a faixa.
-      abrirJanela();
+      // v3.123: no modo "só pela palavra" não há janela — o clique só liga o microfone.
+      if (!palavraSempre.current) abrirJanela();
       filaTimer = window.setInterval(expirarFila, 1000);
       void abrirOuRetomarMicrofone();
       agendarFecho(true);
