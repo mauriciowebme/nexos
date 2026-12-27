@@ -17,7 +17,7 @@ import {
 } from "../frontend/src/lib/conversa";
 import type { EventoTransporte, SegmentoRastro } from "../frontend/src/lib/conversa";
 import { enderecoDe, lerEndereco } from "../frontend/src/lib/rota";
-import { decidirFala } from "../frontend/src/lib/conversa";
+import { decidirFala, JANELA_ATIVACAO_MS, localizarAtivacao } from "../frontend/src/lib/conversa";
 
 const TENANT = "teste";
 
@@ -332,17 +332,35 @@ test("v3.122.3 — o endereço diz a tela e a conversa (ida e volta)", () => {
 });
 
 /* v3.123 — modo de ativação da conversa por voz (escolha da conta em Configurações):
-   "palavra" (padrão) = cada frase precisa começar com Nexos/Nexus, sem janela;
-   "janela" = a janela de 45 s de sempre. */
-test("v3.123 — decidirFala: modo palavra (padrão) só aceita com a palavra ou continuação", () => {
+   "palavra" (padrão) = a frase traz Nexos/Nexus; "janela" = 45 s de sempre.
+   v3.124: a palavra vale em qualquer ponto e, sozinha, abre JANELA_ATIVACAO_MS. */
+test("v3.123 — decidirFala: modo palavra (padrão) aceita a palavra, a continuação ou a janela curta", () => {
   const base = { naJanela: false, modo: "palavra" as const };
   assert.equal(decidirFala({ ...base, ativou: true, continua: false }), "aceita");
   assert.equal(decidirFala({ ...base, ativou: false, continua: false }), "sem-palavra");
   /* continuação da frase retida entra sem repetir a palavra */
   assert.equal(decidirFala({ ...base, ativou: false, continua: true }), "aceita");
-  /* na janela nem importa: no modo palavra não existe janela */
-  assert.equal(decidirFala({ ...base, naJanela: true, ativou: false, continua: false }), "sem-palavra");
+  /* v3.124: captura feita dentro da janela curta aberta pela palavra sozinha entra */
+  assert.equal(decidirFala({ ...base, naJanela: true, ativou: false, continua: false }), "aceita");
   assert.equal(JANELA_VOZ_MS, 45_000);
+  assert.equal(JANELA_ATIVACAO_MS, 10_000);
+});
+
+/* v3.124 — a palavra é achada em QUALQUER ponto da frase: o que veio antes é descartado
+   e o que vem depois é o pedido; sem pedido = a palavra sozinha (abre a janela curta). */
+test("v3.124 — localizarAtivacao: acha a palavra em qualquer ponto e devolve só o que vem depois", () => {
+  assert.deepEqual(localizarAtivacao("Nexos, me mostra as vendas de ontem"), { achou: true, pedido: "me mostra as vendas de ontem" });
+  assert.deepEqual(localizarAtivacao("aí Nexos, me mostra as vendas"), { achou: true, pedido: "me mostra as vendas" });
+  assert.deepEqual(localizarAtivacao("né nexos faz isso"), { achou: true, pedido: "faz isso" });
+  assert.deepEqual(localizarAtivacao("ei Nexos"), { achou: true, pedido: "" });
+  assert.deepEqual(localizarAtivacao("Nexos."), { achou: true, pedido: "" });
+  assert.deepEqual(localizarAtivacao("é o nexus que eu quis dizer"), { achou: true, pedido: "que eu quis dizer" });
+  /* "Nexus" e "necos" também valem (o Whisper troca a palavra) */
+  assert.deepEqual(localizarAtivacao("Nexus, quanto é 2 mais 2"), { achou: true, pedido: "quanto é 2 mais 2" });
+  /* não é chamado quando a palavra mora dentro de outra ("anexos", "conexo") nem quando falta pedido */
+  assert.deepEqual(localizarAtivacao("manda os anexos por favor"), { achou: false, pedido: "" });
+  assert.deepEqual(localizarAtivacao("o conexo aqui é outro"), { achou: false, pedido: "" });
+  assert.deepEqual(localizarAtivacao("nada de palavra aqui"), { achou: false, pedido: "" });
 });
 
 test("v3.123 — decidirFala: modo janela (desligado) mantém os 45 s de hoje", () => {

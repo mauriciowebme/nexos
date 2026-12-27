@@ -200,6 +200,8 @@ export function velocidadeDoCusto(custo: unknown): MedicaoEscrita | null {
 
 /* v3.118.0: o relógio da ativação é o do primeiro bloco de voz; o da fila começa no fim. */
 export const JANELA_VOZ_MS = 45_000;
+/* v3.124: no modo palavra, dizer só "Nexos" abre esta janela curta para a frase seguinte. */
+export const JANELA_ATIVACAO_MS = 10_000;
 export const VALIDADE_FALA_MS = 90_000;
 export const JUNTA_FALA_MS = 2_200;
 export type JanelaVoz = { inicio: number; fim: number };
@@ -225,17 +227,35 @@ export function podeContinuarFala(anterior: CapturaVoz, proxima: Pick<CapturaVoz
 }
 
 /** v3.123 — modo de ativação da conversa por voz, escolhido na conta (Configurações):
- *  · "palavra" (padrão): cada frase precisa começar com "Nexos" — não existe janela;
+ *  · "palavra" (padrão): a frase precisa trazer "Nexos" — a palavra sozinha abre uma
+ *    janela curta (JANELA_ATIVACAO_MS) para a frase seguinte;
  *  · "janela": diz "Nexos" e qualquer fala entra pelos 45 s seguintes (o de antes). */
 export type ModoAtivacao = "palavra" | "janela";
 export type DecisaoFala = "aceita" | "sem-palavra" | "janela-fechada";
 
+/** v3.124 — o chamado curto que pode vir antes da palavra ("ei", "oi", "olha"…). */
+const CHAMADO = "(?:(?:ei|hei|oi|ol[áa]|olha|escuta|fala)[\\s\\p{P}]+)?";
+/* A palavra em QUALQUER posição da frase; a borda de trás impede casar dentro de outra
+   palavra ("anexos" não é chamado) e a da frente, quando ela vem colada noutra. */
+const PALAVRA_NEXOS = new RegExp(`(?<![\\p{L}\\p{N}])${CHAMADO}n[ée][ckx]s?[ou]s?(?=$|[\\s\\p{P}])`, "iu");
+
+/** v3.124 — procura a palavra de ativação em qualquer ponto do texto transcrito.
+ *  `pedido` é o que vem DEPOIS da palavra (o que veio antes é descartado); vazio =
+ *  a palavra veio sozinha (ou só com o chamado), e aí quem chama abre a janela curta. */
+export function localizarAtivacao(texto: string): { achou: boolean; pedido: string } {
+  const achado = PALAVRA_NEXOS.exec(texto);
+  if (!achado) return { achou: false, pedido: "" };
+  const pedido = texto.slice(achado.index + achado[0].length).replace(/^[\s\p{P}]+/u, "").trim();
+  return { achou: true, pedido };
+}
+
 /** v3.123 — decide o que fazer com uma fala transcrita (puro, provado em test:conversa).
- *  `continua` = a fala completa uma frase retida (mesma fala): entra sem repetir a palavra. */
+ *  `continua` = a fala completa uma frase retida (mesma fala): entra sem repetir a palavra.
+ *  `naJanela` = a captura começou dentro de uma janela aberta (45 s no modo janela;
+ *  10 s depois de "Nexos" sozinho no modo palavra). */
 export function decidirFala(p: { ativou: boolean; continua: boolean; naJanela: boolean; modo: ModoAtivacao }): DecisaoFala {
-  if (p.ativou || p.continua) return "aceita";
-  if (p.modo === "palavra") return "sem-palavra";
-  return p.naJanela ? "aceita" : "janela-fechada";
+  if (p.ativou || p.continua || p.naJanela) return "aceita";
+  return p.modo === "palavra" ? "sem-palavra" : "janela-fechada";
 }
 
 export type EstadoTarefaVoz = "pendente" | "na_fila" | "rodando" | "terminou" | "falhou" | "cancelado";

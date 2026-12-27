@@ -1,15 +1,16 @@
 import { useEffect, useLayoutEffect, useRef, useState } from "react";
 import { api, ApiErro, qs } from "../services/api";
+import { useToast } from "../components/Toast";
 import { abrirMicrofone, separarFalas } from "../services/voz";
 import {
-  capturaNaJanela, chaveConversa, decidirFala, estadoFechoVoz, falaExpirada, JANELA_VOZ_MS, JUNTA_FALA_MS,
-  podeContinuarFala, retirarVozDaFila, tarefasQueSumiram, textoFechoVoz, VALIDADE_FALA_MS,
-  type CapturaVoz, type EstadoTarefaVoz, type JanelaVoz,
+  capturaNaJanela, chaveConversa, decidirFala, estadoFechoVoz, falaExpirada, JANELA_ATIVACAO_MS, JANELA_VOZ_MS,
+  JUNTA_FALA_MS, localizarAtivacao, podeContinuarFala, retirarVozDaFila, tarefasQueSumiram, textoFechoVoz,
+  VALIDADE_FALA_MS, type CapturaVoz, type EstadoTarefaVoz, type JanelaVoz,
 } from "../lib/conversa";
 import type { FechosDaConversa, MensagemServidor } from "../lib/conversas";
 
-/* v3.123: `voz_palavra_sempre` é o MODO de ativação da conta — true (padrão) = cada frase
-   precisa começar com "Nexos" (sem janela); false = a janela de 45 s de sempre. */
+/* v3.123: `voz_palavra_sempre` é o MODO de ativação da conta — true (padrão) = a frase traz
+   "Nexos" (em qualquer posição; sozinha abre 10 s para a próxima); false = a janela de 45 s. */
 type EstadoVoz = { stt: boolean; tts: boolean; voz_palavra_sempre?: boolean };
 type Escuta = "ociosa" | "abrindo" | "ouvindo" | "pausada" | "retomar";
 type FinalDoTurno = (dados: Record<string, unknown> | null, erro?: string) => void;
@@ -121,9 +122,9 @@ function gravarFlagVoz(conta: string, flag: "ouvir" | "falar", on: boolean) {
 }
 
 /* O Whisper medido no servidor escreveu "Nexus" onde foi dito "Nexos".
-   A ativação aceita nexos, nexus, nexo e necos, com um chamado curto na frente
-   ("ei", "oi", "olha", "escuta", "fala") — como o "Okay Nabu" do Home Assistant. */
-const ATIVACAO = /^(?:(?:ei|hei|oi|ol[áa]|olha|escuta|fala)[\s\p{P}]+)?n[ée][ckx]s?[ou]s?(?=$|[\s\p{P}])[\s\p{P}]*/iu;
+   A palavra (nexos, nexus, nexo, necos, com chamado curto na frente — "ei", "oi", "olha",
+   "escuta", "fala", como o "Okay Nabu" do Home Assistant) é achada em qualquer ponto da
+   frase por `localizarAtivacao` (lib/conversa). */
 const CONECTORES_FINAIS = new Set([
   "de", "da", "do", "das", "dos", "em", "no", "na", "nos", "nas", "para", "pra", "pro",
   "que", "qual", "quais", "quando", "onde", "como", "quem", "por", "com", "sem", "ao",
@@ -138,6 +139,7 @@ export function pareceIncompleta(texto: string): boolean {
 }
 
 export function useModoConversa({ conversaId, escopo, chave, conta, tenant, enviar, aoFechar }: Opcoes) {
+  const { toast } = useToast();
   const temMicrofone = typeof navigator.mediaDevices?.getUserMedia === "function"
     && typeof window.AudioWorkletNode === "function";
   const [vozServidor, setVozServidor] = useState<EstadoVoz | null>(null);
@@ -291,21 +293,31 @@ export function useModoConversa({ conversaId, escopo, chave, conta, tenant, envi
       ].sort((a, b) => a.ordem - b.ordem));
     }
 
-    function avisarDescarte(quantidade: number, motivo: string) {
+    /* v3.124: a nota do painel só aparece com a lista aberta (e a lista fica vazia quando a
+       fala é descartada) — por isso o descarte da ativação também sai como aviso passageiro
+       na tela. `mostrar` é só para o que a pessoa precisa ver ali na hora. */
+    function avisarDescarte(quantidade: number, motivo: string, mostrar = false) {
       if (!quantidade || encerrado) return;
       descartes += quantidade;
       setAvisoFila(`Falas descartadas: ${descartes}. ${motivo}`);
+      if (mostrar) toast(motivo, "neutro", 6000);
     }
 
-    function abrirJanela() {
-      const inicio = performance.now();
-      const fim = inicio + JANELA_VOZ_MS;
+    function abrirJanela(duracao = JANELA_VOZ_MS, inicio = performance.now()) {
+      const fim = inicio + duracao;
       const ultima = janelas.at(-1);
-      if (ultima && inicio <= ultima.fim) ultima.fim = fim;
+      if (ultima && inicio <= ultima.fim) ultima.fim = Math.max(ultima.fim, fim);
       else janelas.push({ inicio, fim });
       window.clearTimeout(prazoJanela);
       setJanelaAberta(true);
-      prazoJanela = window.setTimeout(() => setJanelaAberta(false), JANELA_VOZ_MS);
+      prazoJanela = window.setTimeout(() => setJanelaAberta(false), Math.max(0, fim - performance.now()));
+    }
+
+    /* v3.124: a janela curta da palavra serve UMA frase — consumida, fecha. */
+    function fecharJanela() {
+      window.clearTimeout(prazoJanela);
+      janelas.length = 0;
+      setJanelaAberta(false);
     }
 
     function pausarMicrofone(estado: Escuta) {
@@ -373,30 +385,41 @@ export function useModoConversa({ conversaId, escopo, chave, conta, tenant, envi
       }
       const limpo = fala.texto.trim();
       if (!limpo) return;
-      const ativou = ATIVACAO.test(limpo);
+      /* v3.124 — a palavra vale em QUALQUER ponto da frase: o que vem antes é descartado e
+         o que vem depois é o pedido (`pedido` vazio = a palavra veio sozinha). */
+      const { achou: ativou, pedido } = localizarAtivacao(limpo);
       if (retida && (ativou || !podeContinuarFala(retida, fala))) soltarRetida();
       /* v3.123 — `retida` aqui (sobrevivente à linha de cima) é a CONTINUAÇÃO de uma frase
          ou a mesma fala: entra sem repetir a palavra.
-         · palavra-sempre (padrão): só entra com "Nexos/Nexus" no começo da frase (ou a
-           continuação); não existe janela de tempo.
+         · palavra-sempre (padrão): entra com "Nexos/Nexus" na frase, na continuação ou
+           dentro da janela curta aberta pela palavra sozinha.
          · janela: a janela de 45 s aberta pela última ativação ainda vale na captura. */
       const decisao = decidirFala({
         ativou,
         continua: Boolean(retida),
-        naJanela: fala.naJanela,
+        /* v3.124: a janela pode ter aberto DEPOIS da captura (a palavra sozinha só é
+           aplicada quando a transcrição volta) — então ela vale pelo `inicio` da fala
+           aqui, na hora de decidir, e não só pelo que existia quando o áudio fechou. */
+        naJanela: fala.naJanela || capturaNaJanela(fala.inicio, janelas),
         modo: palavraSempre.current ? "palavra" : "janela",
       });
       if (decisao === "sem-palavra") {
-        avisarDescarte(1, "Diga 'Nexos' no começo da frase.");
+        avisarDescarte(1, "Diga 'Nexos' na frase do pedido.", true);
         return;
       }
       if (decisao === "janela-fechada") {
-        avisarDescarte(1, "A janela fechou. Diga 'Nexos' antes do próximo pedido.");
+        avisarDescarte(1, "A janela fechou. Diga 'Nexos' antes do próximo pedido.", true);
         return;
       }
       if (!palavraSempre.current) abrirJanela();
-      const comando = ativou ? limpo.replace(ATIVACAO, "").trim() : limpo;
-      if (!comando) return;
+      else if (!ativou) fecharJanela();
+      const comando = ativou ? pedido : limpo;
+      if (!comando) {
+        /* a palavra sozinha não é pedido: no modo palavra abre a janela curta a partir do
+           fim da fala (o que foi dito depois dela conta como a próxima frase). */
+        if (palavraSempre.current) abrirJanela(JANELA_ATIVACAO_MS, fala.fim);
+        return;
+      }
       const combinada = retida ? { ...retida, fim: fala.fim, texto: `${retida.texto} ${comando}` } : { ...fala, texto: comando };
       limparRetida();
       if (pareceIncompleta(combinada.texto)) retida = combinada;
@@ -611,7 +634,7 @@ export function useModoConversa({ conversaId, escopo, chave, conta, tenant, envi
         guardarIds(fala.resposta.registro);
       }
       if (escutando && fala.fontes.length && visivel) {
-        abrirJanela();
+        if (!palavraSempre.current) abrirJanela();
         aguardarEco();
       } else {
         iniciarMicrofone();
@@ -660,7 +683,7 @@ export function useModoConversa({ conversaId, escopo, chave, conta, tenant, envi
       guardarResposta(falaAtual.resposta);
       for (const resposta of filaFalas) guardarResposta(resposta);
       filaFalas.length = 0;
-      if (escutando && !falaAtual.fontes.length) abrirJanela();
+      if (escutando && !falaAtual.fontes.length && !palavraSempre.current) abrirJanela();
       encerrarFala(falaAtual, false);
     }
 
@@ -1025,7 +1048,7 @@ export function useModoConversa({ conversaId, escopo, chave, conta, tenant, envi
     }
 
     function retomar() {
-      abrirJanela();
+      if (!palavraSempre.current) abrirJanela();
       consultaVoz.current();
       void abrirOuRetomarMicrofone();
     }
