@@ -694,13 +694,24 @@ export async function consultarFechoVoz(
   const ehFinal = (status: string) => status === "terminou" || status === "falhou" || status === "cancelado";
   const pendentes = rows.filter((r) => !ehFinal(r.status));
   const feitos = rows.filter((r) => ehFinal(r.status));
+  /* v3.122.1: todas as tarefas de voz ainda abertas nesta conversa (rodando ou na fila),
+     fora da janela do cursor. O cliente usa esta lista para soltar id fantasma: tarefa
+     local que o servidor já não tem (linha terminada limpa no boot, aba restaurada) cujo
+     fecho nunca vai chegar. */
+  const abertas = await q<{ id: string }>(
+    `SELECT id FROM chat_tarefas
+     WHERE tenant = $1 AND conversa_id = $2 AND tipo = 'subagente' AND status IN ('rodando', 'na_fila')`,
+    [tenant, opts.conversaId],
+  );
+  const continuam = abertas.rows.map((r) => r.id);
   if (!feitos.length) {
-    return { estado: "aguardando", tarefa_id: pendentes[0]?.id ?? null, texto: null };
+    return { estado: "aguardando", tarefa_id: pendentes[0]?.id ?? null, texto: null, pendentes: continuam };
   }
   const simples = (r: { id: string; status: string; texto: string | null }) => ({
     estado: r.status === "terminou" && r.texto !== null ? "pronto" : "erro",
     tarefa_id: r.id,
     texto: r.texto ?? FALHA_PUBLICACAO,
+    pendentes: continuam,
   });
   if (feitos.length === 1 && !pendentes.length) return simples(feitos[0]);
   /* v3.120.5: duas ou mais na janela (ou uma pronta e outras ainda na fila) — o principal
@@ -708,7 +719,7 @@ export async function consultarFechoVoz(
   const decisao = await decidirJuntarFechos(tenant, Boolean(u.operador), feitos, pendentes);
   if (!decisao.juntar) return simples(feitos[0]);
   if (pendentes.length) {
-    return { estado: "aguardando", tarefa_id: feitos[0].id, texto: null, juntando: true };
+    return { estado: "aguardando", tarefa_id: feitos[0].id, texto: null, juntando: true, pendentes: continuam };
   }
   const resumo = decisao.resumo?.trim();
   if (!resumo) return simples(feitos[0]);
@@ -718,6 +729,7 @@ export async function consultarFechoVoz(
     ids: feitos.map((f) => f.id),
     texto: resumo,
     juntou: true,
+    pendentes: continuam,
   };
 }
 

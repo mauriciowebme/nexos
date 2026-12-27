@@ -226,6 +226,15 @@ export function podeContinuarFala(anterior: CapturaVoz, proxima: Pick<CapturaVoz
 
 export type EstadoTarefaVoz = "pendente" | "na_fila" | "rodando" | "terminou" | "falhou" | "cancelado";
 
+/** v3.122.1 — a lista local de tarefas da voz pode guardar id que o servidor já não tem
+ *  (a linha terminada é limpa no boot; a aba restaurada do sessionStorage devolve o id antigo
+ *  como pendente e o fecho nunca vem). Id que o servidor não lista como pendente, quando o
+ *  fecho não tem nada a entregar, é fantasma — sai da lista em vez de prender o chip. */
+export function tarefasQueSumiram(ids: readonly string[], pendentesServidor: readonly string[]): string[] {
+  const noServidor = new Set(pendentesServidor);
+  return ids.filter((id) => !noServidor.has(id));
+}
+
 export function estadoFechoVoz(estado: "pronto" | "erro", texto: string, cancelamentoAceito = false): EstadoTarefaVoz {
   if (estado === "pronto") return "terminou";
   if (cancelamentoAceito) return "cancelado";

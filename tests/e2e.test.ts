@@ -10913,15 +10913,24 @@ await bloco(t, "v3.6: máquinas por usuário — hub WS, pareamento, run, escopo
       f.check("v3.120.5 A: com a pendente do mesmo trabalho o fecho ESPERA (aguardando, juntando, sem texto)",
         fAguardando.status === 200 && fAguardando.json?.estado === "aguardando" &&
         fAguardando.json?.juntando === true && fAguardando.json?.texto === null, fAguardando.json);
+      f.check("v3.122.1 A: o fecho informa quais tarefas continuam abertas (a segunda na lista)",
+        Array.isArray(fAguardando.json?.pendentes) && fAguardando.json.pendentes.includes(idGrafico) &&
+        !fAguardando.json.pendentes.includes(idPesquisa), fAguardando.json);
       const fA = await aguardarFecho(chave, convA);
       const idsA = Array.isArray(fA.json?.ids) ? [...(fA.json.ids as string[])].sort().join(",") : "";
       f.check("v3.120.5 A: quando a segunda termina sai UM anúncio com o resumo juntado das duas",
         fA.status === 200 && fA.json?.estado === "pronto" && fA.json?.juntou === true &&
         fA.json?.texto === resumoJunto && fA.json?.tarefa_id === idGrafico &&
         idsA === [idPesquisa, idGrafico].sort().join(","), fA.json);
+      f.check("v3.122.1 A: tarefa entregue sai da lista de abertas do fecho",
+        Array.isArray(fA.json?.pendentes) && fA.json.pendentes.length === 0, fA.json);
       const fDepois = await consultarFecho(chave, convA, idGrafico);
       f.check("v3.120.5 A: depois do anúncio juntado o cursor passa pelas duas (não sobra fecho)",
         fDepois.status === 200 && !fDepois.json?.tarefa_id, fDepois.json);
+      /* v3.122.1: é com esta lista vazia que o cliente solta o id fantasma (tarefa local que o
+         servidor já não tem; senão o chip "1 tarefa · Aguardando resultado…" ficava preso). */
+      f.check("v3.122.1 A: sem nada além do cursor, o fecho devolve a lista de abertas vazia",
+        Array.isArray(fDepois.json?.pendentes) && fDepois.json.pendentes.length === 0, fDepois.json);
 
       /* ---- B: pedidos independentes seguem um anúncio por tarefa ---- */
       const b1 = await enviar("Tarefa avulsa A");

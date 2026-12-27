@@ -3,7 +3,7 @@ import { api, ApiErro, qs } from "../services/api";
 import { abrirMicrofone, separarFalas } from "../services/voz";
 import {
   capturaNaJanela, chaveConversa, estadoFechoVoz, falaExpirada, JANELA_VOZ_MS, JUNTA_FALA_MS,
-  podeContinuarFala, retirarVozDaFila, textoFechoVoz, VALIDADE_FALA_MS,
+  podeContinuarFala, retirarVozDaFila, tarefasQueSumiram, textoFechoVoz, VALIDADE_FALA_MS,
   type CapturaVoz, type EstadoTarefaVoz, type JanelaVoz,
 } from "../lib/conversa";
 import type { FechosDaConversa, MensagemServidor } from "../lib/conversas";
@@ -57,6 +57,8 @@ type FechoVoz = {
   ids?: string[];
   juntou?: boolean;
   juntando?: boolean;
+  /** v3.122.1: ids das tarefas de voz ainda rodando/na fila no servidor (todas da conversa) */
+  pendentes?: string[];
 };
 type HistoricoVoz = {
   fechos?: FechosDaConversa;
@@ -691,6 +693,14 @@ export function useModoConversa({ conversaId, escopo, chave, conta, tenant, envi
         }), { signal: pedido.signal });
         if (!vigente()) return;
         if (!fecho.tarefa_id) {
+          /* v3.122.1: o servidor não tem nada a entregar. Tarefa local ainda aberta que ele não
+             lista como pendente é fantasma (linha limpa no boot, id velho restaurado da aba) —
+             sai da lista; senão o chip fica "1 tarefa · Aguardando resultado…" para sempre. */
+          if (fecho.estado === "aguardando" && fecho.pendentes) {
+            const abertas = Array.from(atual.tarefas.values()).filter(ehPendente).map((t) => t.id);
+            for (const sumida of tarefasQueSumiram(abertas, fecho.pendentes)) atual.tarefas.delete(sumida);
+            if (abertas.length) guardarIds(atual);
+          }
           if (atual.cursor && atual.relerCursor) {
             atual.cursor = null;
             atual.relerCursor = false;
@@ -724,6 +734,12 @@ export function useModoConversa({ conversaId, escopo, chave, conta, tenant, envi
             ? texto
             : textoFechoVoz(tarefa.estado, texto, mensagem?.texto ?? texto, nomes);
           tarefa.anunciar = vozAtiva;
+          /* v3.122.1: sem o Falar ligado ninguém vai falar este resultado — não guarda o id
+             para a próxima carga da aba (era assim que um id terminado renascia "pendente"). */
+          if (!vozAtiva && tarefa.guardarNaAba) {
+            tarefa.guardarNaAba = false;
+            guardarIds(atual);
+          }
           chat.current.aoFechar(id);
         }
         /* v3.120.5: no anúncio juntado (o principal decidiu falar vários resultados juntos),

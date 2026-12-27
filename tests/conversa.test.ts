@@ -13,7 +13,7 @@ import assert from "node:assert/strict";
 import {
   chaveConversa, definirConversa, enviar, estado, pedirParada, reativar, registrarTarefa, repetirUltima, semear, tarefaViva,
   capturaNaJanela, estadoFechoVoz, falaExpirada, JANELA_VOZ_MS, JUNTA_FALA_MS,
-  podeContinuarFala, retirarVozDaFila, textoFechoVoz, VALIDADE_FALA_MS, type Transportar,
+  podeContinuarFala, retirarVozDaFila, tarefasQueSumiram, textoFechoVoz, VALIDADE_FALA_MS, type Transportar,
 } from "../frontend/src/lib/conversa";
 import type { EventoTransporte, SegmentoRastro } from "../frontend/src/lib/conversa";
 
@@ -291,4 +291,14 @@ test("v3.119.3 — religar no meio do turno devolve o rastro já feito (snapshot
   assert.equal(rastro.length, 3, "a trilha religada traz os 3 passos já feitos");
   assert.equal(rastro[0].tipo, "pensamento");
   assert.equal(rastro[2].tipo, "ferramenta");
+});
+
+/* v3.122.1 — o chip "1 tarefa" ficava preso quando o id da tarefa já não existia no servidor:
+   a linha terminada sai no boot e a aba restaurada do sessionStorage devolve o id como pendente;
+   o fecho nunca chega. A lista de pendentes do servidor decide quem ainda existe. */
+test("v3.122.1 — a tarefa que o servidor não lista mais como pendente é fantasma e sai da lista", () => {
+  assert.deepEqual(tarefasQueSumiram(["a", "b"], ["b", "c"]), ["a"], "só o id que o servidor não tem");
+  assert.deepEqual(tarefasQueSumiram(["a", "b"], ["a", "b"]), [], "tudo pendente no servidor = nada some");
+  assert.deepEqual(tarefasQueSumiram(["a"], []), ["a"], "conversa sem tarefa aberta: o id local é fantasma");
+  assert.deepEqual(tarefasQueSumiram([], ["a"]), [], "lista local vazia não inventa nada");
 });
