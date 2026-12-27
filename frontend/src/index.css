@@ -1370,17 +1370,21 @@
   .chat-estado {
     @apply flex flex-wrap items-center gap-x-2 gap-y-1;
   }
-  .chat-chip {
+  /* v3.122.2 — o chip do rodapé nasce com nome PRÓPRIO (.chat-pilula). Tinha sido batizado
+     .chat-chip, que já desenha os cartões da tela inicial (bloco mais abaixo): o `h-8` daqui
+     passava por cima e espremia os quatro cartões em 32 px, com o texto vazando por cima da
+     legenda. Mesma lição do v3.84 (.chat-ctx) — um nome por desenho. */
+  .chat-pilula {
     @apply flex h-8 cursor-pointer items-center gap-1.5 rounded-lg border border-borda bg-sup2
       pl-2 pr-2.5 text-[12px] font-medium text-txt2 hover:border-bordaforte hover:bg-sup3;
   }
-  .chat-chip.aberto {
+  .chat-pilula.aberto {
     @apply border-[rgba(108,182,255,.55)] bg-sup3 text-txt;
   }
-  .chat-chip-seta {
+  .chat-pilula-seta {
     @apply text-[10px] text-txt3;
   }
-  .chat-chip-spin {
+  .chat-pilula-spin {
     @apply text-azul;
     animation: chat-girar 1.1s linear infinite;
   }

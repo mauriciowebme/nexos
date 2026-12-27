@@ -1718,8 +1718,8 @@ export function Chat({
               /* v3.22 (preview aprovado): estado vazio — boas-vindas + 4 exemplos clicáveis.
                  O clique cai o texto no campo e foca. Textos literais da maquete aprovada. */
               <div className="chat-vazio" id="chatVazio">
-                <p className="chat-vazio-titulo">"Boa. Sua memória está aqui."</p>
-                <p className="chat-vazio-sub">"Pergunte com suas palavras, ou comece por uma destas:"</p>
+                <p className="chat-vazio-titulo">Boa. Sua memória está aqui.</p>
+                <p className="chat-vazio-sub">Pergunte com suas palavras, ou comece por uma destas:</p>
                 <div className="chat-chips">
                   {cartoes.map((ex) => (
                     <button
@@ -2234,7 +2234,7 @@ export function Chat({
               {/* v3.18 (T022) · v3.119.1: ditado por voz com rótulo na tela — verdinho quando ativo, igual aos vizinhos */}
               <button
                 id="chatMic"
-                className={"chat-acao-icone !flex !w-auto gap-1.5 px-2 text-xs" + (ditando ? " chat-mic-vivo !bg-[color:var(--verde-suave)]" : "")}
+                className={"chat-acao-icone !flex !w-auto whitespace-nowrap gap-1 px-1.5 text-[11.5px]" + (ditando ? " chat-mic-vivo !bg-[color:var(--verde-suave)]" : "")}
                 title={ditando ? "parar de ditar" : "ditar a pergunta (voz)"}
                 aria-label="ditar"
                 aria-pressed={ditando}
@@ -2245,15 +2245,17 @@ export function Chat({
                   <rect x="9" y="3" width="6" height="11" rx="3" />
                   <path d="M5 11a7 7 0 0 0 14 0M12 18v3" />
                 </svg>
-                Ditar por voz
+                Ditar
               </button>
-              {/* v3.119.0: dois interruptores — Ouvir sempre (microfone: você fala, ele escuta) e
-                  Falar sempre (a voz dele: fala o resumo de toda tarefa, até das digitadas).
-                  v3.119.1: rótulos com "sempre" e o verde de ativo igual aos outros (ordem do dono). */}
+              {/* v3.119.0: dois interruptores — Ouvir (microfone: você fala, ele escuta) e
+                  Falar (a voz dele: fala o resumo de toda tarefa, até das digitadas), verde de
+                  ativo igual aos outros. v3.122.2: rótulos curtos e "não quebra linha" — com
+                  "Ditar por voz / Ouvir sempre / Falar sempre" a linha de apoio (396 px) espremia
+                  os três em duas linhas; o texto completo ficou no title. */}
               <button
                 type="button"
                 id="chatVozOuvir"
-                className={`chat-acao-icone !flex !w-auto gap-1.5 px-2 text-xs disabled:cursor-default disabled:opacity-50 ${modoConversa.ouvindo ? "!bg-[color:var(--verde-suave)] !text-verde" : ""}`}
+                className={`chat-acao-icone !flex !w-auto whitespace-nowrap gap-1 px-1.5 text-[11.5px] disabled:cursor-default disabled:opacity-50 ${modoConversa.ouvindo ? "!bg-[color:var(--verde-suave)] !text-verde" : ""}`}
                 title={modoConversa.aviso || (modoConversa.ouvindo ? "Desligar a escuta" : "Ouvir sempre — você fala, ele escuta")}
                 aria-pressed={modoConversa.ouvindo}
                 disabled={ditando || (!modoConversa.disponivel && !modoConversa.ouvindo)}
@@ -2264,12 +2266,12 @@ export function Chat({
                   <rect x="9" y="3" width="6" height="12" rx="3" />
                   <path d="M5 10v2a7 7 0 0 0 14 0v-2M12 19v3" />
                 </svg>
-                Ouvir sempre
+                Ouvir
               </button>
               <button
                 type="button"
                 id="chatVozFalar"
-                className={`chat-acao-icone !flex !w-auto gap-1.5 px-2 text-xs disabled:cursor-default disabled:opacity-50 ${modoConversa.falando ? "!bg-[color:var(--verde-suave)] !text-verde" : ""}`}
+                className={`chat-acao-icone !flex !w-auto whitespace-nowrap gap-1 px-1.5 text-[11.5px] disabled:cursor-default disabled:opacity-50 ${modoConversa.falando ? "!bg-[color:var(--verde-suave)] !text-verde" : ""}`}
                 title={modoConversa.falando ? "Desligar a voz dele" : "Falar sempre — ele fala o resumo das tarefas"}
                 aria-pressed={modoConversa.falando}
                 disabled={!modoConversa.disponivelFalar && !modoConversa.falando}
@@ -2280,7 +2282,7 @@ export function Chat({
                   <path d="M11 5 6 9H3v6h3l5 4V5z" />
                   <path d="M15.5 8.5a5 5 0 0 1 0 7" />
                 </svg>
-                Falar sempre
+                Falar
               </button>
               {editando !== null && (
                 <button className="btn btn-mini" title="cancelar a edição (Esc)" onClick={cancelarEdicao}>
@@ -2334,17 +2336,18 @@ export function Chat({
                 </div>
               )}
               <div className="chat-estado">
+                {/* v3.122.2: classe própria (.chat-pilula) — .chat-chip é o cartão da tela inicial */}
                 {itensFila > 0 && (
-                  <button type="button" className={"chat-chip" + (verTarefas ? " aberto" : "")}
+                  <button type="button" className={"chat-pilula" + (verTarefas ? " aberto" : "")}
                     aria-expanded={verTarefas} aria-controls="chatPainelTarefas" data-testid="chatChipTarefas"
                     title={verTarefas ? "fechar a lista de tarefas" : "ver as tarefas em andamento"}
                     onClick={() => setVerTarefas((v) => !v)}>
-                    <svg className="chat-chip-spin" width="14" height="14" viewBox="0 0 16 16" aria-hidden="true">
+                    <svg className="chat-pilula-spin" width="14" height="14" viewBox="0 0 16 16" aria-hidden="true">
                       <circle cx="8" cy="8" r="6" fill="none" stroke="#1c2330" strokeWidth="2.2" />
                       <circle cx="8" cy="8" r="6" fill="none" stroke="currentColor" strokeWidth="2.2" strokeLinecap="round" strokeDasharray="9.42 37.7" transform="rotate(-90 8 8)" />
                     </svg>
                     <span>{rotuloTarefas}</span>
-                    <span className="chat-chip-seta">{verTarefas ? "▾" : "▴"}</span>
+                    <span className="chat-pilula-seta">{verTarefas ? "▾" : "▴"}</span>
                   </button>
                 )}
                 {linhaVoz && (
