@@ -36,6 +36,17 @@ TTS_MOTOR = os.environ.get("NEXOS_TTS_MOTOR", "edge")
 TTS_VOZ = os.environ.get("NEXOS_TTS_VOZ", "pt-BR-AntonioNeural")
 PIPER_MODELO = Path(os.environ.get("NEXOS_TTS_PIPER_MODELO", "/app/models-piper/pt_BR-cadu-medium.onnx"))
 
+# Voz pelo serviço central (voice-server): ele já decide online -> offline (Google -> Whisper,
+# Edge -> Kokoro) num endereço só. Definido, vira o PRIMEIRO caminho; rede fora, prazo estourado
+# ou HTTP de erro caem na cadeia antiga desta máquina (Google direto -> whisper / edge -> piper).
+# Vazio = comportamento antigo, idêntico. O motor "fake" (suíte) nunca toca a rede.
+def _gateway_base() -> str:
+    return (os.environ.get("NEXOS_VOZ_GATEWAY", "") or "").rstrip("/")
+
+
+GATEWAY_PRAZO_STT = float(os.environ.get("NEXOS_VOZ_GATEWAY_PRAZO_STT", "50"))
+GATEWAY_PRAZO_TTS = float(os.environ.get("NEXOS_VOZ_GATEWAY_PRAZO_TTS", "20"))
+
 _whisper = None
 _piper = None
 _trava_whisper = threading.Lock()
@@ -63,20 +74,34 @@ def _tem_piper() -> bool:
     )
 
 
+def gateway_ativo() -> bool:
+    return bool(_gateway_base())
+
+
 def stt_disponivel() -> bool:
     # O health só confere a instalação. O primeiro áudio falado carrega o modelo.
+    # Com gateway central definido, a disponibilidade vem dele — os arquivos locais
+    # são só a reserva e nunca precisam ter sido baixados nesta máquina.
     return ATIVA and (
         STT_MOTOR == "fake"
         or (
             STT_MOTOR == "whisper"
-            and importlib.util.find_spec("faster_whisper") is not None
-            and all((STT_MODELO / nome).is_file() for nome in ("model.bin", "config.json", "tokenizer.json"))
+            and (
+                gateway_ativo()
+                or (
+                    importlib.util.find_spec("faster_whisper") is not None
+                    and all((STT_MODELO / nome).is_file() for nome in ("model.bin", "config.json", "tokenizer.json"))
+                )
+            )
         )
     )
 
 
 def tts_disponivel() -> bool:
-    return ATIVA and (TTS_MOTOR == "fake" or (TTS_MOTOR == "edge" and (_tem_edge() or _tem_piper())))
+    return ATIVA and (
+        TTS_MOTOR == "fake"
+        or (TTS_MOTOR == "edge" and (gateway_ativo() or _tem_edge() or _tem_piper()))
+    )
 
 
 def _amostras(wav: bytes) -> np.ndarray:
@@ -128,6 +153,55 @@ def _flac(amostras: np.ndarray) -> bytes:
     return saida.getvalue()
 
 
+def _multipart(nome: str, dados: bytes, campos: dict) -> tuple[bytes, str]:
+    """Corpo multipart/form-data no formato OpenAI que o gateway central de voz aceita."""
+    fronteira = f"----nexos{os.getpid()}"
+    partes = [
+        f"--{fronteira}\r\nContent-Disposition: form-data; name=\"{chave}\"\r\n\r\n{valor}\r\n".encode()
+        for chave, valor in campos.items()
+    ]
+    partes.append(
+        (
+            f"--{fronteira}\r\nContent-Disposition: form-data; name=\"file\"; filename=\"{nome}\"\r\n"
+            "Content-Type: audio/wav\r\n\r\n"
+        ).encode()
+        + dados
+        + b"\r\n"
+    )
+    partes.append(f"--{fronteira}--\r\n".encode())
+    return b"".join(partes), f"multipart/form-data; boundary={fronteira}"
+
+
+def _transcrever_gateway(wav: bytes) -> str:
+    """Ouve no serviço central de voz (ele decide online -> offline). Erro sobe p/ reserva."""
+    corpo, tipo = _multipart("audio.wav", wav, {"language": "pt", "prompt": "Nexos."})
+    pedido = urllib.request.Request(
+        f"{_gateway_base()}/v1/audio/transcriptions",
+        data=corpo,
+        headers={"Content-Type": tipo},
+        method="POST",
+    )
+    with urllib.request.urlopen(pedido, timeout=GATEWAY_PRAZO_STT) as resposta:
+        dados = json.loads(resposta.read().decode("utf-8", "replace") or "{}")
+    return str(dados.get("text") or "").strip()
+
+
+def _falar_gateway(texto: str, voz: str | None) -> bytes:
+    """Fala pelo serviço central: MP3 da Microsoft, com Kokoro de reserva lá dentro."""
+    corpo = json.dumps({"input": texto, "voice": voz or TTS_VOZ, "response_format": "mp3"}).encode()
+    pedido = urllib.request.Request(
+        f"{_gateway_base()}/v1/audio/speech",
+        data=corpo,
+        headers={"Content-Type": "application/json"},
+        method="POST",
+    )
+    with urllib.request.urlopen(pedido, timeout=GATEWAY_PRAZO_TTS) as resposta:
+        audio = resposta.read()
+    if not audio:
+        raise RuntimeError("o serviço central devolveu áudio vazio")
+    return audio
+
+
 def _transcrever_google(amostras: np.ndarray) -> str:
     """Endpoint de fala do Chrome (online, sem chave própria). Vazio = nada reconhecido."""
     flac = _flac(amostras)
@@ -163,6 +237,13 @@ def transcrever(wav: bytes) -> str:
     if not stt_disponivel():
         raise VozIndisponivel("voz do servidor desligada" if not ATIVA else "transcrição indisponível no servidor")
     audio = _amostras(wav)
+    # Gateway central primeiro: ele já tenta Google e cai no Whisper de lá. Vazio vindo dele é
+    # silêncio reconhecido (os dois motores da casa nada ouviram) — devolve vazio, sem repetir.
+    if _gateway_base():
+        try:
+            return _transcrever_gateway(wav)
+        except Exception:
+            pass  # gateway fora do ar / prazo: a reserva é a cadeia desta máquina
     if STT_MOTOR == "fake":
         # Só para a suíte. O WAV passa pela mesma validação antes da resposta fixa.
         return os.environ.get("NEXOS_STT_FAKE_TEXTO", "Nexos, oi teste.")
@@ -245,6 +326,16 @@ def falar(texto: str, voz: str | None) -> tuple[bytes, str]:
     texto = _limpar_texto(texto)
     if not texto:
         raise AudioInvalido("envie um texto para falar")
+    if TTS_MOTOR == "fake" and not _gateway_base():
+        return _fala_fake(), "audio/wav"
+
+    # Gateway central primeiro: ele tenta a Microsoft e cai no Kokoro de lá. Falhou (fora do ar,
+    # prazo), a reserva é a cadeia local desta máquina (com o fake da suíte no fim da fila).
+    if _gateway_base():
+        try:
+            return _falar_gateway(texto, voz), "audio/mpeg"
+        except Exception:
+            pass
     if TTS_MOTOR == "fake":
         return _fala_fake(), "audio/wav"
 

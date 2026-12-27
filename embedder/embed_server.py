@@ -71,6 +71,12 @@ class TtsBody(BaseModel):
     voz: str | None = None
 
 
+class GatewayVozBody(BaseModel):
+    # URL do serviço central de voz (ex.: https://voice.techupsistemas.com). "" desliga e
+    # o embedder volta à cadeia local. Vale a partir da próxima chamada, sem reiniciar.
+    url: str = Field(max_length=200)
+
+
 @app.get("/health")
 def health():
     return {
@@ -79,7 +85,11 @@ def health():
         "modelo": MODEL_NAME,
         "ocr": motor_ocr.disponivel(),
         "ocr_motor": motor_ocr.ENGINE_NOME,
-        "voz": {"stt": motor_audio.stt_disponivel(), "tts": motor_audio.tts_disponivel()},
+        "voz": {
+            "stt": motor_audio.stt_disponivel(),
+            "tts": motor_audio.tts_disponivel(),
+            "gateway": motor_audio.gateway_ativo(),
+        },
     }
 
 
@@ -140,6 +150,24 @@ def tts_endpoint(body: TtsBody):
         "mime": mime,
         "ms": int((time.monotonic() - t0) * 1000),
     }
+
+
+@app.post("/voz/gateway")
+def gateway_voz_endpoint(body: GatewayVozBody):
+    """Liga/desliga o serviço central de voz em quente (rodando, sem redeploy)."""
+    url = (body.url or "").strip().rstrip("/")
+    if url and not url.startswith("https://"):
+        # http só faz sentido dentro da rede do teste (fake gateway no host do Docker)
+        privado = url.startswith("http://") and any(
+            url.startswith(p) for p in ("http://localhost", "http://127.", "http://10.", "http://192.168.", "http://172.")
+        )
+        if not privado:
+            raise HTTPException(status_code=422, detail="a URL do gateway deve começar com https://")
+    if url:
+        os.environ["NEXOS_VOZ_GATEWAY"] = url
+    else:
+        os.environ.pop("NEXOS_VOZ_GATEWAY", None)
+    return {"gateway": url or None, "stt": motor_audio.stt_disponivel(), "tts": motor_audio.tts_disponivel()}
 
 
 @app.on_event("startup")

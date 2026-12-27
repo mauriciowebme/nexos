@@ -10,7 +10,6 @@ Execução de qualquer T### exige OK explícito do Mauricio.
 ## Tarefas em aberto
 
 - **T075 — Voz pelo fone: agente que conversa + subagente que executa (o "Jarvis" do Nexos):** cartão no fim do arquivo, `✅ Publicado na v3.104.0 (20/12)` — falta a prova no celular real com o fone BT.
-- **T076 — Segredo detectado no repo público (secret scanning do GitHub): a chave do ditado do Chromium em `embedder/audio.py`:** cartão no fim do arquivo, `📋 Aguardando OK` (21/12) — decisão D1 do dono: marcar false-positive no GitHub (✅ recomendado) ou tirar o default do código.
 - **T088 — Falar com o subagente no meio do trabalho (o principal corrige ou acrescenta sem cancelar):** cartão no fim do arquivo, `📋 Aguardando OK` (21/12) — decisão D1 do dono: fala só para tarefa rodando (✅ recomendado) ou também para pedido na fila.
 - Fora essas, nenhuma outra tarefa aberta. A fila T### foi zerada com a **3.100.0**; o que concluiu vive no `git log`.
 
@@ -19,7 +18,6 @@ Execução de qualquer T### exige OK explícito do Mauricio.
 | T### | Nome | Módulo | Prioridade | Status | Link |
 |---|---|---|---|---|---|
 | T075 | Voz pelo fone: agente que conversa + subagente que executa | chat + voz + tarefas | 🟡 Média | ✅ Publicado na v3.104.0 (20/12) — falta a prova no celular | [#t075](#t075) |
-| T076 | Segredo detectado no repo público: a chave do ditado do Chromium em `embedder/audio.py` | GitHub + embedder | 🔵 Baixa | 📋 Aguardando OK (decisão D1) | [#t076](#t076) |
 | T088 | Falar com o subagente no meio do trabalho (o principal corrige ou acrescenta sem cancelar) | chat + tarefas (subagente) | 🟡 Média | 📋 Aguardando OK | [#t088](#t088) |
 
 ## Correções já no ar
@@ -65,22 +63,6 @@ Execução de qualquer T### exige OK explícito do Mauricio.
 | **Resultado fila (20/12)** | `npm run build` ok; `npx tsc -p tsconfig.tests.json --noEmit` ok; no container de teste: bloco `v3.103` 35 OK (com as checagens de fila: 2º pedido enfileira, 1º solta → fecho e a 2ª roda, 2º solta → fecho), `v3.104` 9 OK, `v3.3` 17 OK, `v3.97` 8 OK — `fail 0`. Não medido: reinício de verdade com fila (só compilação do caminho de retomada). |
 | **Publicado (20/12)** | Push `4aba4ad..23085fc`, deployment `done` 13:14:28Z, container novo 13:14:26Z; `/sistema` = `versao 3.104.0`, `/voz/estado` = `stt:true, tts:true`; `/chat/voz/fecho?conversa_id=abc` = 422 e id inexistente = 404; bundle `index-C-CeiZu9.js` 371.921 bytes com `Modo conversa`/`Ouvindo…`/`Transcrevendo…`. Bateria 70 blocos / 71 testes / 1193 checagens / `fail 0` (duas metades). Não medido: celular real com o fone BT. |
 | **Publicado v3.105 (20/12)** | Push `ba19301..062115e`, deployment `done` 16:35:28Z, container novo 16:35:26Z; /sistema = 3.105.0, /voz/estado = stt:true, tts:true; bundle `index-ley2bHBr.js` 374.994 bytes com "Pode falar sem dizer" e "Comece com" (1× cada). Falta a prova no celular real com o fone BT. |
-
----
-
-<a id="t076"></a>
-### T076 — Segredo detectado no repo público (secret scanning do GitHub): a chave do ditado do Chromium em `embedder/audio.py`
-
-| Campo | Conteúdo |
-|---|---|
-| **Módulo** | repo GitHub (`mauriciowebme/nexos`, PÚBLICO) + `embedder/audio.py` |
-| **Prioridade** | 🔵 Baixa — arrumação de alerta do repo; sem impacto no produto e sem risco de cobrança. |
-| **Status** | 📋 Aguardando OK (21/12) — analisado e medido; falta a decisão D1 do dono. |
-| **Pedido** | 21/12, do email do GitHub: *"GitHub — segredo detectado em mauriciowebme/nexos: alerta pedindo pra revogar/rotacionar. o que é isso?"*. Investigado: é o alerta #1 (`google_api_key`) do secret scanning, **aberto**, no repo público; a chave está em `embedder/audio.py` linha 30 (commit `fd451d9d`). A `AIzaSy…WBgw` é a chave **pública do ditado do Chromium/Chrome** (idêntica em qualquer instalação; default da biblioteca pública `speech_recognition`) — **não é segredo do Mauricio**, não há o que rotacionar; o scanner marcou porque é chave real e válida ("valid secret"), compartilhada. Fecho do dono: *"ta então anota isso como uma pendência no roadmap no nexos"*. |
-| **Antes (medido 21/12)** | Alerta #1 `google_api_key` ABERTO no repo público; chave default embutida em `embedder/audio.py:30` (o próprio comentário do código diz "não é segredo da casa"); o código já suporta a env var `NEXOS_STT_GOOGLE_KEY`. Risco pro dono: ~zero (a chave não é dele). Fragilidade real: é chave de build do Chromium, sem cota, que o Google pode revogar — se o STT online parar, o código já cai no whisper local. |
-| **Como deve ficar** | O alerta fechado. O caminho (D1) decide como. |
-| **Decisão pendente** | **D1 — como fechar:** (a) marcar o alerta como resolvido/false-positive no GitHub — ✅ **Recomendado**: a chave não é do dono, não há o que rotacionar, zero mudança de código; (b) tirar o default de `embedder/audio.py` e deixar só `NEXOS_STT_GOOGLE_KEY` — o scanner para de marcar, mas o STT online passa a depender de key por env var (o fallback pro whisper local já existe). |
-| **Prova exigida na execução** | Após a ação escolhida: a página de alertas do repo no GitHub sem alerta aberto; no caminho (b), o STT online transcrevendo com a env var definida (medido) e caindo no whisper local sem ela. |
 
 ---
 

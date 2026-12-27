@@ -70,6 +70,9 @@ services:
       NEXOS_DECAY_DIAS: ${NEXOS_DECAY_DIAS:-${MINIRAG_DECAY_DIAS:-30}}
       NEXOS_DECAY_MIN_ACESSOS: ${NEXOS_DECAY_MIN_ACESSOS:-${MINIRAG_DECAY_MIN_ACESSOS:-2}}
       NEXOS_DECAY_INTERVALO_MINUTOS: ${NEXOS_DECAY_INTERVALO_MINUTOS:-${MINIRAG_DECAY_INTERVALO_MINUTOS:-60}}
+      # v3.122: serviço central de voz (voice-server). Vazio = cadeia antiga desta máquina.
+      # Definido, ouvir/falar passam primeiro pelo gateway; falhou, a reserva é a local.
+      NEXOS_VOZ_GATEWAY: ${NEXOS_VOZ_GATEWAY:-}
       NEXOS_USERS: ${NEXOS_USERS:-${MINIRAG_USERS:-}}
       # v2: embedder Python roda DENTRO deste container, em 127.0.0.1:8001
       # (filho do Node). "externo" só para desenvolvimento fora do Docker.

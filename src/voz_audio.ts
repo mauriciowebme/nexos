@@ -54,6 +54,24 @@ export async function transcreverAudio(buf: Buffer): Promise<string> {
   return texto;
 }
 
+/** Liga/desliga o serviço central de voz no embedder (quente, sem reiniciar). */
+export async function definirGatewayVoz(
+  url: string,
+): Promise<{ gateway: string | null; stt: boolean; tts: boolean }> {
+  let resposta: Response;
+  let dados: { gateway?: string | null; stt?: boolean; tts?: boolean; detail?: string };
+  try {
+    resposta = await postEmbedder("/voz/gateway", { url }, 10_000);
+    dados = await resposta.json();
+  } catch {
+    throw erro503("voz do servidor indisponível durante o ajuste do gateway");
+  }
+  if (resposta.status === 422) throw erro422(dados?.detail ?? "URL inválida para o gateway de voz");
+  if (!resposta.ok) throw erro503(dados?.detail ?? "voz do servidor indisponível");
+  estado = { stt: dados.stt === true, tts: dados.tts === true };
+  return { gateway: dados.gateway ?? null, stt: estado.stt, tts: estado.tts };
+}
+
 export async function falarTexto(texto: string): Promise<{ audio: Buffer; mime: string }> {
   const { audio_base64, mime } = await chamar<RespostaFala>("tts", { texto });
   return { audio: Buffer.from(audio_base64, "base64"), mime };

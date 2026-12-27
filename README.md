@@ -433,6 +433,25 @@ suíte isolada, com os seletores definidos em `docker-compose.test.yml`.
 O modelo do Whisper assado na imagem é o `small` (medido nesta VPS: 4,4 s numa
 fala de 3,2 s, contra 22 s do `large-v3-turbo`); a dica de transcrição grafa "Nexos".
 
+### v3.122 — voz pelo serviço central (gateway), com a cadeia local de reserva
+
+`NEXOS_VOZ_GATEWAY` (ex.: `https://voice.techupsistemas.com`) coloca o serviço central
+de voz na frente. Definido, ouvir e falar chamam primeiro o gateway, que já decide
+dentro dele: Google → Whisper no ouvir, Microsoft (Edge) → Kokoro no falar. Vazio, o
+comportamento é exatamente o antigo. O gateway é OpenAI-compatível (`/v1/audio/transcriptions`,
+`/v1/audio/speech`), então o mesmo endereço serve outros projetos sem código novo.
+
+Se o gateway falhar (fora do ar, prazo estourado, HTTP de erro), a chamada cai na cadeia
+antiga desta máquina — Google direto → Whisper local no ouvir, Edge → Piper local no
+falar. Assim, a voz do Nexos não depende do serviço central estar vivo.
+
+Prazos: 50 s no ouvir e 20 s no falar (`NEXOS_VOZ_GATEWAY_PRAZO_STT` /
+`..._PRAZO_TTS`), sempre abaixo dos 120 s / 60 s que o Node espera.
+
+`POST /voz/gateway` `{ url }` liga ou desliga o gateway **em quente**, sem redeploy
+(`url: ""` desliga; exige chave de operador). `GET /health` do embedder passa a mostrar
+`voz.gateway`. O motor `fake` da suíte continua sem tocar a rede quando não há gateway.
+
 ### v3.109 — texto e voz no mesmo agente (principal + subagente + fila)
 
 Todo turno do chat — digitado ou por voz — roda o agente **principal**. Ele não recebe

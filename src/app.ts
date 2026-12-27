@@ -41,7 +41,7 @@ import { HttpError, iso , erro422, erro404 } from "./errors";
 import { authenticate, ipCliente } from "./auth";
 import { embedderDim, embedderDisponivel } from "./embed";
 import { ocrDisponivel } from "./ocr";
-import { detectarVoz, falarTexto, LIMITE_AUDIO_VOZ, LIMITE_BASE64_VOZ, LIMITE_TEXTO_VOZ, transcreverAudio } from "./voz_audio";
+import { detectarVoz, definirGatewayVoz, falarTexto, LIMITE_AUDIO_VOZ, LIMITE_BASE64_VOZ, LIMITE_TEXTO_VOZ, transcreverAudio } from "./voz_audio";
 import { enqueueIngest, IngestBody } from "./ingest";
 import { runDecay } from "./decay";
 import { faxina } from "./faxina";
@@ -254,6 +254,7 @@ export function criarApp(): FastifyInstance {
     "/voz/transcrever": "voz_transcrever",
     "/voz/falar": "voz_falar",
     "/voz/estado": "voz_estado",
+    "/voz/gateway": "voz_gateway",
     "/search": "search",
     "/ingest": "ingest",
     "/arquivos": "arquivos",
@@ -1444,6 +1445,18 @@ function escopo(u: Usuario, req: { query?: unknown; body?: unknown }): Usuario {
     if (!texto.trim()) throw erro422("envie um texto para falar");
     const { audio, mime } = await falarTexto(texto);
     return { audio_base64: audio.toString("base64"), mime };
+  });
+
+  /** v3.122: liga/desliga o serviço central de voz no embedder, em quente. Só operador:
+   *  mexe em toda a voz do servidor (o comum não tem por que desligar o áudio da casa). */
+  app.post("/voz/gateway", {
+    onRequest: async (req) => { usuario(req); },
+  }, async (req) => {
+    const u = usuario(req);
+    if (!u.operador) throw new HttpError(403, "só o operador mexe no gateway de voz");
+    const b = corpo(req);
+    const url = vString(b.url, "url", { max: 200, def: "" });
+    return definirGatewayVoz(url);
   });
 
   /** v3.3: tarefa de chat que roda no servidor — grava a linha `rodando`, dispara o

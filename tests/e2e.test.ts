@@ -9330,6 +9330,81 @@ await bloco(t, "v3.6: máquinas por usuário — hub WS, pareamento, run, escopo
     f.fechar(blocoVozServidor);
   });
 
+  /* v3.122 (dono, 26/12): voz pelo serviço central (voice-server) — o embedder chama o gateway
+     primeiro e a cadeia antiga (Google direto / whisper / edge / piper) fica de reserva.
+     Gateway falso DENTRO do container (127.0.0.1:9912), como o provider falso do chat. */
+  const blocoVozGateway = "v3.122: voz pelo gateway central — prioridade, reserva e liga/desliga";
+  await bloco(t, blocoVozGateway, async () => {
+    const f = fiscal();
+    const CONTAINER = process.env.CONTAINER ?? "";
+    if (!CONTAINER) { console.log("   pulado v3.122: precisa de CONTAINER (gateway falso dentro do container)"); return; }
+    const wav = (amostras: number) => {
+      const pcm = Buffer.alloc(44 + amostras * 2);
+      pcm.write("RIFF", 0);
+      pcm.writeUInt32LE(pcm.length - 8, 4);
+      pcm.write("WAVEfmt ", 8);
+      pcm.writeUInt32LE(16, 16);
+      pcm.writeUInt16LE(1, 20); // PCM
+      pcm.writeUInt16LE(1, 22); // mono
+      pcm.writeUInt32LE(16000, 24);
+      pcm.writeUInt32LE(32000, 28);
+      pcm.writeUInt16LE(2, 32);
+      pcm.writeUInt16LE(16, 34);
+      pcm.write("data", 36);
+      pcm.writeUInt32LE(amostras * 2, 40);
+      // sinal audível (senão o embedder devolve "" antes de sair para a rede)
+      for (let i = 0; i < amostras; i++) pcm.writeInt16LE(Math.round(6000 * Math.sin((i / 32) * 2 * Math.PI)), 44 + i * 2);
+      return pcm.toString("base64");
+    };
+    const codigo = [
+      "const http=require('http');",
+      "const s=http.createServer((req,res)=>{let b='';req.on('data',c=>b+=c);req.on('end',()=>{",
+      "if(req.url.includes('transcriptions')){res.setHeader('content-type','application/json');",
+      "res.end(JSON.stringify({text:'Marcador do gateway central [suite-vozgw].'}));}else{",
+      "res.setHeader('content-type','audio/mpeg');res.end(Buffer.from('ID3suitemp3falso'));}});});",
+      "s.listen(9912,'127.0.0.1');",
+      "setTimeout(()=>process.exit(0),120000);",
+    ].join("");
+    subirFalso(codigo, 9912);
+    const GW = "http://127.0.0.1:9912";
+
+    const semKey = await call("POST", "/voz/gateway", { key: null, corpo: { url: GW } });
+    f.check("a rota de gateway exige chave", semKey.status === 401, semKey.status);
+    const comum = await call("POST", "/voz/gateway", { key: TESTKEY, corpo: { url: GW } });
+    f.check("comum não mexe no gateway de voz", comum.status === 403, comum.status);
+    const httpPublico = await call("POST", "/voz/gateway", { key: OPKEY, corpo: { url: "http://exemplo.com" } });
+    f.check("http fora da rede privada é recusado", httpPublico.status === 422, httpPublico.status);
+
+    const liga = await call("POST", "/voz/gateway", { key: OPKEY, corpo: { url: GW } });
+    f.check("operador liga o gateway de voz", liga.status === 200 && liga.json?.gateway === GW, liga.json);
+
+    const transc = await call("POST", "/voz/transcrever", { key: TESTKEY, corpo: { audio_base64: wav(8000) } });
+    f.check("ouvir passa pelo gateway central", transc.status === 200 &&
+      transc.json?.texto === "Marcador do gateway central [suite-vozgw].", transc.json);
+    const fala = await call("POST", "/voz/falar", { key: TESTKEY, corpo: { texto: "Oi, teste." } });
+    const mp3 = Buffer.from(fala.json?.audio_base64 ?? "", "base64");
+    f.check("falar passa pelo gateway central (MP3)", fala.status === 200 &&
+      fala.json?.mime === "audio/mpeg" && mp3.toString("ascii", 0, 3) === "ID3", [fala.status, fala.json?.mime, mp3.length]);
+    const invalido = await call("POST", "/voz/transcrever", { key: TESTKEY, corpo: { audio_base64: Buffer.from("nao e wav").toString("base64") } });
+    f.check("com gateway ligado, WAV inválido continua 422", invalido.status === 422, invalido.status);
+
+    const morto = await call("POST", "/voz/gateway", { key: OPKEY, corpo: { url: "http://127.0.0.1:9" } });
+    f.check("operador redireciona para um gateway morto", morto.status === 200, morto.status);
+    const reserva = await call("POST", "/voz/transcrever", { key: TESTKEY, corpo: { audio_base64: wav(8000) } });
+    f.check("gateway fora do ar cai na reserva da máquina", reserva.status === 200 &&
+      reserva.json?.texto === "Nexos, oi teste.", reserva.json);
+    const reservaFala = await call("POST", "/voz/falar", { key: TESTKEY, corpo: { texto: "Oi." } });
+    f.check("falar sem gateway cai na reserva local (WAV)", reservaFala.status === 200 &&
+      reservaFala.json?.mime === "audio/wav", [reservaFala.status, reservaFala.json?.mime]);
+
+    const desliga = await call("POST", "/voz/gateway", { key: OPKEY, corpo: { url: "" } });
+    f.check("operador desliga o gateway", desliga.status === 200 && desliga.json?.gateway === null, desliga.json);
+    const deNovo = await call("POST", "/voz/transcrever", { key: TESTKEY, corpo: { audio_base64: wav(8000) } });
+    f.check("desligado, a voz volta à cadeia antiga", deNovo.status === 200 &&
+      deNovo.json?.texto === "Nexos, oi teste.", deNovo.json);
+    f.fechar(blocoVozGateway);
+  });
+
   /* v3.106 (dono, 20/12): "+ nova conversa" depois de uma conversa existente virava continuação
      da anterior — o rascunho mandava o turno SEM conversa_id e o servidor caía na conversa mais
      recente da gaveta. Agora a tela manda `conversa_id: 0` (= nova) e o caminho antigo, sem o

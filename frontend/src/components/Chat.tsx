@@ -58,33 +58,32 @@ const velocidadeTitulo = (custo: unknown): string => {
   );
 };
 
-/* ------------------------------------------------------------------ medidor de contexto (v3.73 / T054) */
+/* ------------------------------------------------------------------ medidor de contexto (v3.73 / T054)
+   v3.123 (desenho aprovado 26/12): no rodapé enxuto o medidor é só o anel com a % (um botão
+   na linha de estado); o detalhe — barra de fatias, lista e nota — abre ao toque e é lá que
+   voltam os números completos que a linha antiga mostrava. */
 
-/** A barra do piso: quanto do teto o ÚLTIMO envio usou (anel na porcentagem) e, ao clicar,
- *  para onde foi o contexto — prompt de sistema, conversa e ferramentas, na mesma régua que
- *  corta o payload. Só aparece com os DOIS números (usado e teto): sem um deles, nada de meia
- *  verdade na tela. O `~` e a origem de cada número são consequência da régua, não decoração. */
-function MedidorContexto({ ctx }: { ctx: RetratoContexto }) {
-  const [aberto, setAberto] = useState(false);
+function MedidorContexto({
+  ctx,
+  aberto,
+  onToggle,
+}: {
+  ctx: RetratoContexto;
+  aberto: boolean;
+  onToggle: () => void;
+}) {
   const frac = Math.min(1, ctx.tokens / Math.max(1, ctx.disponivel));
   const circ = 2 * Math.PI * 6.5;
-  const d = ctx.detalhe;
-  const soma = Math.max(1, d.prompt + d.conversa + d.ferramentas);
-  const aprox = ctx.estimado ? "~" : "";
   const regua = ctx.origem_contagem === "provedor" ? "contagem do provedor" : "estimativa (chars ÷ 4)";
-  const teto =
-    ctx.origem_janela === "configurada"
-      ? "janela configurada"
-      : ctx.origem_janela === "detectada"
-        ? "janela detectada"
-        : ctx.origem_janela || "janela";
+  const pct = Math.round(frac * 100);
   return (
-    <div className={"chat-contexto" + (frac >= 0.9 ? " chat-contexto-cheio" : "")} data-testid="contextoMedidor">
+    <div className="chat-contexto" data-testid="contextoMedidor">
       <button
         type="button"
-        className="chat-contexto-linha"
-        onClick={() => setAberto((v) => !v)}
+        className={"chat-contexto-mini" + (aberto ? " aberto" : "")}
+        onClick={onToggle}
         aria-expanded={aberto}
+        aria-label={`contexto: ${pct}% do teto usados no último envio`}
         data-testid="contextoLinha"
         title={`${numBR(ctx.tokens)} de ${numBR(ctx.disponivel)} tokens · janela ${numBR(ctx.janela)} · reserva de saída ${numBR(ctx.reserva)} · ${regua}`}
       >
@@ -101,34 +100,48 @@ function MedidorContexto({ ctx }: { ctx: RetratoContexto }) {
             transform="rotate(-90 8 8)"
           />
         </svg>
+        <span className={"chat-contexto-pct" + (frac >= 0.9 ? " cheio" : "")} data-testid="contextoPct">{pct}%</span>
+      </button>
+    </div>
+  );
+}
+
+function MedidorContextoDetalhe({ ctx }: { ctx: RetratoContexto }) {
+  const d = ctx.detalhe;
+  const soma = Math.max(1, d.prompt + d.conversa + d.ferramentas);
+  const aprox = ctx.estimado ? "~" : "";
+  const regua = ctx.origem_contagem === "provedor" ? "contagem do provedor" : "estimativa (chars ÷ 4)";
+  const teto =
+    ctx.origem_janela === "configurada"
+      ? "janela configurada"
+      : ctx.origem_janela === "detectada"
+        ? "janela detectada"
+        : ctx.origem_janela || "janela";
+  return (
+    <div className="chat-contexto-detalhe" data-testid="contextoDetalhe">
+      <p className="chat-contexto-cab">
         <span className="chat-contexto-num" data-testid="contextoNumeros">
           {aprox}
           {numBR(ctx.tokens)} <span className="chat-contexto-teto">/ {aprox}{numBR(ctx.disponivel)} tokens</span>
         </span>
-        <span className="chat-contexto-pct" data-testid="contextoPct">{Math.round(frac * 100)}%</span>
         <span className="chat-contexto-fonte" data-testid="contextoOrigem">{regua} · teto {teto}</span>
-        <span className="ml-auto">{aberto ? "▴" : "▾"}</span>
-      </button>
-      {aberto && (
-        <div className="chat-contexto-detalhe" data-testid="contextoDetalhe">
-          <div className="chat-contexto-barra" role="img" aria-label={`prompt ${numBR(d.prompt)}, conversa ${numBR(d.conversa)}, ferramentas ${numBR(d.ferramentas)} tokens`}>
-            <i className="chat-contexto-fatia chat-contexto-prompt" style={{ width: `${(d.prompt / soma) * 100}%` }} />
-            <i className="chat-contexto-fatia chat-contexto-conversa" style={{ width: `${(d.conversa / soma) * 100}%` }} />
-            <i className="chat-contexto-fatia chat-contexto-ferramentas" style={{ width: `${(d.ferramentas / soma) * 100}%` }} />
-          </div>
-          <ul className="chat-contexto-lista">
-            <li><i className="chat-contexto-ponto chat-contexto-prompt" />prompt de sistema — <b>{numBR(d.prompt)}</b> tok</li>
-            <li><i className="chat-contexto-ponto chat-contexto-conversa" />conversa (histórico + pergunta) — <b>{numBR(d.conversa)}</b> tok</li>
-            <li><i className="chat-contexto-ponto chat-contexto-ferramentas" />ferramentas — <b>{numBR(d.ferramentas)}</b> tok</li>
-          </ul>
-          <p className="chat-contexto-nota">
-            {ctx.origem_contagem === "provedor"
-              ? "o total é a contagem real do provedor; as fatias são a nossa régua ajustada proporcionalmente (o provedor não manda a partição)"
-              : "número estimado com a mesma régua que corta o payload (chars ÷ 4) — o provedor não devolveu contagem nesta chamada"}
-            {" · "}o teto já desconta a reserva de {numBR(ctx.reserva)} tok para a resposta
-          </p>
-        </div>
-      )}
+      </p>
+      <div className="chat-contexto-barra" role="img" aria-label={`prompt ${numBR(d.prompt)}, conversa ${numBR(d.conversa)}, ferramentas ${numBR(d.ferramentas)} tokens`}>
+        <i className="chat-contexto-fatia chat-contexto-prompt" style={{ width: `${(d.prompt / soma) * 100}%` }} />
+        <i className="chat-contexto-fatia chat-contexto-conversa" style={{ width: `${(d.conversa / soma) * 100}%` }} />
+        <i className="chat-contexto-fatia chat-contexto-ferramentas" style={{ width: `${(d.ferramentas / soma) * 100}%` }} />
+      </div>
+      <ul className="chat-contexto-lista">
+        <li><i className="chat-contexto-ponto chat-contexto-prompt" />prompt de sistema — <b>{numBR(d.prompt)}</b> tok</li>
+        <li><i className="chat-contexto-ponto chat-contexto-conversa" />conversa (histórico + pergunta) — <b>{numBR(d.conversa)}</b> tok</li>
+        <li><i className="chat-contexto-ponto chat-contexto-ferramentas" />ferramentas — <b>{numBR(d.ferramentas)}</b> tok</li>
+      </ul>
+      <p className="chat-contexto-nota">
+        {ctx.origem_contagem === "provedor"
+          ? "o total é a contagem real do provedor; as fatias são a nossa régua ajustada proporcionalmente (o provedor não manda a partição)"
+          : "número estimado com a mesma régua que corta o payload (chars ÷ 4) — o provedor não devolveu contagem nesta chamada"}
+        {" · "}o teto já desconta a reserva de {numBR(ctx.reserva)} tok para a resposta
+      </p>
     </div>
   );
 }
@@ -1302,6 +1315,22 @@ export function Chat({
     ? [vozEmExecucao && "Pensando…", modoConversa.audioEstado, modoConversa.estadoEscuta].filter(Boolean).join(" · ")
     : modoConversa.audioEstado;
 
+  /* v3.123 — rodapé enxuto: o que está vivo (tarefas em andamento e filas) entra no chip e
+     no painel; a linha de estado só mostra o chip, a voz e o %. Clicar abre/fecha. */
+  const tarefasVivas = modoConversa.tarefas.filter(
+    (t) => t.estado === "pendente" || t.estado === "na_fila" || t.estado === "rodando",
+  );
+  const itensFila = tarefasVivas.length > 0 ? tarefasVivas.length : vozNaFila.length + modoConversa.fila.length;
+  const rotuloTarefas =
+    tarefasVivas.length > 0
+      ? `${tarefasVivas.length} ${tarefasVivas.length === 1 ? "tarefa" : "tarefas"}`
+      : `${itensFila} na fila`;
+  const [verTarefas, setVerTarefas] = useState(false);
+  const [contextoAberto, setContextoAberto] = useState(false);
+  useEffect(() => {
+    if (itensFila === 0) setVerTarefas(false);
+  }, [itensFila]);
+
   /* v3.120.0: autofalante por resposta — guarda qual balão está falando para o botão
      virar "parar" e voltar sozinho quando a fala termina. */
   const [falandoId, setFalandoId] = useState<string | null>(null);
@@ -2259,51 +2288,83 @@ export function Chat({
                 </button>
               )}
               </div>
-              {/* v3.118.0: preparação e escuta têm estados independentes. A fila inclui
-                  tanto capturas locais quanto comandos que ainda não saíram do Chat. */}
-              <div className="space-y-1 px-2 text-xs text-txt2">
-                <div aria-live="polite" className="space-y-1">
-                  {linhaVoz && (
-                    <p className="flex flex-wrap items-center gap-2">
-                      <span>{linhaVoz}</span>
-                      {modoConversa.audioEstado && (
-                        <button type="button" id="chatPararFala" className="btn btn-mini"
-                          title="parar de falar agora (o Falar continua ligado)" onClick={modoConversa.pararFala}>
-                          Parar fala
+              {/* v3.123 — rodapé enxuto (desenho aprovado 26/12): abaixo do campo fica UMA
+                  linha: o chip das tarefas (abre a lista ao toque), o estado da voz e o % do
+                  contexto (abre o detalhe). O painel e o detalhe sobem juntos, aqui no piso. */}
+              {snap.contexto && contextoAberto && <MedidorContextoDetalhe ctx={snap.contexto} />}
+              {verTarefas && itensFila > 0 && (
+                <div className="chat-painel" id="chatPainelTarefas" data-testid="chatPainelTarefas" aria-label="Tarefas em andamento">
+                  {tarefasVivas.map((tarefa) => (
+                    <div key={tarefa.id} className="chat-painel-linha">
+                      <div className="chat-painel-txt">
+                        <div className={"chat-painel-est" + (tarefa.estado === "rodando" ? " viva" : "")}>
+                          {ROTULO_TAREFA_VOZ[tarefa.estado]}
+                        </div>
+                        {tarefa.pedido && <div className="chat-painel-ped">{tarefa.pedido}</div>}
+                      </div>
+                      {tarefa.estado === "rodando" && (
+                        <button type="button" className="btn btn-mini btn-perigo" disabled={tarefa.cancelando || tarefa.cancelamentoAceito}
+                          onClick={() => modoConversa.cancelarTarefa(tarefa.id)}>
+                          {tarefa.cancelando || tarefa.cancelamentoAceito ? "Cancelando…" : "Cancelar"}
                         </button>
                       )}
-                    </p>
+                    </div>
+                  ))}
+                  {vozNaFila.map((turno) => (
+                    <div key={turno.id} className="chat-painel-linha">
+                      <div className="chat-painel-txt">
+                        <div className="chat-painel-est">Na fila</div>
+                        <div className="chat-painel-ped">{turno.texto}</div>
+                      </div>
+                    </div>
+                  ))}
+                  {modoConversa.fila.map((fala) => (
+                    <div key={fala.ordem} className="chat-painel-linha">
+                      <div className="chat-painel-txt">
+                        <div className="chat-painel-est">Na fila</div>
+                        <div className="chat-painel-ped">{fala.texto}</div>
+                      </div>
+                    </div>
+                  ))}
+                  {modoConversa.avisoFila && <p className="chat-painel-nota">{modoConversa.avisoFila}</p>}
+                  {modoConversa.semSintese && (modoConversa.ouvindo || modoConversa.falando) && (
+                    <p className="chat-painel-nota">A síntese de voz está indisponível.</p>
                   )}
-                  {vozEmExecucao && <p className="break-words">Em execução · {vozEmExecucao.texto}</p>}
-                  {modoConversa.avisoFila && <p>{modoConversa.avisoFila}</p>}
-                  {modoConversa.semSintese && (modoConversa.ouvindo || modoConversa.falando) && <p>A síntese de voz está indisponível.</p>}
-                  {modoConversa.semStt && <p>A transcrição do servidor está indisponível.</p>}
+                  {modoConversa.semStt && <p className="chat-painel-nota">A transcrição do servidor está indisponível.</p>}
                 </div>
-                {(modoConversa.fila.length > 0 || vozNaFila.length > 0) && (
-                  <ul aria-label="Fila de voz" className="list-disc break-words pl-4">
-                    {vozNaFila.map((turno) => <li key={turno.id}>Na fila · {turno.texto}</li>)}
-                    {modoConversa.fila.map((fala) => <li key={fala.ordem}>{fala.texto}</li>)}
-                  </ul>
+              )}
+              <div className="chat-estado">
+                {itensFila > 0 && (
+                  <button type="button" className={"chat-chip" + (verTarefas ? " aberto" : "")}
+                    aria-expanded={verTarefas} aria-controls="chatPainelTarefas" data-testid="chatChipTarefas"
+                    title={verTarefas ? "fechar a lista de tarefas" : "ver as tarefas em andamento"}
+                    onClick={() => setVerTarefas((v) => !v)}>
+                    <svg className="chat-chip-spin" width="14" height="14" viewBox="0 0 16 16" aria-hidden="true">
+                      <circle cx="8" cy="8" r="6" fill="none" stroke="#1c2330" strokeWidth="2.2" />
+                      <circle cx="8" cy="8" r="6" fill="none" stroke="currentColor" strokeWidth="2.2" strokeLinecap="round" strokeDasharray="9.42 37.7" transform="rotate(-90 8 8)" />
+                    </svg>
+                    <span>{rotuloTarefas}</span>
+                    <span className="chat-chip-seta">{verTarefas ? "▾" : "▴"}</span>
+                  </button>
                 )}
-                {/* v3.120.0: a linha "Tarefa · Concluída · … Ouvir resultado" saiu (ordem do
-                   dono): a resposta pronta já tem o autofalante na própria mensagem. Fica
-                   aqui só o que ainda está em andamento, para poder cancelar. */}
-                {modoConversa.tarefas
-                  .filter((tarefa) => tarefa.estado === "pendente" || tarefa.estado === "na_fila" || tarefa.estado === "rodando")
-                  .map((tarefa) => (
-                  <div key={tarefa.id} className="flex flex-wrap items-center gap-2">
-                    <span role="status" title={tarefa.id} className="break-words">
-                      Tarefa · {ROTULO_TAREFA_VOZ[tarefa.estado]}{tarefa.pedido && ` · ${tarefa.pedido}`}
-                    </span>
-                    {tarefa.estado === "rodando" && (
-                      <button type="button" className="btn btn-mini" disabled={tarefa.cancelando || tarefa.cancelamentoAceito}
-                        onClick={() => modoConversa.cancelarTarefa(tarefa.id)}>
-                        {tarefa.cancelando || tarefa.cancelamentoAceito ? "Cancelando…" : "Cancelar tarefa"}
-                      </button>
-                    )}
-                  </div>
-                ))}
-                <div className="flex flex-wrap gap-2">
+                {linhaVoz && (
+                  <p className="chat-voz" aria-live="polite">
+                    <i className={"chat-ponto" + (modoConversa.ouvindo ? "" : " falando")} aria-hidden="true" />
+                    <span>{linhaVoz}</span>
+                  </p>
+                )}
+                {linhaVoz && modoConversa.audioEstado && (
+                  <button type="button" id="chatPararFala" className="btn btn-mini"
+                    title="parar de falar agora (o Falar continua ligado)" onClick={modoConversa.pararFala}>
+                    Parar fala
+                  </button>
+                )}
+                {snap.contexto && (
+                  <MedidorContexto ctx={snap.contexto} aberto={contextoAberto} onToggle={() => setContextoAberto((v) => !v)} />
+                )}
+              </div>
+              {(modoConversa.podeRetomar || modoConversa.tentarMicrofone || modoConversa.semStt) && (
+                <div className="flex flex-wrap gap-2 px-1 pt-1">
                   {modoConversa.podeRetomar && (
                     <button type="button" className="btn btn-mini" onClick={modoConversa.retomar}>Retomar</button>
                   )}
@@ -2315,18 +2376,13 @@ export function Chat({
                   {modoConversa.semStt && (
                     <button type="button" className="btn btn-mini" onClick={modoConversa.consultarVoz}>Verificar voz novamente</button>
                   )}
-                  {/* v3.120.2: saiu o "Ouvir resposta novamente" (ordem do dono) — quem quiser
-                     ouvir uma resposta usa o autofalante que já mora nela. */}
                 </div>
-              </div>
+              )}
               {modoConversa.erros.map((erro, i) => erro && (
                 <p key={i} role="alert" className="px-2 text-xs text-vermelho [overflow-wrap:anywhere]">{erro}</p>
               ))}
             </div>
           </div>
-          {/* v3.73 (T054): medidor de contexto DO ÚLTIMO ENVIO, colado abaixo do campo — o dono
-              não precisa abrir Configurações para saber quanto da janela aquele envio usou. */}
-          {snap.contexto && <MedidorContexto ctx={snap.contexto} />}
         </div>
       </div>
     </section>
