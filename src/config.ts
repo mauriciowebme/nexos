@@ -41,7 +41,7 @@ export const TETO_SANDBOX_SEG = int("NEXOS_SANDBOX_TETO_SEG", 120);
 export const TETO_SANDBOX_MEM_MB = int("NEXOS_SANDBOX_MEM_MB", 512);
 
 export const CONFIG = {
-  versao: "3.126.0",
+  versao: "3.127.0",
   /* Versão do CLIENTE de máquina, separada da versão do produto de caso pensado (v3.100).
    * O auto-update do cliente obedece a ESTE número, não ao `versao` acima: cada release
    * do produto entrava no exe e fazia toda máquina baixá-lo. Medido no `git log`: das 168
@@ -105,6 +105,11 @@ export const CONFIG = {
   embedderUrl: process.env.NEXOS_EMBEDDER_URL ?? "http://127.0.0.1:8001",
   embedderModo: (process.env.NEXOS_EMBEDDER_MODO ?? "filho") as "filho" | "externo",
   pythonBin: process.env.NEXOS_PYTHON ?? "python3",
+
+  /* v3.127 (T092): ordem das fontes do web_search — "ddgs,chromium,brave,noticias,duckduckgo".
+     É configuração (env), não código: trocar aqui a ordem ou tirar uma fonte não exige mexer no web.ts. */
+  buscaFontes: (process.env.NEXOS_BUSCA_FONTES ?? "ddgs,chromium,brave,noticias,duckduckgo")
+    .split(",").map((s) => s.trim().toLowerCase()).filter(Boolean),
 
   painelDir:
     process.env.NEXOS_PAINEL_DIR ??

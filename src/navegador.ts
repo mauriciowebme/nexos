@@ -57,7 +57,13 @@ async function hostInternoResolvido(host: string) {
   }
 }
 
-type Cliente = { ws: WebSocket; cmd: (m: string, p?: unknown, s?: string) => Promise<any>; eventos: any[] };
+type Cliente = {
+  ws: WebSocket;
+  cmd: (m: string, p?: unknown, s?: string) => Promise<any>;
+  eventos: any[];
+  ua: string;
+  uaMeta: Record<string, unknown> | undefined;
+};
 
 let proc: ChildProcess | null = null;
 let cliente: Cliente | null = null;
@@ -185,7 +191,40 @@ async function abrirCliente(): Promise<Cliente> {
     ws.send(JSON.stringify({ id, method, params, sessionId }));
     return new Promise<any>((res, rej) => pend.set(id, { res, rej }));
   };
-  return { ws, cmd, eventos };
+  /* v3.127 (T092): o Chromium headless se anuncia "...HeadlessChrome/..." e o Brave responde
+     CAPTCHA (medido 28/12 no container: sem override → "Captcha - Brave Search"; com UA de
+     Chrome comum → resultados). Usa o MESMO número da versão real para não divergir do
+     sec-ch-ua. A cache é do cliente: muda quando o Chromium sobe de novo. */
+  let ua = "";
+  let uaMeta: Record<string, unknown> | undefined;
+  try {
+    const v = await cmd("Browser.getVersion");
+    const completo = String(v?.product ?? "").split("/")[1] ?? "";
+    const maior = completo.split(".")[0];
+    if (/^\d+$/.test(maior)) {
+      ua = `Mozilla/5.0 (X11; Linux x86_64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/${completo} Safari/537.36`;
+      uaMeta = {
+        brands: [
+          { brand: "Chromium", version: maior },
+          { brand: "Google Chrome", version: maior },
+          { brand: "Not_A Brand", version: "24" },
+        ],
+        fullVersionList: [
+          { brand: "Chromium", version: completo },
+          { brand: "Google Chrome", version: completo },
+          { brand: "Not_A Brand", version: "24.0.0.0" },
+        ],
+        platform: "Linux",
+        platformVersion: "",
+        architecture: "x86",
+        model: "",
+        mobile: false,
+      };
+    }
+  } catch {
+    /* sem versão: segue com o UA padrão (HeadlessChrome) */
+  }
+  return { ws, cmd, eventos, ua, uaMeta };
 }
 
 async function garantirCliente(): Promise<Cliente> {
@@ -200,14 +239,18 @@ async function garantirCliente(): Promise<Cliente> {
   return subindo;
 }
 
-/** Renderiza uma página e devolve o texto visível. Serializa: uma página por vez. */
-export function renderizar(url: string): Promise<{ texto: string; url: string; ms: number; bytes: number }> {
-  const tarefa = fila.then(() => renderizarAgora(url));
+export type Renderizado = { texto: string; url: string; ms: number; bytes: number; valor?: unknown };
+
+/** Renderiza uma página e devolve o texto visível. Serializa: uma página por vez.
+ *  v3.127 (T092): `ler` é uma expressão JS opcional cujo valor volta em `valor` (ex.: o
+ *  outerHTML, para a busca reaproveitar o parser do Brave que o cliente HTTP não alcança). */
+export function renderizar(url: string, ler?: string): Promise<Renderizado> {
+  const tarefa = fila.then(() => renderizarAgora(url, ler));
   fila = tarefa.catch(() => undefined);
   return tarefa;
 }
 
-async function renderizarAgora(url: string): Promise<{ texto: string; url: string; ms: number; bytes: number }> {
+async function renderizarAgora(url: string, ler?: string): Promise<Renderizado> {
   const alvo = new URL(url);
   if (await hostInternoResolvido(alvo.hostname)) throw new Error("endereco interno nao permitido");
 
@@ -220,6 +263,15 @@ async function renderizarAgora(url: string): Promise<{ texto: string; url: strin
   try {
     await c.cmd("Page.enable", {}, sessionId);
     await c.cmd("Runtime.enable", {}, sessionId);
+    if (c.ua) {
+      await c
+        .cmd(
+          "Network.setUserAgentOverride",
+          { userAgent: c.ua, acceptLanguage: "pt-BR,pt;q=0.9,en;q=0.8", platform: "Linux x86_64", userAgentMetadata: c.uaMeta },
+          sessionId,
+        )
+        .catch(() => undefined);
+    }
     /* trava de SSRF em TODA requisição da página (sub-recurso e redirecionamento) */
     await c.cmd("Fetch.enable", { patterns: [{ urlPattern: "*", requestStage: "Request" }] }, sessionId);
     const punho = c.cmd("Page.navigate", { url: alvo.toString() }, sessionId);
@@ -261,14 +313,17 @@ async function renderizarAgora(url: string): Promise<{ texto: string; url: strin
     await dormir(carregou ? SOSSEGO_MS : 400);
     const r = await c.cmd(
       "Runtime.evaluate",
-      { expression: "document.body ? document.body.innerText : ''", returnByValue: true },
+      { expression: ler ?? "document.body ? document.body.innerText : ''", returnByValue: true },
       sessionId,
     );
     clearInterval(vigia);
     await punho.catch(() => undefined);
-    const texto = String(r?.result?.value ?? "").replace(/\n{3,}/g, "\n\n").trim();
+    const bruto = r?.result?.value;
+    const texto = (ler ? (typeof bruto === "string" ? bruto : "") : String(bruto ?? ""))
+      .replace(/\n{3,}/g, "\n\n")
+      .trim();
     paginas++;
-    return { texto, url: alvo.toString(), ms: Date.now() - t0, bytes: texto.length };
+    return { texto, url: alvo.toString(), ms: Date.now() - t0, bytes: texto.length, ...(ler ? { valor: bruto } : {}) };
   } finally {
     await c.cmd("Target.closeTarget", { targetId }).catch(() => undefined);
     if (ocioso) clearTimeout(ocioso);

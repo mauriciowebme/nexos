@@ -128,6 +128,9 @@ export type Subagente = {
   /** v3.121.0: ids de tarefas abertas desta conversa com que o principal já decidiu, na
    *  delegação, que este pedido sai no mesmo anúncio (grupo_fecho compartilhado). */
   juntaCom?: string[];
+  /** v3.127 (T089): nome curto (3–5 palavras) gerado pelo modelo no próprio `delegar`;
+   *  null = o cartão cai no corte do pedido. */
+  nome?: string | null;
 };
 type SubagenteSalva = Subagente & { id: string };
 type ConversaSubagente = { tenant: string; conversaId: number | string };
@@ -156,7 +159,7 @@ export type ExecucaoSubagente = {
   resumoNaVoz: boolean;
 };
 
-export type SubagenteCriada = { id: string; criada: boolean } & (
+export type SubagenteCriada = { id: string; criada: boolean; nome: string | null } & (
   { situacao: "rodando" } | { situacao: "na_fila"; posicao: number }
 );
 
@@ -234,7 +237,7 @@ async function reservarProximaSubagente(
      )
      RETURNING id, tenant, conversa_id AS "conversaId", turno_id AS "turnoId", memoria,
        pergunta AS instrucao, NULLIF(provedor, '') AS provedor, modelo,
-       subagente_operador AS operador, subagente_provedor_operador AS "provedorOperador"`,
+       subagente_operador AS operador, subagente_provedor_operador AS "provedorOperador", nome`,
     [tenant, conversaId],
   );
   if (tarefa) return { ...tarefa, conversaId: Number(tarefa.conversaId) };
@@ -275,20 +278,23 @@ export async function criarSubagente(
     /* A ordem de criação segue a aquisição do lock, mesmo se o BEGIN esperou. */
     await c.query(
       `INSERT INTO chat_tarefas (id, tenant, conversa_id, turno_id, memoria, pergunta, provedor, modelo,
-        tipo, status, criado_em, subagente_operador, subagente_provedor_operador, grupo_fecho)
-       VALUES ($1, $2, $3, $4, $5, $6, $7, $8, 'subagente', 'na_fila', clock_timestamp(), $9, $10, $11)`,
+        tipo, status, criado_em, subagente_operador, subagente_provedor_operador, grupo_fecho, nome)
+       VALUES ($1, $2, $3, $4, $5, $6, $7, $8, 'subagente', 'na_fila', clock_timestamp(), $9, $10, $11, $12)`,
       [id, tarefa.tenant, tarefa.conversaId, tarefa.turnoId, tarefa.memoria, tarefa.instrucao,
-       tarefa.provedor ?? "", tarefa.modelo, tarefa.operador, tarefa.provedorOperador, grupo],
+       tarefa.provedor ?? "", tarefa.modelo, tarefa.operador, tarefa.provedorOperador, grupo,
+       tarefa.nome ?? null],
     );
     const proxima = await reservarProximaSubagente(c, tarefa);
-    if (proxima?.id === id) return { proxima, criacao: { id, criada: true, situacao: "rodando" } };
+    if (proxima?.id === id) {
+      return { proxima, criacao: { id, criada: true, situacao: "rodando", nome: tarefa.nome ?? null } };
+    }
     const { rows: [{ posicao }] } = await c.query<{ posicao: number }>(
       `SELECT count(*)::int AS posicao FROM chat_tarefas
        WHERE tenant = $1 AND conversa_id = $2 AND tipo = 'subagente' AND status = 'na_fila'
          AND (ordem, id) <= (SELECT ordem, id FROM chat_tarefas WHERE id = $3)`,
       [tarefa.tenant, tarefa.conversaId, id],
     );
-    return { proxima, criacao: { id, criada: true, situacao: "na_fila", posicao } };
+    return { proxima, criacao: { id, criada: true, situacao: "na_fila", posicao, nome: tarefa.nome ?? null } };
   }).catch((e) => {
     execucoesSubagente.delete(id);
     throw e;
@@ -493,6 +499,58 @@ async function encerrarSubagente(
   if (encerrada) execucoesSubagente.delete(encerrada);
   dispararSubagente(proxima);
   return resultado;
+}
+
+/** v3.127 (T088): o principal fala com o subagente que está RODANDO — correção, ajuste ou
+ *  acréscimo sem cancelar e recomeçar. A fala entra na mesma fila do steering da pessoa
+ *  (`falasVivas`, teto MAX_FALAS) e o subagente a lê no topo da próxima rodada; a ferramenta
+ *  em curso termina antes. Pedido que ainda está na fila é recusado (D1, opção a): para mudar
+ *  o pedido da fila, remova com subagente_remover e delegue de novo. */
+export async function falarSubagente(
+  tenant: string,
+  conversaId: number,
+  alvo: unknown,
+): Promise<ResultadoGestaoSubagente> {
+  const recusar = (texto: string) => ({ ok: false, texto });
+  if (!alvo || typeof alvo !== "object" || Array.isArray(alvo) ||
+      Object.keys(alvo).some((chave) => chave !== "id" && chave !== "posicao" && chave !== "texto")) {
+    return recusar("Informe a fala (`texto`) e o alvo (id ou posicao) em um objeto.");
+  }
+  const { id, posicao, texto } = alvo as { id?: unknown; posicao?: unknown; texto?: unknown };
+  if (typeof texto !== "string" || !texto.trim()) return recusar("Informe o texto da fala.");
+  if (id !== undefined && (typeof id !== "string" || !/^[0-9a-f]{8}-(?:[0-9a-f]{4}-){3}[0-9a-f]{12}$/i.test(id))) {
+    return recusar("O id precisa ser um UUID de tarefa.");
+  }
+  if (posicao !== undefined && (typeof posicao !== "number" || !Number.isSafeInteger(posicao) || posicao < 1)) {
+    return recusar("A posição na fila precisa ser um número inteiro a partir de 1.");
+  }
+  if (id !== undefined && posicao !== undefined) return recusar("Use o id ou a posição na fila.");
+  const escopo = [tenant, conversaId];
+  const busca = typeof id === "string"
+    ? { filtro: "AND id = $3", args: [...escopo, id.toLowerCase()] }
+    : typeof posicao === "number"
+      ? { filtro: "AND status = 'na_fila' ORDER BY ordem, id LIMIT 1 OFFSET $3", args: [...escopo, posicao - 1] }
+      : { filtro: "AND status = 'rodando'", args: escopo };
+  const { rows: [tarefa] } = await q<{ id: string; status: string }>(
+    `SELECT id, status FROM chat_tarefas
+     WHERE tenant = $1 AND conversa_id = $2 AND tipo = 'subagente' ${busca.filtro}`,
+    busca.args,
+  );
+  if (!tarefa) {
+    return recusar(id !== undefined ? "Não encontrei esse id nesta conversa."
+      : posicao !== undefined ? "Não há pedido nessa posição da fila."
+      : "Não há tarefa em andamento nesta conversa para receber a fala.");
+  }
+  if (tarefa.status === "na_fila") {
+    return recusar(`O pedido ${tarefa.id} ainda está na fila e não começou: a fala só chega na tarefa que está rodando. ` +
+      "Para mudar esse pedido, remova com subagente_remover e delegue de novo.");
+  }
+  if (tarefa.status !== "rodando") return recusar("Essa tarefa já foi encerrada.");
+  if (!enfileirarFala(tarefa.id, texto)) {
+    return recusar(`Não consegui entregar a fala à tarefa ${tarefa.id}: ela não está mais rodando ou já tem ` +
+      `${MAX_FALAS} falas esperando a próxima rodada.`);
+  }
+  return { ok: true, texto: `Fala entregue à tarefa ${tarefa.id} — o subagente lê no topo da próxima rodada.` };
 }
 
 export async function retomarFilaSubagentes(): Promise<void> {

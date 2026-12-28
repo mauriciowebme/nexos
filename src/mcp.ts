@@ -471,13 +471,19 @@ export const TOOLS: Tool[] = [
   {
     name: "web_search",
     description:
-      "Busca na INTERNET (não na memória): devolve títulos, links e trechos dos resultados, e a fonte de onde vieram. Use quando a pergunta for sobre fato atual, notícia, preço, versão de software ou algo que não está na memória — e diga de onde veio. Tenta Brave; se estiver bloqueado, cai em notícia (Bing/Google News) e por último no DuckDuckGo, que é busca geral. Assunto que não é notícia pode não ter item nas fontes de notícia — por isso existe o fallback geral. Se nenhuma fonte devolver item, a tool diz 'busca indisponivel' com o motivo de cada uma: nesse caso use web_open com uma URL conhecida. Se quiser ler uma página inteira, chame web_open com a url.",
+      "Busca na INTERNET (não na memória): devolve títulos, links e trechos dos resultados, e a fonte de onde vieram. Use quando a pergunta for sobre fato atual, notícia, preço, versão de software ou algo que não está na memória — e diga de onde veio. As fontes são tentadas na ordem configurada (padrão: ddgs — bing/yahoo/yandex, sem chave; chromium do container abrindo o html do DuckDuckGo; Brave por HTTP; notícia RSS Bing/Google; html do DuckDuckGo); o campo opcional `fonte` põe a preferida na frente da fila. Se nenhuma fonte devolver item, a tool diz 'busca indisponivel' com o motivo de cada uma: nesse caso use web_open com uma URL conhecida ou o navegador (a máquina do dono), que tem IP residencial. Se quiser ler uma página inteira, chame web_open com a url.",
     inputSchema: {
       type: "object",
       properties: {
         query: { type: "string", description: "o que procurar (max 300 chars)" },
         k: { type: "integer", description: "quantos resultados (1-10; default 5)" },
         site: { type: "string", description: "opcional: restringe a um domínio (ex.: gov.br)" },
+        fonte: {
+          type: "string",
+          enum: ["auto", "ddgs", "chromium", "brave", "noticias", "duckduckgo"],
+          description:
+            "opcional: preferir uma fonte (ex.: chromium = navegador do servidor abrindo o DuckDuckGo; ddgs = busca rápida). Se ela falhar, a fila configurada continua. auto = padrão",
+        },
       },
       required: ["query"],
     },
@@ -1258,6 +1264,7 @@ async function executarTool(
         query: String(args.query ?? ""),
         k: args.k === undefined ? undefined : Number(args.k),
         site: args.site === undefined ? undefined : String(args.site),
+        fonte: args.fonte === undefined ? undefined : String(args.fonte),
       });
     case "web_open":
       return abrirPagina(String(args.url ?? ""), { js: args.js === true });

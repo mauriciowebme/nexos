@@ -28,6 +28,8 @@ type TextoCapturado = CapturaVoz & { texto: string };
 type TarefaVoz = {
   id: string;
   pedido?: string;
+  /** v3.127 (T089): nome curto que o modelo deu no delegar (o cartão mostra "Em execução · nome"). */
+  nome?: string;
   estado: EstadoTarefaVoz;
   ate: number;
   resultado?: string;
@@ -917,6 +919,8 @@ export function useModoConversa({ conversaId, escopo, chave, conta, tenant, envi
         const tarefa = atual.tarefas.get(dados.tarefa_id) ?? {
           id: dados.tarefa_id, pedido, estado, ate: Date.now() + LIMITE_FECHO,
         };
+        const nome = typeof dados.tarefa_nome === "string" ? dados.tarefa_nome.trim() : "";
+        if (nome) tarefa.nome = nome;
         tarefa.guardarNaAba = true;
         atual.tarefas.set(tarefa.id, tarefa);
         guardarIds(atual);

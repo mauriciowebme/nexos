@@ -16,7 +16,7 @@ import assert from "node:assert/strict";
 // eslint-disable-next-line @typescript-eslint/no-var-requires
 const {
   chaveDaChamada, lembreteDeRepeticao, LIMIAR_ENVASE, GUARDA_AVISOS_MAX, achadoEmTexto, fraseQuemFala,
-  mesaInicialDoSubagente, nomesParaCarregar,
+  mesaInicialDoSubagente, nomesParaCarregar, nomeDaTarefa,
 } = require("../dist/provider.js");
 // eslint-disable-next-line @typescript-eslint/no-var-requires
 const { catalogoDeFerramentas, DESCOBRIR_FERRAMENTAS, textoSemCorte, paraTexto, MAX_TEXTO_MODELO } = require("../dist/ferramentas.js");
@@ -190,4 +190,27 @@ test("T057/v3.77: o texto que chega ao guarda é o SEM CORTE, e base64 não vai 
      inteiro (o `$1` do replace é o próprio base64, não o tamanho). É achado à parte —
      T058, registrado no `git log` de docs/proximos-passos.md — e teste nenhum pode eternizar o comportamento
      enquanto o achado espera o OK do dono. */
+});
+
+
+test("nomeDaTarefa (v3.127/T089): apara espaço/controle e mantém a frase curta do modelo", () => {
+  assert.equal(nomeDaTarefa("  Filtro da Himalayan 450 \n"), "Filtro da Himalayan 450");
+  assert.equal(nomeDaTarefa("Filtro\tda  Himalayan"), "Filtro da Himalayan");
+});
+
+test("nomeDaTarefa (v3.127/T089): acima de 60 chars corta na palavra, sem mutilar", () => {
+  const longo = "Levantamento completo do histórico de manutenção preventiva da moto Himalayan 450";
+  const nome = nomeDaTarefa(longo);
+  assert.ok(nome.length <= 60, "teto de 60: " + nome);
+  assert.ok(longo.startsWith(nome), "o corte é prefixo exato: " + nome);
+  assert.ok(!/\s$/.test(nome), "sem espaço sobrando no fim");
+  assert.ok(longo[nome.length] === " ", "cortou entre palavras, não no meio: " + nome);
+});
+
+test("nomeDaTarefa (v3.127/T089): vazio, número ou null viram null (o cartão corta o pedido)", () => {
+  assert.equal(nomeDaTarefa(""), null);
+  assert.equal(nomeDaTarefa("   "), null);
+  assert.equal(nomeDaTarefa(undefined), null);
+  assert.equal(nomeDaTarefa(42), null);
+  assert.equal(nomeDaTarefa({ nome: "x" }), null);
 });

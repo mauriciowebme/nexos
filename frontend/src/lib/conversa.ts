@@ -269,6 +269,18 @@ export function tarefasQueSumiram(ids: readonly string[], pendentesServidor: rea
   return ids.filter((id) => !noServidor.has(id));
 }
 
+/** v3.127 (T089): o rótulo curto do cartão de tarefa em execução — o nome que o modelo deu
+ *  no `delegar` ou, sem ele, o pedido cortado em até 60 chars na palavra. */
+export function nomeDoCartao(nome: string | null | undefined, pedido: string | null | undefined): string {
+  const enxuto = (nome ?? "").replace(/\s+/g, " ").trim();
+  if (enxuto) return enxuto;
+  const texto = (pedido ?? "").replace(/\s+/g, " ").trim();
+  if (texto.length <= 60) return texto;
+  const corte = texto.slice(0, 60);
+  const espaco = corte.lastIndexOf(" ");
+  return (espaco > 20 ? corte.slice(0, espaco) : corte).trim() + "…";
+}
+
 export function estadoFechoVoz(estado: "pronto" | "erro", texto: string, cancelamentoAceito = false): EstadoTarefaVoz {
   if (estado === "pronto") return "terminou";
   if (cancelamentoAceito) return "cancelado";

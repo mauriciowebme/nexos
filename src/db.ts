@@ -203,6 +203,9 @@ export async function initDb(dim: number): Promise<void> {
      trabalho de tarefas já na fila; quem compartilha o mesmo `grupo_fecho` (id da âncora)
      espera o grupo inteiro terminar e sai num anúncio só. NULL = sai sozinha. */
   await q(`ALTER TABLE chat_tarefas ADD COLUMN IF NOT EXISTS grupo_fecho UUID`);
+  /* v3.127 (T089): nome curto da tarefa (3–5 palavras, dado pelo modelo na mesma chamada do
+     `delegar`) — é o que o cartão mostra em "Em execução · <nome>". NULL = cartão corta o pedido. */
+  await q(`ALTER TABLE chat_tarefas ADD COLUMN IF NOT EXISTS nome TEXT`);
   await q(`UPDATE chat_tarefas SET terminado_em = atualizado_em
     WHERE terminado_em IS NULL AND status NOT IN ('rodando', 'na_fila')`);
 

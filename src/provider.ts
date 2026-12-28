@@ -21,8 +21,8 @@ import { garantirHabilidades, indiceHabilidades } from "./habilidades";
 import { podeVerProvedor } from "./provedores";
 import { MAX_TELAS_TURNO, htmlParcial, type Tela } from "./telas";
 import {
-  cancelarSubagente, criarSubagente, espelharAtividadeSubagente, estadoSubagentes, moverSubagente,
-  removerSubagenteDaFila, tarefasAbertas,
+  cancelarSubagente, criarSubagente, drenarFalas, espelharAtividadeSubagente, estadoSubagentes, falarSubagente,
+  moverSubagente, removerSubagenteDaFila, tarefasAbertas,
   type ExecucaoSubagente, type ResultadoSubagente, type Subagente, type SubagenteCriada,
 } from "./tarefa";
 import {
@@ -1636,6 +1636,10 @@ const PROMPT_AGENTE =
   "subagente_cancelar para cancelar a tarefa em andamento, subagente_remover para tirar um pedido que ainda não começou " +
   "e subagente_mover para mudar a ordem da fila (informe a origem, id ou posição, e a posição `para`: o pedido vai para lá e os outros andam uma casa; a tarefa que já está rodando não se move). " +
   "Use essas ferramentas para pedidos como \"o que você está fazendo?\", \"cancela isso\" e \"tira o segundo da fila\". " +
+  /* v3.127 (T088): corrigir o rumo do subagente no meio do trabalho sem cancelar e recomeçar. */
+  "Se notar, enquanto a tarefa roda, que o pedido ficou errado ou falta algo (pedido errado da pessoa, dado a corrigir, acréscimo), use subagente_falar para ajustar o rumo: o subagente lê no topo da próxima rodada. Só cancele quando for recomeçar do zero. " +
+  /* v3.127 (T089): o cartão da tarefa mostra um nome curto, não a frase inteira. */
+  "Sempre que delegar, dê ao pedido um nome curto em 3 a 5 palavras (campo nome), como você chamaria o trabalho numa lista. " +
   "Use delegar apenas para o trabalho que depende de dados ou ações no sistema. " +
   /* v3.113 (T081): série/URL inventada na instrução levou o subagente a 4 de 5 chamadas em 404. */
   "Na instrução delegada não invente número de série nem endereço de fonte externa (série de banco central, código de produto, URL de API): " +
@@ -1656,7 +1660,7 @@ const SUFIXO_SUBAGENTE = (descobertaSobDemanda: boolean) =>
   "\nExecute a instrução delegada e devolva o resultado e eventuais problemas ao agente principal." +
   " Para entregar um arquivo à pessoa (imagem, planilha, PDF, relatório), gere-o e anexe com nexos.anexar(\"nome.ext\") dentro do rodar_python — o arquivo vai anexo ao fecho; só citar o caminho não entrega nada." +
   " Para ler um anexo já enviado (CSV, TXT, PDF, planilha, documento), use ler_anexo com o id — não precisa de máquina online." +
-  (descobertaSobDemanda ? " Você começa com a ferramenta de descoberta e as que já usou nesta conversa; quando precisar de outra, chame descobrir_ferramentas com a necessidade em palavras e ela entra na mesa na rodada seguinte." : "");
+  (descobertaSobDemanda ? " Você começa com a ferramenta de descoberta e as que já usou nesta conversa; quando precisar de outra, chame descobrir_ferramentas com a necessidade em palavras e ela já vem na sua próxima mensagem — chame a ferramenta agora, não prometa para depois." : "");
 
 const MAX_LEMBRADAS = 5;
 const MAX_MESA_SUBAGENTE = 12;
@@ -1708,6 +1712,9 @@ async function ferramentasLembradas(tenant: string, conversaId: number, pacote: 
 const PROMESSA_VOZ = /\b(?:(?:estou|t[oô])\s+(?:(?:já|só|aqui|agora)\s+)?(?:checando|verificando|conferindo|buscando|procurando|vendo(?!\s+que\b)|olhando(?!\s+que\b))|(?:vou|deixa eu)\s+(?:checar|ver|olhar|verificar|conferir|buscar|procurar))\b/i;
 // "Não consigo" também cobre as variantes seguidas de ver, acessar ou consultar.
 const RECUSA_VOZ = /\b(?:n[aã]o\s+(?:consigo|tenho\s+(?:acesso|como|ferramentas?|mem[oó]ria)|guardo|lembro|vejo\s+conversas|tem\s+mem[oó]ria)|come[cç]a\s+do\s+zero)\b/i;
+/* v3.127 (T090): promete usar depois a ferramenta que a descoberta JÁ pôs na mesa
+   ("na próxima rodada eu chamo", "já está disponível para uso na próxima rodada"). */
+const PROMESSA_MESA = /\b(?:pr[oó]xima\s+(?:rodada|mensagem|resposta|vez)|j[aá]\s+(?:est[aá]\s+)?dispon[ií]vel\b|(?:vou|irei)\s+(?:chamar|usar|consultar|listar|executar)\b)/i;
 
 const ALVO_SUBAGENTE = {
   type: "object",
@@ -1726,8 +1733,27 @@ const PACOTE_DELEGAR: PacoteFerramentas = {
       description: "Delega um trabalho ao subagente e devolve o id da tarefa. Use para pedidos que dependam de dados, máquinas, arquivos, internet ou execução. Se outra tarefa estiver rodando nesta conversa, devolve também a posição do novo pedido na fila.",
       parameters: {
         type: "object",
-        properties: { instrucao: { type: "string", description: `Pedido completo para o subagente, com o contexto necessário (até ${CONFIG.maxInstrucaoChars} caracteres).` } },
+        properties: {
+          instrucao: { type: "string", description: `Pedido completo para o subagente, com o contexto necessário (até ${CONFIG.maxInstrucaoChars} caracteres).` },
+          nome: { type: "string", description: "Nome curto da tarefa em 3 a 5 palavras, iniciando por maiúscula (é o que o cartão mostra enquanto ela roda: ex.: \"Filtro da Himalayan 450\")." },
+        },
         required: ["instrucao"],
+        additionalProperties: false,
+      },
+    },
+  }, {
+    type: "function",
+    function: {
+      name: "subagente_falar",
+      description: "Manda uma fala ao subagente que está RODANDO nesta conversa: correção, ajuste ou acréscimo ao pedido, sem cancelar e recomeçar. Ele lê no topo da próxima rodada (a ferramenta em curso termina antes). Informe id ou posição, mais o texto. Sem id nem posição, fala com a tarefa em andamento.",
+      parameters: {
+        type: "object",
+        properties: {
+          id: { type: "string", format: "uuid", description: "Id da tarefa que está rodando (use id ou posicao, não os dois)." },
+          posicao: { type: "integer", minimum: 1, description: "Posição na fila, contando a partir de 1 (só aceita se a tarefa já estiver rodando)." },
+          texto: { type: "string", description: "O que falar ao subagente: a correção, o ajuste ou o acréscimo (até 4000 caracteres)." },
+        },
+        required: ["texto"],
         additionalProperties: false,
       },
     },
@@ -1781,6 +1807,19 @@ const PACOTE_DELEGAR: PacoteFerramentas = {
   internos: 0,
   externos: 0,
 };
+
+/** v3.127 (T089): o nome curto que o modelo dá à tarefa no `delegar` (3–5 palavras). Tira
+ *  controle e espaço sobrando; acima de 60 chars corta na palavra. Vazio/inválido = null
+ *  (o cartão cai no corte do pedido). */
+export function nomeDaTarefa(bruto: unknown): string | null {
+  if (typeof bruto !== "string") return null;
+  const limpo = bruto.replace(/[\u0000-\u001f\u007f]/g, " ").replace(/\s+/g, " ").trim();
+  if (!limpo) return null;
+  if (limpo.length <= 60) return limpo;
+  const corte = limpo.slice(0, 60);
+  const espaco = corte.lastIndexOf(" ");
+  return (espaco > 20 ? corte.slice(0, espaco) : corte).trim();
+}
 
 function textoEstadoSubagentes({ rodando, fila }: Awaited<ReturnType<typeof estadoSubagentes>>): string {
   let texto = "Nenhuma tarefa em andamento nesta conversa.";
@@ -1980,6 +2019,17 @@ async function resumirParaVoz(cfg: CfgResolvida, pergunta: string, resposta: str
   }
 }
 
+/** v3.127 (T091): o ack de delegação já é frase curta falável — o resumo da voz é ele mesmo
+ *  (sem chamada extra ao modelo). Limitado a ~400 chars, cortando em frase quando dá. */
+function resumoDoAck(texto: string): string | null {
+  const limpo = mascararTexto(texto).replace(/\s+/g, " ").trim();
+  if (!limpo) return null;
+  if (limpo.length <= 400) return limpo;
+  const corte = limpo.slice(0, 400);
+  const ponto = Math.max(corte.lastIndexOf(". "), corte.lastIndexOf("! "), corte.lastIndexOf("? "));
+  return (ponto > 80 ? corte.slice(0, ponto + 1) : corte.slice(0, Math.max(corte.lastIndexOf(" "), 1))).trim();
+}
+
 function prepararExecucaoSubagente(
   tarefa: Subagente,
   cfg: CfgResolvida,
@@ -1994,7 +2044,9 @@ function prepararExecucaoSubagente(
       { pergunta: instrucao, memoria, ...extras },
       { modo: "subagente", conversaId, cfg },
       undefined,
-      { sinal, progresso: (texto) => espelharAtividadeSubagente(id, texto) },
+      /* v3.127 (T088): o mesmo canal do steering da pessoa — agora o principal também põe
+         fala na tarefa rodando (`subagente_falar`); o turno drena no topo de cada rodada. */
+      { sinal, progresso: (texto) => espelharAtividadeSubagente(id, texto), falas: () => drenarFalas(id) },
     ),
     resumir: (resultado) => resumirFecho(cfg, instrucao, resultado),
     resumoNaVoz: cfg.resumo_voz,
@@ -2041,6 +2093,10 @@ async function executarTurnoChat(
 ) {
   const principal = turno.modo === "principal" ? turno : null;
   const subagente = turno.modo === "subagente" ? turno : null;
+  /* v3.127 (T088): a mesma fila de falas serve à pessoa (chat) e ao principal (subagente). */
+  const prefixoFala = subagente
+    ? "(quem te pediu o trabalho ajustou o pedido enquanto você trabalhava — leve isto em conta e ajuste o rumo)"
+    : "(a pessoa falou enquanto você trabalhava — leve isto em conta e ajuste a resposta)";
   opts.progresso?.("Lendo o pedido.");
   const tenant = tenantFor(user, body.tenant ?? null);
   const memoria = (body.memoria ?? "").trim();
@@ -2111,7 +2167,8 @@ async function executarTurnoChat(
           return saida(textoEstadoSubagentes(await estadoSubagentes(tenant, conversaId)), true);
         }
         const gerenciar = nome === "subagente_cancelar" ? cancelarSubagente
-          : nome === "subagente_mover" ? moverSubagente : removerSubagenteDaFila;
+          : nome === "subagente_mover" ? moverSubagente
+          : nome === "subagente_falar" ? falarSubagente : removerSubagenteDaFila;
         const resultado = await gerenciar(tenant, conversaId, args);
         return saida(resultado.texto, resultado.ok);
       } catch (e) {
@@ -2161,6 +2218,7 @@ async function executarTurnoChat(
       operador: operadorTarefa,
       provedorOperador: Boolean(user.operador),
       juntaCom,
+      nome: nomeDaTarefa(args?.nome),
     };
     let tarefa: SubagenteCriada;
     try {
@@ -2362,6 +2420,13 @@ async function executarTurnoChat(
   let finishUltima: string | null = null;
   let repetiuPromessa = false;
   let repetiuRecusa = false;
+  /* v3.127 (T090): ferramentas que a descoberta pôs na mesa NESTA rodada e a guarda de
+     promessa pós-descoberta (o modelo ganhou a ferramenta e fechou dizendo "na próxima rodada"). */
+  const carregouNaRodada: string[] = [];
+  /* A rodada que ACABOU de rodar carregou estas (o guarda olha no topo da rodada seguinte,
+     depois que o modelo respondeu — por isso a cópia sobrevive à limpeza do topo do laço). */
+  let carregouAntes: string[] = [];
+  let repetiuMesa = false;
   /* O principal reaproveita a rodada vazia, inclusive ao responder depois de uma ferramenta de gestão. */
   const mensagemVazia = (): Mensagem => principal
     ? { role: "user", content:
@@ -2459,6 +2524,9 @@ async function executarTurnoChat(
     tem_system_prompt: Boolean(systemPrompt.trim()),
     conversa_id: conversaId,
     tarefa_id: principal?.tarefa?.id ?? null,
+    /* v3.127 (T089): o nome curto que o modelo deu à tarefa no `delegar` (null = o cartão
+       corta o pedido). */
+    tarefa_nome: principal?.tarefa?.nome ?? null,
     compactacao,
     ms: Date.now() - inicio,
     /** v3.18 (T018): tokens de entrada (conta do plano de contexto) e de saída (resposta).
@@ -2502,12 +2570,14 @@ async function executarTurnoChat(
     resetarNarracaoViva();
     parciais.clear(); /* v3.24: argumentos são por rodada — índice 0 de uma rodada ≠ da outra */
     rodadas++;
+    carregouAntes = [...carregouNaRodada];
+    carregouNaRodada.length = 0;
     /* v3.42 — fala no meio do turno: injeta ANTES de o modelo pensar nesta rodada */
     const chegadas = opts.falas?.() ?? [];
     for (const fala of chegadas) {
       mensagens.push({
         role: "user",
-        content: `(a pessoa falou enquanto você trabalhava — leve isto em conta e ajuste a resposta) ${fala}`,
+        content: `${prefixoFala} ${fala}`,
       });
       anotar({ tipo: "interrupcao", texto: fala, em: Date.now() - inicio });
       emitir?.({ tipo: "steer", texto: fala });
@@ -2728,6 +2798,24 @@ async function executarTurnoChat(
         if (!chamadas.length) rodadas--;
         continue;
       }
+      /* v3.127 (T090): a ferramenta que a descoberta acabou de pôr na mesa já vale nesta
+         rodada. Fechar o turno dizendo "na próxima rodada eu chamo" (medido em 28/12 numa
+         pergunta sobre habilidades) deixa o pedido sem resposta: repete uma vez mandando chamar. */
+      if (!principal && carregouAntes.length && PROMESSA_MESA.test(textoRodada)) {
+        if (narraViva) emitir?.({ tipo: "fala_fim" });
+        resetarNarracaoViva();
+        if (repetiuMesa) {
+          texto = "Não consegui concluir essa consulta agora. Pode repetir o pedido?";
+          break;
+        }
+        repetiuMesa = true;
+        anotar({ tipo: "aviso", texto: `ganhou ${carregouAntes.join(", ")} na mesa e prometeu chamar depois — repeti uma vez`, em: decorrido() });
+        mensagens.push({ role: "user", content:
+          `A ferramenta ${carregouAntes.join(", ")} JÁ está na sua mesa nesta resposta — não fica para a próxima rodada. ` +
+          "Chame-a agora para concluir o pedido; se não precisa mais dela, responda direto com o que já tem." });
+        if (!chamadas.length) rodadas--;
+        continue;
+      }
       /* v3.72: a rodada terminou SEM chamar ferramenta — o texto que estava sendo escrito na
          trilha É a resposta: sai do rastro e passa a ser a bolha (`mover_resposta`), uma vez,
          com a contagem exata do que já tinha sido pintado na trilha. */
@@ -2749,7 +2837,7 @@ async function executarTurnoChat(
         for (const fala of ultimas) {
           mensagens.push({
             role: "user",
-            content: `(a pessoa falou enquanto você trabalhava — leve isto em conta e ajuste a resposta) ${fala}`,
+            content: `${prefixoFala} ${fala}`,
           });
           anotar({ tipo: "interrupcao", texto: fala, em: Date.now() - inicio });
           emitir?.({ tipo: "steer", texto: fala });
@@ -2872,7 +2960,10 @@ async function executarTurnoChat(
           if (mesa.length === MAX_MESA_SUBAGENTE) break;
           if (mesa.some((spec) => spec.function.name === candidato)) continue;
           const spec = pacote.specs.find((ferramenta) => ferramenta.function.name === candidato);
-          if (spec) mesa.push(spec);
+          if (spec) {
+            mesa.push(spec);
+            carregouNaRodada.push(candidato);
+          }
         }
         if (mesa.length !== tamanho) toolsTokens = custoDoPayload([], mesa);
       }
@@ -3056,11 +3147,13 @@ async function executarTurnoChat(
 
   /* v3.116 — a resposta final do principal ganha um resumo (o texto inteiro continua na
      bolha; no modo voz é só o resumo que a voz fala). Vale para turno de texto e de voz, sem
-     corte de tamanho: o modelo decide o tamanho. Segue fora em delegação (o principal só
-     confirma a fila), em turno sem resposta e quando a conta desligou a chave. */
+     corte de tamanho: o modelo decide o tamanho. Segue fora em turno sem resposta e quando a
+     conta desligou a chave.
+     v3.127 (T091): em delegação o resumo é o próprio ack (frase curta, sem chamada extra) —
+     antes ficava NULL e o ack DIGITADO saía mudo no app (que só fala o que tem resumo_voz). */
   let resumoVoz: string | null = null;
-  if (principal && cfg.resumo_voz && !principal.tarefa && !semResposta && respostaLimpa) {
-    resumoVoz = await resumirParaVoz(cfg, pergunta, texto);
+  if (principal && cfg.resumo_voz && !semResposta && respostaLimpa) {
+    resumoVoz = principal.tarefa ? resumoDoAck(texto) : await resumirParaVoz(cfg, pergunta, texto);
   }
   const embrulho = empacotar(texto, aviso, false, resumoVoz);
   /* v3.82 (T066): turno que terminou SEM resposta escrita não mostra velocidade nem conta de

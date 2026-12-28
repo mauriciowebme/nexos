@@ -76,7 +76,7 @@ const dormir = (ms: number) => new Promise((r) => setTimeout(r, ms));
 const UUID = /^[0-9a-f]{8}-(?:[0-9a-f]{4}-){3}[0-9a-f]{12}$/;
 const TAREFA_INICIADA = "Comecei a tarefa e te aviso quando tiver o resultado.";
 const PEDIDO_ANOTADO = "Anotei. Faço assim que chegar a vez.";
-const FERRAMENTAS_EXCLUSIVAS_PRINCIPAL = ["delegar", "subagente_status", "subagente_cancelar", "subagente_remover", "subagente_mover"];
+const FERRAMENTAS_EXCLUSIVAS_PRINCIPAL = ["delegar", "subagente_falar", "subagente_status", "subagente_cancelar", "subagente_remover", "subagente_mover"];
 const FERRAMENTAS_PRINCIPAL = [...FERRAMENTAS_EXCLUSIVAS_PRINCIPAL, "descobrir_ferramentas"];
 
 function pacotePrincipal(nomes: unknown): boolean {
@@ -2493,7 +2493,10 @@ test("nexos v2 — suíte completa", async (t) => {
     /* ---------------------------------------------- 3. compactação determinística (sem LLM) */
     /* A janela comporta o prompt fixo e o pacote do principal com descoberta. Os turnos de
        enchimento passam do orçamento restante e exercitam a cascata de compactação. */
-    const janelaCompactacao = 2100;
+    /* v3.127: o pacote do principal cresceu com `subagente_falar` (ferramentas ~1112 tokens
+       e o prompt fixo ~958) — a janela acompanha o tamanho do pacote, como o comentário
+       acima já dizia (era 2100 antes da ferramenta nova; 2083 > 2040 disponíveis). */
+    const janelaCompactacao = 2400;
     const reservaCompactacao = 60;
     for (let i = 0; i < 6; i++) {
       await call("POST", "/chat", { key: OPKEY, corpo: { memoria: GAV, pergunta: `enchimento ${i} ` + "texto longo para empurrar o contexto ".repeat(24) } });
@@ -7292,6 +7295,15 @@ await bloco(t, "v3.6: máquinas por usuário — hub WS, pareamento, run, escopo
     const descAI = String((listaAI.json?.result?.tools ?? []).find((x: any) => x.name === "analisar_imagem")?.description ?? "");
     f.check("v3.92.1 descrição do analisar_imagem manda anexo_id/url em imagem grande",
       /anexo_id/.test(descAI) && /grande/.test(descAI), descAI.slice(0, 200));
+    /* v3.127 (T092): web_search aceita `fonte` (preferida; se falhar, a fila configurada continua) */
+    const toolBusca = (listaAI.json?.result?.tools ?? []).find((x: any) => x.name === "web_search");
+    const enumFonte = (toolBusca?.inputSchema?.properties?.fonte?.enum ?? []) as string[];
+    f.check("v3.127 web_search tem o campo fonte com as fontes conhecidas no schema",
+      ["auto", "ddgs", "chromium", "brave", "noticias", "duckduckgo"].every((x) => enumFonte.includes(x)),
+      JSON.stringify(enumFonte));
+    f.check("v3.127 web_search descreve o fonte como preferência, não escolha única",
+      /fonte/.test(String(toolBusca?.description ?? "")) && /prefer/i.test(String(toolBusca?.inputSchema?.properties?.fonte?.description ?? "")),
+      String(toolBusca?.inputSchema?.properties?.fonte?.description ?? "").slice(0, 160));
     f.check("v3.92.1 descrição avisa que base64 grande chega truncado",
       /truncad/i.test(descAI), descAI.slice(0, 200));
 
@@ -11559,6 +11571,322 @@ await bloco(t, "v3.6: máquinas por usuário — hub WS, pareamento, run, escopo
       } catch { /* falso já expirado */ }
     }
     f.fechar(blocoV3126);
+  });
+
+  const blocoV3127 = "v3.127: nome curto da tarefa, resumo_voz do ack, guarda da mesa e fala ao subagente";
+  await bloco(t, blocoV3127, async () => {
+    const f = fiscal();
+    const container = process.env.CONTAINER ?? "";
+    const db = process.env.DBCONTAINER ?? container.replace("-api-", "-db-");
+    const porta = 9971;
+    const endereco = `http://127.0.0.1:${porta}`;
+    const conta = `chat127-${randomBytes(4).toString("hex")}`;
+    const provedor = "suite-v3127";
+    const memoria = "suite-v3127";
+    const instrucaoFiltro = "Filtro: veja a troca do filtro de óleo da Himalayan 450.";
+    const instrucaoCalibragem = "Calibragem: veja a pressão dos pneus da Himalayan 450.";
+    const instrucaoLonga = "Longa: levante o histórico de manutenção.";
+    const instrucaoFila = "Fila: confira a revisão de 10.000 km.";
+    const instrucaoHabilidades = "Habilidades: liste o que está cadastrado na conta.";
+    const instrucaoDireta = "Direta: responda se há habilidades cadastradas.";
+    const pedidoFiltro = "Qual a troca do filtro de óleo da Himalayan 450?";
+    const pedidoCalibragem = "Qual a pressão dos pneus da Himalayan 450?";
+    const pedidoLonga = "Levante o histórico de manutenção da moto.";
+    const pedidoFila = "Confira a revisão de 10.000 km da moto.";
+    const pedidoHabilidades = "Que habilidades estão cadastradas na conta?";
+    const pedidoDireta = "Tem alguma habilidade cadastrada na conta?";
+    const nomeFiltro = "Filtro da Himalayan 450";
+    const nomeLonga = "Levantamento longo";
+    const nomeFila = "Revisão de 10.000 km";
+    const nomeHabilidades = "Habilidades da conta";
+    const falaLonga = "Considere só os dias úteis no histórico.";
+    const respostaFiltro = "O filtro de óleo é trocado a cada 10.000 km.";
+    const respostaCalibragem = "As pressões são 25 psi na frente e 29 psi atrás.";
+    const respostaFila = "A revisão de 10.000 km está em dia.";
+    const respostaLongaParcial = "Histórico levantado.";
+    const respostaLongaAjustada = "Histórico levantado só com os dias úteis.";
+    const respostaHabilidades = "A conta está saudável; nenhuma habilidade cadastrada.";
+    const respostaDireta = "A conta não tem nenhuma habilidade cadastrada.";
+    const promessaHabilidades = "A ferramenta health já está disponível para uso na próxima rodada; não consegui executar a consulta nesta mesma resposta.";
+    const respostaObrigado = "De nada, fico feliz em ajudar.";
+    const delegacoes: Record<string, { instrucao: string; nome?: string }> = {};
+    delegacoes[pedidoFiltro] = { instrucao: instrucaoFiltro, nome: nomeFiltro };
+    delegacoes[pedidoCalibragem] = { instrucao: instrucaoCalibragem };
+    delegacoes[pedidoLonga] = { instrucao: instrucaoLonga, nome: nomeLonga };
+    delegacoes[pedidoFila] = { instrucao: instrucaoFila, nome: nomeFila };
+    delegacoes[pedidoHabilidades] = { instrucao: instrucaoHabilidades, nome: nomeHabilidades };
+    delegacoes[pedidoDireta] = { instrucao: instrucaoDireta };
+    const codigo = String.raw`
+      const http = require("node:http");
+      const pedidos = [];
+      const retidas = new Map();
+      const liberadas = new Set();
+      const interrompidas = [];
+      const json = (res, dado) => {
+        res.setHeader("content-type", "application/json");
+        res.end(JSON.stringify(dado));
+      };
+      const reter = (alvo, res, concluir) => {
+        if (liberadas.has(alvo)) return concluir();
+        retidas.set(alvo, concluir);
+        res.once("close", () => {
+          retidas.delete(alvo);
+          if (!res.writableEnded) interrompidas.push(alvo);
+        });
+      };
+      const tool = (id, name, args) => ({ id, type: "function", function: { name, arguments: JSON.stringify(args) } });
+      const delegacoes = ${JSON.stringify(delegacoes)};
+      const instrucoes = ${JSON.stringify({
+        filtro: instrucaoFiltro, calibragem: instrucaoCalibragem, longa: instrucaoLonga,
+        fila: instrucaoFila, habilidades: instrucaoHabilidades, direta: instrucaoDireta,
+      })};
+      const respostas = ${JSON.stringify({
+        filtro: respostaFiltro, calibragem: respostaCalibragem, fila: respostaFila,
+        longa: respostaLongaParcial, longaAjustada: respostaLongaAjustada,
+        habilidades: respostaHabilidades, direta: respostaDireta, promessa: promessaHabilidades,
+      })};
+      http.createServer(async (req, res) => {
+        const url = new URL(req.url, "http://localhost");
+        if (url.pathname === "/estado") return json(res, { pedidos, retidas: [...retidas.keys()], interrompidas });
+        if (url.pathname === "/soltar") {
+          const alvo = url.searchParams.get("alvo");
+          liberadas.add(alvo);
+          retidas.get(alvo)?.();
+          return json(res, { ok: true });
+        }
+        let corpo = "";
+        for await (const parte of req) corpo += parte;
+        const j = JSON.parse(corpo || "{}");
+        ${roteiroDelegacao}
+        const primeira = String((mensagens.find(m => m.role === "user") || {}).content || "");
+        const sistema = String((mensagens[0] && mensagens[0].content) || "");
+        if (sistema.startsWith("Você é o assistente principal")) return responder(JSON.stringify({ juntar: false }));
+        if (sistema.startsWith("Chegou um pedido novo")) return responder(JSON.stringify({ juntar_com: [] }));
+        if (sistema.startsWith("Dê o fecho")) return responder("Fecho falado da tarefa.");
+        if (sistema.startsWith("Fale à pessoa como se você mesmo")) return responder("Resumo falado da resposta.");
+        const resultados = mensagens.filter(resultadoDaExecucao).map(m => m.content);
+        const chamou = (id) => mensagens.some(m => m.role === "tool" && m.tool_call_id === id);
+        pedidos.push({
+          pergunta: primeira, ultima: pergunta, nomes: nomesTools, resultados: resultados.length,
+          promptNovo: sistema.includes("já vem na sua próxima mensagem — chame a ferramenta agora, não prometa para depois"),
+          promessa: pergunta.includes("JÁ está na sua mesa nesta resposta"),
+          ajuste: pergunta.includes("ajustou o pedido"),
+        });
+        if (primeira.startsWith("Gesto ")) {
+          if (resultados.length) return responder(resultados.at(-1));
+          const alvo = JSON.parse(primeira.slice(6));
+          return responder("", [tool("gesto", alvo.nome, alvo.args)]);
+        }
+        if (principal) {
+          const d = delegacoes[primeira];
+          if (d) return responder("", [tool("delegacao", "delegar", d)]);
+          return responder(${JSON.stringify(respostaObrigado)});
+        }
+        if (primeira === instrucoes.filtro) return responder(respostas.filtro);
+        if (primeira === instrucoes.calibragem) return responder(respostas.calibragem);
+        if (primeira === instrucoes.fila) return responder(respostas.fila);
+        if (primeira === instrucoes.longa) {
+          if (pergunta.includes("ajustou o pedido")) return responder(respostas.longaAjustada);
+          return reter(instrucoes.longa, res, () => responder(respostas.longa));
+        }
+        if (primeira === instrucoes.habilidades) {
+          if (!chamou("descoberta-hab")) return responder("", [tool("descoberta-hab", "descobrir_ferramentas", { nome: "health" })]);
+          if (!pergunta.includes("JÁ está na sua mesa nesta resposta")) return responder(respostas.promessa);
+          if (!chamou("uso-hab")) return responder("", [tool("uso-hab", "health", {})]);
+          return responder(respostas.habilidades);
+        }
+        if (primeira === instrucoes.direta) {
+          if (!chamou("descoberta-dir")) return responder("", [tool("descoberta-dir", "descobrir_ferramentas", { nome: "health" })]);
+          return responder(respostas.direta);
+        }
+        return responder("Concluí: " + primeira);
+      }).listen(${porta}, "127.0.0.1");
+      setTimeout(() => process.exit(0), 180000);
+    `;
+    const psql = (sql: string) => execFileSync("docker", [
+      "exec", db, "sh", "-c", 'psql -v ON_ERROR_STOP=1 -U "$POSTGRES_USER" -d "$POSTGRES_DB" -tAc "$1"', "sh", sql,
+    ], { encoding: "utf8" }).trim();
+    const noFalso = (caminho: string) => JSON.parse(execFileSync("docker", [
+      "exec", container, "node", "-e",
+      "fetch(process.argv[1]).then(r=>r.text()).then(t=>process.stdout.write(t)).catch(e=>{console.error(e);process.exitCode=1;})",
+      endereco + caminho,
+    ], { encoding: "utf8", timeout: 5000 }));
+    type PedidoV3127 = {
+      pergunta: string; ultima: string; nomes: string[]; resultados: number;
+      promptNovo: boolean; promessa: boolean; ajuste: boolean;
+    };
+    type EstadoV3127 = { pedidos: PedidoV3127[]; retidas: string[]; interrompidas: string[] };
+    const lerFalso = () => noFalso("/estado") as EstadoV3127;
+    const soltar = (alvo: string) => noFalso("/soltar?alvo=" + encodeURIComponent(alvo));
+    const esperar = async <T>(ler: () => T, pronto: (valor: T) => boolean) => {
+      const prazo = Date.now() + 15_000;
+      let valor = ler();
+      while (!pronto(valor) && Date.now() < prazo) {
+        await dormir(150);
+        valor = ler();
+      }
+      return valor;
+    };
+    let chave = "";
+    const enviar = (pergunta: string, conversa_id = 0) => call("POST", "/chat", {
+      key: chave, corpo: { pergunta, memoria, provedor, conversa_id },
+    });
+    const gesto = (nome: string, args: Record<string, unknown>, conversa_id: number) =>
+      enviar("Gesto " + JSON.stringify({ nome, args }), conversa_id);
+    const fechosDa = async (conversaId: number, tarefaId: string) => {
+      const h = await call("GET", `/conversas/${conversaId}`, { key: chave });
+      return (h.json?.mensagens ?? []).filter((m: any) => m.papel === "assistant" && m.tarefa_subagente_id === tarefaId);
+    };
+    const estados = (conversaId: number) => psql(`SELECT string_agg(id||'|'||status, ',' ORDER BY ordem, id) FROM chat_tarefas
+      WHERE tenant='${conta}' AND conversa_id=${conversaId} AND tipo='subagente'`);
+
+    const subiu = Boolean(container && db && subirFalso(codigo, porta));
+    f.check("v3.127 provedor falso no ar com banco de teste configurado", subiu, { porta, container, db });
+    if (!subiu) return f.fechar(blocoV3127);
+
+    try {
+      const criada = await call("POST", "/usuarios", { key: OPKEY, corpo: { nome: conta, papel: "usuario" } });
+      chave = String(criada.json?.chave ?? "");
+      f.check("v3.127 conta isolada criada", criada.status === 201 && Boolean(chave), criada.status);
+      if (!chave) return f.fechar(blocoV3127);
+      psql(`INSERT INTO provider_config (escopo, base_url, modelo, max_rodadas, memoria_turnos, ferramentas_internas, resumo_voz)
+        VALUES ('${conta}', '', '', 5, 0, true, true)`);
+      psql(`INSERT INTO provedores (escopo, nome, tipo, base_url, modelo, mcp_interno, ativo, contexto_tokens)
+        VALUES ('${conta}', '${provedor}', 'openai', '${endereco}/v1', 'v3127-falso', true, true, 32768)`);
+      const gaveta = await call("POST", "/gavetas", { key: chave, corpo: { memoria } });
+      f.check("v3.127 gaveta da conta criada", gaveta.status === 201, gaveta.texto);
+
+      /* ---- T089: nome curto da tarefa no delegar | T091: resumo_voz do ack ---- */
+      const rFiltro = await enviar(pedidoFiltro);
+      const convFiltro = Number(rFiltro.json?.conversa_id);
+      const idFiltro = String(rFiltro.json?.tarefa_id ?? "");
+      f.check("v3.127 T089: delegar com nome devolve tarefa_nome e o ack de sempre",
+        rFiltro.status === 200 && UUID.test(idFiltro) && rFiltro.json?.tarefa_nome === nomeFiltro &&
+        rFiltro.json?.resposta === TAREFA_INICIADA, [rFiltro.json?.tarefa_nome, rFiltro.json?.resposta]);
+      f.check("v3.127 T089: o nome curto fica gravado na linha da tarefa",
+        UUID.test(idFiltro) && psql(`SELECT COALESCE(nome,'<nulo>') FROM chat_tarefas WHERE id='${idFiltro}'`) === nomeFiltro,
+        UUID.test(idFiltro) ? psql(`SELECT COALESCE(nome,'<nulo>') FROM chat_tarefas WHERE id='${idFiltro}'`) : "");
+      /* a linha do ACK, não a última da conversa: o fecho do subagente pode chegar antes desta sonda */
+      const ackBanco = psql(`SELECT COALESCE(resumo_voz,'') FROM chat_mensagens WHERE tenant='${conta}'
+        AND conversa_id=${convFiltro} AND papel='assistant' AND texto='${TAREFA_INICIADA}' ORDER BY id DESC LIMIT 1`);
+      f.check("v3.127 T091: o ack de delegação sai com resumo_voz igual ao próprio texto",
+        rFiltro.json?.resumo_voz === TAREFA_INICIADA && ackBanco === TAREFA_INICIADA,
+        [rFiltro.json?.resumo_voz, ackBanco, convFiltro]);
+      if (!(UUID.test(idFiltro) && convFiltro > 0)) return f.fechar(blocoV3127);
+
+      const rCalibragem = await enviar(pedidoCalibragem);
+      const idCalibragem = String(rCalibragem.json?.tarefa_id ?? "");
+      f.check("v3.127 T089: delegar sem nome deixa tarefa_nome nulo e a coluna NULL",
+        rCalibragem.status === 200 && rCalibragem.json?.tarefa_nome === null && UUID.test(idCalibragem) &&
+        psql(`SELECT COALESCE(nome,'<nulo>') FROM chat_tarefas WHERE id='${idCalibragem}'`) === "<nulo>",
+        [rCalibragem.json?.tarefa_nome, idCalibragem]);
+      const fechoFiltro = await lerFecho(chave, rFiltro.json ?? {});
+      f.check("v3.127 T089: a tarefa do filtro fecha com a resposta do subagente",
+        String(fechoFiltro.texto ?? "") === respostaFiltro, fechoFiltro.texto);
+      await lerFecho(chave, rCalibragem.json ?? {});
+      const rObrigado = await enviar("Obrigado");
+      f.check("v3.127 T091: resposta normal continua com o resumo gerado pelo modelo",
+        rObrigado.status === 200 && rObrigado.json?.resposta === respostaObrigado &&
+        rObrigado.json?.resumo_voz === "Resumo falado da resposta.",
+        [rObrigado.json?.resposta, rObrigado.json?.resumo_voz]);
+
+      /* ---- T090: prompt da mesa e guarda da promessa pós-descoberta ---- */
+      const rHabilidades = await enviar(pedidoHabilidades);
+      const fechoHabilidades = await lerFecho(chave, rHabilidades.json ?? {});
+      const estadoHab = await esperar(lerFalso, e => e.pedidos.filter(p => p.pergunta === instrucaoHabilidades).length >= 4);
+      const pedidosHab = estadoHab.pedidos.filter(p => p.pergunta === instrucaoHabilidades);
+      f.check("v3.127 T090: o prompt do subagente diz que a ferramenta já vale nesta resposta",
+        pedidosHab.length > 0 && pedidosHab[0]?.promptNovo === true && pedidosHab[0]?.promessa === false,
+        pedidosHab[0]);
+      f.check("v3.127 T090: ganhou a ferramenta e prometeu para depois → repete uma vez e chama",
+        pedidosHab.length === 4 && pedidosHab[2]?.promessa === true &&
+        String(fechoHabilidades.texto ?? "") === respostaHabilidades &&
+        (fechoHabilidades.ferramentas ?? []).some((x: any) => x.nome === "health" && x.ok === true),
+        [pedidosHab.length, fechoHabilidades.texto, (fechoHabilidades.ferramentas ?? []).map((x: any) => x.nome)]);
+      f.check("v3.127 T090: a repetição fica declarada no rastro do fecho",
+        (fechoHabilidades.rastro ?? []).some((sg: any) => sg.tipo === "aviso" && /prometeu chamar depois/.test(String(sg.texto))),
+        fechoHabilidades.rastro);
+      const rDireta = await enviar(pedidoDireta);
+      const fechoDireta = await lerFecho(chave, rDireta.json ?? {});
+      const pedidosDireta = lerFalso().pedidos.filter(p => p.pergunta === instrucaoDireta);
+      f.check("v3.127 T090: resposta legítima depois da descoberta não é repetida",
+        pedidosDireta.length === 2 && !pedidosDireta.some(p => p.promessa) &&
+        String(fechoDireta.texto ?? "") === respostaDireta, [pedidosDireta.length, fechoDireta.texto]);
+
+      /* ---- T088: subagente_falar (steering do subagente pelo principal) ---- */
+      const rLonga = await enviar(pedidoLonga);
+      const convLonga = Number(rLonga.json?.conversa_id);
+      const idLonga = String(rLonga.json?.tarefa_id ?? "");
+      const retido = await esperar(lerFalso, e => e.retidas.includes(instrucaoLonga));
+      f.check("v3.127 T088: a tarefa longa começa e segura a rodada no provedor",
+        rLonga.status === 200 && UUID.test(idLonga) && rLonga.json?.tarefa_nome === nomeLonga &&
+        retido.retidas.includes(instrucaoLonga), [rLonga.json?.tarefa_nome, retido.retidas]);
+      if (!(UUID.test(idLonga) && convLonga > 0)) return f.fechar(blocoV3127);
+
+      const rFila = await enviar(pedidoFila, convLonga);
+      const idFila = String(rFila.json?.tarefa_id ?? "");
+      f.check("v3.127 T088: o segundo pedido entra na fila enquanto a tarefa longa roda",
+        UUID.test(idFila) && rFila.json?.resposta === PEDIDO_ANOTADO &&
+        estados(convLonga) === `${idLonga}|rodando,${idFila}|na_fila`, [rFila.json?.resposta, estados(convLonga)]);
+
+      const naFila = await gesto("subagente_falar", { posicao: 1, texto: "Ajuste o pedido." }, convLonga);
+      f.check("v3.127 T088: fala para posição na fila é recusada com motivo",
+        naFila.status === 200 && naFila.json?.ferramentas?.[0]?.nome === "subagente_falar" &&
+        naFila.json?.ferramentas?.[0]?.ok === false && /ainda está na fila/.test(String(naFila.json?.resposta ?? "")),
+        naFila.json?.resposta);
+      const porIdFila = await gesto("subagente_falar", { id: idFila, texto: "Ajuste o pedido." }, convLonga);
+      f.check("v3.127 T088: fala por id de pedido na fila também é recusada",
+        porIdFila.json?.ferramentas?.[0]?.ok === false && /ainda está na fila/.test(String(porIdFila.json?.resposta ?? "")),
+        porIdFila.json?.resposta);
+      const alheia = await gesto("subagente_falar", { id: idFiltro, texto: "Ajuste o pedido." }, convLonga);
+      f.check("v3.127 T088: id de tarefa de outra conversa é recusado sem expor dados",
+        alheia.json?.ferramentas?.[0]?.ok === false &&
+        /^Não encontrei esse id nesta conversa\.$/.test(String(alheia.json?.resposta ?? "")), alheia.json?.resposta);
+      const fala = await gesto("subagente_falar", { texto: falaLonga }, convLonga);
+      f.check("v3.127 T088: a fala sem alvo vai para a tarefa que está rodando",
+        fala.json?.ferramentas?.[0]?.ok === true &&
+        String(fala.json?.resposta ?? "").includes(`Fala entregue à tarefa ${idLonga}`), fala.json?.resposta);
+
+      soltar(instrucaoLonga);
+      const fechoLonga = await lerFecho(chave, { conversa_id: convLonga, tarefa_id: idLonga });
+      const pedidoAjustado = lerFalso().pedidos.find(p => p.pergunta === instrucaoLonga && p.ajuste);
+      const mensagensLonga = await fechosDa(convLonga, idLonga);
+      f.check("v3.127 T088: o subagente lê a fala no topo da rodada seguinte e muda a resposta",
+        String(fechoLonga.texto ?? "").startsWith(respostaLongaParcial) &&
+        String(fechoLonga.texto ?? "").includes(respostaLongaAjustada) && Boolean(pedidoAjustado) &&
+        String(pedidoAjustado?.ultima ?? "").includes("quem te pediu o trabalho ajustou o pedido"),
+        [fechoLonga.texto, pedidoAjustado?.ultima]);
+      f.check("v3.127 T088: a fala aparece no rastro do fecho e o fecho sai uma vez só",
+        (fechoLonga.rastro ?? []).some((sg: any) => sg.tipo === "interrupcao" && sg.texto === falaLonga) &&
+        mensagensLonga.length === 1, [mensagensLonga.length, fechoLonga.rastro]);
+
+      const fechoFila = await aguardarFecho(chave, convLonga, idLonga);
+      const mensagemFila = (await fechosDa(convLonga, idFila))[0];
+      f.check("v3.127 T088: o pedido da fila é promovido depois que a tarefa longa fecha",
+        fechoFila.status === 200 && fechoFila.json?.estado === "pronto" && fechoFila.json?.tarefa_id === idFila &&
+        String(mensagemFila?.texto ?? "") === respostaFila,
+        [fechoFila.json?.tarefa_id, mensagemFila?.texto, fechoFila.json?.texto]);
+      const encerrada = await gesto("subagente_falar", { id: idLonga, texto: "Mais um ajuste." }, convLonga);
+      f.check("v3.127 T088: fala para tarefa já encerrada é recusada",
+        encerrada.json?.ferramentas?.[0]?.ok === false &&
+        /Essa tarefa já foi encerrada\./.test(String(encerrada.json?.resposta ?? "")), encerrada.json?.resposta);
+      const vazia = await gesto("subagente_falar", { texto: "Mais um ajuste." }, convLonga);
+      f.check("v3.127 T088: sem tarefa rodando a fala é recusada com motivo",
+        vazia.json?.ferramentas?.[0]?.ok === false &&
+        /Não há tarefa em andamento nesta conversa/.test(String(vazia.json?.resposta ?? "")), vazia.json?.resposta);
+    } finally {
+      if (chave) await call("DELETE", `/usuarios/${conta}`, { key: OPKEY });
+      psql(`DELETE FROM chat_mensagens WHERE tenant='${conta}';
+        DELETE FROM chat_tarefas WHERE tenant='${conta}';
+        DELETE FROM conversas WHERE tenant='${conta}';
+        DELETE FROM gavetas WHERE tenant='${conta}';
+        DELETE FROM provider_config WHERE escopo='${conta}';
+        DELETE FROM provedores WHERE escopo='${conta}';`);
+      try {
+        execFileSync("docker", ["exec", container, "sh", "-c", pkill(porta)], { stdio: "ignore" });
+      } catch { /* falso já expirado */ }
+    }
+    f.fechar(blocoV3127);
   });
 
   await bloco(t, "freio de força bruta (último: bloqueia o IP)", async () => {

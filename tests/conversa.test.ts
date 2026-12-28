@@ -13,7 +13,7 @@ import assert from "node:assert/strict";
 import {
   chaveConversa, definirConversa, enviar, estado, pedirParada, reativar, registrarTarefa, repetirUltima, semear, tarefaViva,
   capturaNaJanela, estadoFechoVoz, falaExpirada, JANELA_VOZ_MS, JUNTA_FALA_MS,
-  podeContinuarFala, retirarVozDaFila, tarefasQueSumiram, textoFechoVoz, VALIDADE_FALA_MS, type Transportar,
+  nomeDoCartao, podeContinuarFala, retirarVozDaFila, tarefasQueSumiram, textoFechoVoz, VALIDADE_FALA_MS, type Transportar,
 } from "../frontend/src/lib/conversa";
 import type { EventoTransporte, SegmentoRastro } from "../frontend/src/lib/conversa";
 import { enderecoDe, lerEndereco } from "../frontend/src/lib/rota";
@@ -369,4 +369,16 @@ test("v3.123 — decidirFala: modo janela (desligado) mantém os 45 s de hoje", 
   assert.equal(decidirFala({ ...base, ativou: false, naJanela: true }), "aceita");
   assert.equal(decidirFala({ ...base, ativou: false, naJanela: false }), "janela-fechada");
   assert.equal(decidirFala({ ...base, ativou: false, naJanela: false, continua: true }), "aceita");
+});
+
+
+test("v3.127 — nomeDoCartao: usa o nome curto do delegar e, sem ele, corta o pedido", () => {
+  assert.equal(nomeDoCartao("  Filtro da Himalayan 450 ", "pedido inteiro comprido"), "Filtro da Himalayan 450");
+  assert.equal(nomeDoCartao(null, "Trocar o óleo"), "Trocar o óleo");
+  assert.equal(nomeDoCartao("", "Trocar o óleo"), "Trocar o óleo");
+  assert.equal(nomeDoCartao("   ", "  "), "");
+  const pedido = "Levante o histórico completo de manutenção da moto Himalayan 450 e resuma";
+  const corte = nomeDoCartao(undefined, pedido);
+  assert.ok(corte.length <= 61 && corte.endsWith("…"), "corte de 60 + reticências: " + corte);
+  assert.ok(pedido.startsWith(corte.slice(0, -1)), "corte é prefixo exato do pedido");
 });

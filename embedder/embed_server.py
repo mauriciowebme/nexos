@@ -18,9 +18,11 @@ from sentence_transformers import SentenceTransformer
 
 try:  # uvicorn importa como pacote (embedder.embed_server)
     from . import audio as motor_audio
+    from . import busca as motor_busca
     from . import ocr as motor_ocr
 except ImportError:  # execução direta / warmup do build (cwd = embedder/)
     import audio as motor_audio
+    import busca as motor_busca
     import ocr as motor_ocr
 
 MODEL_NAME = (os.environ.get("NEXOS_MODEL") or os.environ.get("MINIRAG_MODEL", "nomic-ai/nomic-embed-text-v1.5"))
@@ -71,6 +73,14 @@ class TtsBody(BaseModel):
     voz: str | None = None
 
 
+class BuscaBody(BaseModel):
+    """v3.127 (T092): busca na web pelo ddgs (o Node chama antes da raspagem HTML)."""
+
+    query: str = Field(min_length=1, max_length=300)
+    k: Optional[int] = Field(default=5, ge=1, le=10)
+    site: Optional[str] = Field(default=None, max_length=120)
+
+
 class GatewayVozBody(BaseModel):
     # URL do serviço central de voz (ex.: https://voice.techupsistemas.com). "" desliga e
     # o embedder volta à cadeia local. Vale a partir da próxima chamada, sem reiniciar.
@@ -90,6 +100,7 @@ def health():
             "tts": motor_audio.tts_disponivel(),
             "gateway": motor_audio.gateway_ativo(),
         },
+        "busca": motor_busca.disponivel(),
     }
 
 
@@ -150,6 +161,15 @@ def tts_endpoint(body: TtsBody):
         "mime": mime,
         "ms": int((time.monotonic() - t0) * 1000),
     }
+
+
+@app.post("/busca")
+def busca_endpoint(body: BuscaBody):
+    """v3.127 (T092): busca GERAL na web pelo ddgs. Sem resultado, 503 (o Node segue na fila antiga)."""
+    try:
+        return motor_busca.buscar(body.query, k=body.k or 5, site=body.site or "")
+    except motor_busca.BuscaErro as e:
+        raise HTTPException(status_code=503, detail=str(e))
 
 
 @app.post("/voz/gateway")

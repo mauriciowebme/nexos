@@ -1,9 +1,11 @@
 /** Busca e leitura na web para o chat (v3.32).
  *
- * Sem chave de API: o buscador é a página pública do Brave (a única que respondeu
- * da VPS sem captcha — DDG devolve 202 anti-bot, Mojeek captcha, Bing sem resultados
- * no HTML). Se o Brave falhar, cai para os RSS de notícia (Bing/Google), que servem
- * para fatos recentes mas não para consulta geral — o resultado diz de onde veio.
+ * Sem chave de API. v3.127 (T092): a PRIMEIRA fonte é a rota /busca do embedder (ddgs —
+ * biblioteca do DuckDuckGo que fala com bing/yahoo/yandex; medido 28/12: 8 de 8 consultas,
+ * enquanto a raspagem HTML da VPS levava Brave 429 e DuckDuckGo 202). Reserva: página
+ * pública do Brave (que já foi a única que respondeu da VPS), RSS de notícia
+ * (Bing/Google), que servem para fatos recentes mas não para consulta geral, e o html
+ * do DuckDuckGo. O resultado diz de onde veio.
  *
  * Leitura de página (web_open) é livre: baixa o HTML e devolve texto limpo, com
  * trava contra endereço interno (SSRF).
@@ -11,6 +13,8 @@
 import { lookup } from "node:dns/promises";
 import { isIP } from "node:net";
 import { renderizar } from "./navegador";
+import { CONFIG } from "./config";
+import { postEmbedder } from "./embed";
 
 const UA =
   "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/124.0 Safari/537.36";
@@ -221,28 +225,43 @@ function limparQuery(q: string) {
   return t.slice(0, 300);
 }
 
-export async function buscarWeb(args: {
-  query: string;
-  k?: number;
-  site?: string;
-}): Promise<{ query: string; fonte: string; resultados: ResultadoWeb[] }> {
-  const base = limparQuery(args.query);
-  const k = Math.min(Math.max(Number(args.k) || 5, 1), 10);
-  const site = (args.site ?? "").trim();
-  const q = site ? `${base} site:${site}` : base;
-  const falhas: string[] = [];
+export type FonteBusca = { fonte: string; resultados: ResultadoWeb[] };
 
-  try {
-    const r = await baixar(`https://search.brave.com/search?q=${encodeURIComponent(q)}&source=web`);
-    if (r.status === 200) {
-      const achados = lerBrave(r.texto, k);
-      if (achados.length) return { query: base, fonte: "brave", resultados: achados };
-      falhas.push(`brave: página sem resultados (${r.bytes} bytes)`);
-    } else falhas.push(`brave: http ${r.status}`);
-  } catch (e) {
-    falhas.push(`brave: ${(e as Error).message}`);
-  }
+/** v3.127 (T092): cada fonte levanta Error com o motivo quando não traz resultado. */
+async function fonteDdgs(q: string, k: number): Promise<FonteBusca> {
+  const r = await postEmbedder("/busca", { query: q, k }, 25000);
+  if (!r.ok) throw new Error(`http ${r.status}`);
+  const j = (await r.json()) as { fonte?: string; resultados?: ResultadoWeb[] };
+  const achados = (j.resultados ?? []).filter((x) => x && x.url);
+  if (!achados.length) throw new Error("sem resultados");
+  return { fonte: j.fonte || "ddgs", resultados: achados.slice(0, k) };
+}
 
+/** Chromium do container (o mesmo do web_open) abrindo o html do DuckDuckGo. Medido em
+ *  28/12 no container: com o UA "HeadlessChrome" o DDG/Brave respondem 202/captcha; com o
+ *  UA de Chrome comum (o override do navegador.ts) o DDG devolve a página com resultados, que
+ *  o mesmo lerDuckDuckGo já lê. O Brave via Chromium levava captcha depois de algumas
+ *  consultas — por isso o motor daqui é o DDG html. */
+async function fonteChromium(q: string, k: number): Promise<FonteBusca> {
+  const url = `https://html.duckduckgo.com/html/?q=${encodeURIComponent(q)}`;
+  const r = await renderizar(url, "document.documentElement ? document.documentElement.outerHTML : ''");
+  const html = typeof r.valor === "string" ? r.valor : r.texto;
+  const achados = lerDuckDuckGo(html, k);
+  if (!achados.length) throw new Error(`página sem resultados (${html.length} chars)`);
+  return { fonte: "chromium", resultados: achados };
+}
+
+async function fonteBrave(q: string, k: number): Promise<FonteBusca> {
+  const r = await baixar(`https://search.brave.com/search?q=${encodeURIComponent(q)}&source=web`);
+  if (r.status !== 200) throw new Error(`http ${r.status}`);
+  const achados = lerBrave(r.texto, k);
+  if (!achados.length) throw new Error(`página sem resultados (${r.bytes} bytes)`);
+  return { fonte: "brave", resultados: achados };
+}
+
+/** RSS de notícia (Bing/Google News): serve para fato recente, não para consulta geral. */
+async function fonteNoticias(q: string, k: number): Promise<FonteBusca> {
+  const erros: string[] = [];
   for (const [nome, url] of [
     ["bing-news", `https://www.bing.com/news/search?q=${encodeURIComponent(q)}&format=RSS`],
     [
@@ -252,31 +271,76 @@ export async function buscarWeb(args: {
   ] as const) {
     try {
       const r = await baixar(url, "application/rss+xml,application/xml;q=0.9,*/*;q=0.8");
-      if (r.status === 200) {
-        const achados = lerRss(r.texto, k);
-        if (achados.length) return { query: base, fonte: nome, resultados: achados };
-        falhas.push(`${nome}: sem itens`);
-      } else falhas.push(`${nome}: http ${r.status}`);
+      if (r.status !== 200) {
+        erros.push(`${nome}: http ${r.status}`);
+        continue;
+      }
+      const achados = lerRss(r.texto, k);
+      if (achados.length) return { fonte: nome, resultados: achados };
+      erros.push(`${nome}: sem itens`);
+    } catch (e) {
+      erros.push(`${nome}: ${(e as Error).message}`);
+    }
+  }
+  throw new Error(erros.join(" | "));
+}
+
+async function fonteDuckDuckGo(q: string, k: number): Promise<FonteBusca> {
+  const r = await baixar(`https://html.duckduckgo.com/html/?q=${encodeURIComponent(q)}`);
+  if (r.status !== 200) throw new Error(`http ${r.status}`);
+  const achados = lerDuckDuckGo(r.texto, k);
+  if (!achados.length) throw new Error(`sem itens (${r.bytes} bytes)`);
+  return { fonte: "duckduckgo", resultados: achados };
+}
+
+const FONTES_BUSCA: Record<string, (q: string, k: number) => Promise<FonteBusca>> = {
+  ddgs: fonteDdgs,
+  chromium: fonteChromium,
+  brave: fonteBrave,
+  noticias: fonteNoticias,
+  duckduckgo: fonteDuckDuckGo,
+};
+
+export async function buscarWeb(args: {
+  query: string;
+  k?: number;
+  site?: string;
+  fonte?: string;
+}): Promise<{ query: string; fonte: string; resultados: ResultadoWeb[] }> {
+  const base = limparQuery(args.query);
+  const k = Math.min(Math.max(Number(args.k) || 5, 1), 10);
+  const site = (args.site ?? "").trim();
+  const q = site ? `${base} site:${site}` : base;
+  const falhas: string[] = [];
+
+  /* v3.127 (T092): a ordem das fontes é CONFIGURAÇÃO (NEXOS_BUSCA_FONTES), não código.
+     Padrão: ddgs (rápido, sem chave) → chromium do container (DDG html com UA de Chrome)
+     → brave HTTP → notícias (RSS) → duckduckgo html.
+     v3.127 (T092, ajuste): o chamador pelo MCP pode pedir uma PREFERIDA no campo `fonte`
+     ("chromium", "ddgs"...); ela vai para a frente da fila e, se falhar, a fila configurada
+     continua — não é escolha única. "auto" ou vazio = só a fila configurada. */
+  const preferida = (args.fonte ?? "").trim().toLowerCase();
+  const fila = preferida && preferida !== "auto" ? [preferida, ...CONFIG.buscaFontes.filter((f) => f !== preferida)] : CONFIG.buscaFontes;
+
+  for (const nome of fila) {
+    const correr = FONTES_BUSCA[nome];
+    if (!correr) {
+      falhas.push(`${nome}: fonte desconhecida`);
+      continue;
+    }
+    try {
+      const r = await correr(q, k);
+      if (r.resultados.length) return { query: base, fonte: r.fonte, resultados: r.resultados };
+      falhas.push(`${nome}: sem resultados`);
     } catch (e) {
       falhas.push(`${nome}: ${(e as Error).message}`);
     }
   }
 
-  /* T071 (3.92.0): busca GERAL por último. Medido em produção (03/12): brave devolvia
-     429 e as duas fontes de notícia respondiam "sem itens" para assunto que não é
-     notícia — 3 de 3 chamadas de web_search falharam e a tool não tinha para onde cair. */
-  try {
-    const r = await baixar(`https://html.duckduckgo.com/html/?q=${encodeURIComponent(q)}`);
-    if (r.status === 200) {
-      const achados = lerDuckDuckGo(r.texto, k);
-      if (achados.length) return { query: base, fonte: "duckduckgo", resultados: achados };
-      falhas.push(`duckduckgo: sem itens (${r.bytes} bytes)`);
-    } else falhas.push(`duckduckgo: http ${r.status}`);
-  } catch (e) {
-    falhas.push(`duckduckgo: ${(e as Error).message}`);
-  }
-
-  throw new Error(`busca indisponivel agora (${falhas.join(" | ")}). Tente de novo em instantes ou use web_open com uma URL conhecida.`);
+  throw new Error(
+    `busca indisponivel agora (${falhas.join(" | ")}). Tente de novo em instantes, use web_open com uma URL conhecida ou ` +
+      `abra a busca pelo navegador (a máquina do dono). Fontes configuradas: ${CONFIG.buscaFontes.join(", ") || "(nenhuma)"}.`,
+  );
 }
 
 const BLOQUEADOS = [

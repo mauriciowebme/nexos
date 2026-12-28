@@ -28,7 +28,7 @@ import {
   type Linha,
   type SegmentoRastro,
   type Transportar, tarefaViva, falarNoTurno, type AnexoEnviado, type RetratoContexto, velocidadeDoCusto,
-  type EstadoTarefaVoz } from "../lib/conversa";
+  nomeDoCartao, type EstadoTarefaVoz } from "../lib/conversa";
 import type { ChatHistorico, Compactacao, ProviderResp } from "../types";
 
 /** v3.73: número no jeito brasileiro (18.400), porque o do medidor é lido por gente. */
@@ -268,6 +268,7 @@ const EXEMPLOS_VAZIO: ExemploCartao[] = [
 const ROTULOS_FERRAMENTA: Record<string, string> = {
   delegar: "ao subagente",
   subagente_status: "o subagente",
+  subagente_falar: "o subagente",
   subagente_cancelar: "o subagente",
   subagente_remover: "da fila",
   health: "a saúde do servidor",
@@ -327,6 +328,7 @@ const ROTULOS_FERRAMENTA: Record<string, string> = {
 const VERBO_FERRAMENTA: Record<string, string> = {
   delegar: "Passando",
   subagente_status: "Vendo",
+  subagente_falar: "Ajustando",
   subagente_cancelar: "Cancelando",
   subagente_remover: "Removendo",
   escrever_arquivo: "Escrevendo", editar_no_local: "Editando", edit_doc: "Editando",
@@ -2296,13 +2298,16 @@ export function Chat({
               {snap.contexto && contextoAberto && <MedidorContextoDetalhe ctx={snap.contexto} />}
               {verTarefas && itensFila > 0 && (
                 <div className="chat-painel" id="chatPainelTarefas" data-testid="chatPainelTarefas" aria-label="Tarefas em andamento">
-                  {tarefasVivas.map((tarefa) => (
+                  {tarefasVivas.map((tarefa) => {
+                    /* v3.127 (T089): "Em execução · Nome curto" (sem nome, o corte do pedido). */
+                    const titulo = nomeDoCartao(tarefa.nome, tarefa.pedido);
+                    return (
                     <div key={tarefa.id} className="chat-painel-linha">
                       <div className="chat-painel-txt">
                         <div className={"chat-painel-est" + (tarefa.estado === "rodando" ? " viva" : "")}>
-                          {ROTULO_TAREFA_VOZ[tarefa.estado]}
+                          {ROTULO_TAREFA_VOZ[tarefa.estado]}{titulo ? ` · ${titulo}` : ""}
                         </div>
-                        {tarefa.pedido && <div className="chat-painel-ped">{tarefa.pedido}</div>}
+                        {tarefa.nome && tarefa.pedido && <div className="chat-painel-ped">{tarefa.pedido}</div>}
                       </div>
                       {tarefa.estado === "rodando" && (
                         <button type="button" className="btn btn-mini btn-perigo" disabled={tarefa.cancelando || tarefa.cancelamentoAceito}
@@ -2311,7 +2316,8 @@ export function Chat({
                         </button>
                       )}
                     </div>
-                  ))}
+                    );
+                  })}
                   {vozNaFila.map((turno) => (
                     <div key={turno.id} className="chat-painel-linha">
                       <div className="chat-painel-txt">
