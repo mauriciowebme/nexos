@@ -75,7 +75,8 @@ const registros = new Map<string, Registro>();
 const INTERVALO_FECHO = 1500;
 const LIMITE_FECHO = 5 * 60_000;
 const PRAZO_STT = 25_000;
-const PRAZO_TTS = 20_000;
+/* 28/12: 20 s cortava o áudio quando o edge falha e cai no Kokoro (18–66 s em 350–470 chars). */
+const PRAZO_TTS = 60_000;
 const PRAZO_CONSULTA = 12_000;
 const MARGEM_ECO = 250;
 const LIMITE_FILA_STT = 8;
