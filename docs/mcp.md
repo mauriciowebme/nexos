@@ -1,6 +1,6 @@
 # nexos como servidor MCP
 
-> **Última atualização:** 28/12/2026 · **Versão:** 3.126.0 · **Medido no ambiente de teste; `tools/list` do operador conferido no ar (67)**
+> **Última atualização:** 28/12/2026 · **Versão:** 3.127.0 · **Medido no ambiente de teste; `tools/list` do operador conferido no ar (67)**
 
 O nexos é **três coisas ao mesmo tempo**, e é bom que isso esteja escrito num lugar só:
 
@@ -85,6 +85,13 @@ para a conta comum (medido no ambiente de teste na 3.125.0).
 | Usuários e MCP | 6 | `listar_usuarios`, `criar_usuario`, `apagar_usuario`, `esquecimento`, `listar_mcp`, `gerir_mcp` |
 | Pareamento | 1 | `gerar_pareamento` |
 | Máquinas (túnel) | 30 | só existem com o **controle de máquinas** ligado pelo operador |
+
+**`web_search` com fontes em fila configurável (v3.127.0):** `NEXOS_BUSCA_FONTES` (padrão
+`ddgs,chromium,brave,noticias,duckduckgo`) define a ordem das fontes; o campo opcional `fonte`
+(`auto`, `ddgs`, `chromium`, `brave`, `noticias`, `duckduckgo`) põe a preferida na frente da fila e, se
+ela falhar, a fila continua (`auto`/ausente = só a fila; nome desconhecido cai na fila). A resposta diz
+de onde veio (`fonte`). `ddgs` roda no embedder (`/busca`, `ddgs==9.16.0`); `chromium` é o Chromium do
+container abrindo o html do DuckDuckGo com UA de Chrome comum.
 
 **`descobrir_ferramentas`** consulta, em somente leitura, o catálogo real da conta para o
 principal e o subagente, com índice, busca por necessidade ou descrição e parâmetros por nome.
