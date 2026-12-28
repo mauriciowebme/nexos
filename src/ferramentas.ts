@@ -353,9 +353,15 @@ export type PacoteFerramentas = {
   externos: number;
 };
 
+export const DESCRICAO_DESCOBERTA_PRINCIPAL =
+  "Catálogo do que existe nesta conta — só leitura, não executa nada. Lista ou busca as ferramentas disponíveis (nome, origem e o que fazem), inclusive as que o subagente executa. Chame SEMPRE antes de dizer que não consegue fazer algo, que não tem acesso, que não existe ou que não sabe. Para executar, delegue citando o nome da ferramenta. Sem argumentos devolve o índice completo.";
+
 export const DESCOBRIR_FERRAMENTAS: FerramentaEspec = {
   name: "descobrir_ferramentas",
-  description: "Catálogo do que existe nesta conta — só leitura, não executa nada. Lista ou busca as ferramentas disponíveis (nome, origem e o que fazem), inclusive as que o subagente executa. Chame SEMPRE antes de dizer que não consegue fazer algo, que não tem acesso, que não existe ou que não sabe. Para executar, delegue citando o nome da ferramenta. Sem argumentos devolve o índice completo.",
+  description: DESCRICAO_DESCOBERTA_PRINCIPAL.replace(
+    "Para executar, delegue citando o nome da ferramenta.",
+    "Para executar, use a ferramenta encontrada (o agente principal delega esse uso ao subagente).",
+  ),
   inputSchema: {
     type: "object",
     properties: {

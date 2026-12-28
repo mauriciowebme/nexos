@@ -29,6 +29,7 @@ import {
   type ChamadaFerramenta,
   type PacoteFerramentas,
   DESCOBRIR_FERRAMENTAS,
+  DESCRICAO_DESCOBERTA_PRINCIPAL,
   executarFerramenta,
   mascararArgs,
   mascararTexto,
@@ -1651,10 +1652,58 @@ const PROMPT_AGENTE =
 
 /* v3.108 — promessas de consulta sem delegação precisam de uma nova tentativa. */
 /* v3.113 — regra que fecha o turno do subagente: entrega do arquivo (T082) e leitura do anexo (T085). */
-const SUFIXO_SUBAGENTE =
+const SUFIXO_SUBAGENTE = (descobertaSobDemanda: boolean) =>
   "\nExecute a instrução delegada e devolva o resultado e eventuais problemas ao agente principal." +
   " Para entregar um arquivo à pessoa (imagem, planilha, PDF, relatório), gere-o e anexe com nexos.anexar(\"nome.ext\") dentro do rodar_python — o arquivo vai anexo ao fecho; só citar o caminho não entrega nada." +
-  " Para ler um anexo já enviado (CSV, TXT, PDF, planilha, documento), use ler_anexo com o id — não precisa de máquina online.";
+  " Para ler um anexo já enviado (CSV, TXT, PDF, planilha, documento), use ler_anexo com o id — não precisa de máquina online." +
+  (descobertaSobDemanda ? " Você começa com a ferramenta de descoberta e as que já usou nesta conversa; quando precisar de outra, chame descobrir_ferramentas com a necessidade em palavras e ela entra na mesa na rodada seguinte." : "");
+
+const MAX_LEMBRADAS = 5;
+const MAX_MESA_SUBAGENTE = 12;
+
+export function mesaInicialDoSubagente(pacote: PacoteFerramentas, lembradas: string[]): PacoteFerramentas["specs"] {
+  const descoberta = pacote.specs.find((spec) => spec.function.name === DESCOBRIR_FERRAMENTAS.name);
+  if (!descoberta) return pacote.specs;
+  const mesa = [descoberta];
+  for (const nome of new Set(lembradas)) {
+    if (mesa.length === 1 + MAX_LEMBRADAS) break;
+    if (nome === "chat" || nome === DESCOBRIR_FERRAMENTAS.name) continue;
+    const spec = pacote.specs.find((ferramenta) => ferramenta.function.name === nome);
+    if (spec) mesa.push(spec);
+  }
+  return mesa;
+}
+
+export function nomesParaCarregar(saida: string): string[] {
+  try {
+    const catalogo = JSON.parse(saida);
+    if (catalogo?.modo === "detalhe" && typeof catalogo.ferramenta?.nome === "string" && catalogo.ferramenta.nome) {
+      return [catalogo.ferramenta.nome];
+    }
+    if (catalogo?.modo === "busca" && Array.isArray(catalogo.ferramentas)) {
+      return catalogo.ferramentas.flatMap((ferramenta: { nome?: unknown } | null) =>
+        typeof ferramenta?.nome === "string" && ferramenta.nome ? [ferramenta.nome] : []);
+    }
+  } catch { /* uma saída inválida não carrega ferramentas */ }
+  return [];
+}
+
+async function ferramentasLembradas(tenant: string, conversaId: number, pacote: PacoteFerramentas): Promise<string[]> {
+  const { rows } = await q<{ ferramentas: ChamadaFerramenta[] | null }>(
+    `SELECT ferramentas FROM chat_tarefas
+     WHERE tenant = $1 AND conversa_id = $2 AND tipo = 'subagente' AND status IN ('terminou', 'falhou')
+     ORDER BY criado_em DESC, id DESC LIMIT 10`,
+    [tenant, conversaId],
+  );
+  const rotas = [...pacote.rotas];
+  return rows.flatMap(({ ferramentas }) => (Array.isArray(ferramentas) ? ferramentas : []).flatMap((chamada) => {
+    if (chamada?.ok !== true) return [];
+    if (chamada.servidor === "nexos") return [chamada.nome];
+    /* No registro, MCP externo guarda o nome original; no payload, o nome inclui o servidor. */
+    const rota = rotas.find(([, destino]) => destino.servidor === chamada.servidor && destino.original === chamada.nome);
+    return rota ? [rota[0]] : [];
+  }));
+}
 /* "estou vendo que..." é constatação, não promessa — só "vendo/olhando" com objeto implícito conta. */
 const PROMESSA_VOZ = /\b(?:(?:estou|t[oô])\s+(?:(?:já|só|aqui|agora)\s+)?(?:checando|verificando|conferindo|buscando|procurando|vendo(?!\s+que\b)|olhando(?!\s+que\b))|(?:vou|deixa eu)\s+(?:checar|ver|olhar|verificar|conferir|buscar|procurar))\b/i;
 // "Não consigo" também cobre as variantes seguidas de ver, acessar ou consultar.
@@ -1724,7 +1773,7 @@ const PACOTE_DELEGAR: PacoteFerramentas = {
     type: "function",
     function: {
       name: DESCOBRIR_FERRAMENTAS.name,
-      description: DESCOBRIR_FERRAMENTAS.description,
+      description: DESCRICAO_DESCOBERTA_PRINCIPAL,
       parameters: DESCOBRIR_FERRAMENTAS.inputSchema,
     },
   }],
@@ -2142,12 +2191,16 @@ async function executarTurnoChat(
   const systemPrompt = principal ? [PROMPT_AGENTE + quemFala, instrucoes].filter(Boolean).join("\n\n") : instrucoes;
   const mcpInterno = !principal && cfg.mcp_interno;
   const pacote = principal ? PACOTE_DELEGAR : await pacoteDeFerramentas(mcpInterno, { tenant, operador: user.operador });
+  const descobertaSobDemanda = !principal && pacote.specs.some((spec) => spec.function.name === DESCOBRIR_FERRAMENTAS.name);
+  const mesa = descobertaSobDemanda
+    ? mesaInicialDoSubagente(pacote, await ferramentasLembradas(tenant, conversaId, pacote))
+    : pacote.specs;
   /* v3.117 (dono, 22/12): o principal usa o mesmo orçamento de rodadas da conta que o
      subagente — antes eram 2 fixas (só UMA rodada de ferramenta de fato, porque a guarda
      corta em rodadas < maxRodadas). Com `status` + `delegar` no mesmo turno o 2 parava o
      segundo antes de rodar. */
   const maxRodadas = cfg.max_rodadas;
-  const toolsTokens = custoDoPayload([], pacote.specs.length ? pacote.specs : undefined);
+  let toolsTokens = custoDoPayload([], mesa.length ? mesa : undefined);
 
   /* v3.0 — memória + orçamento. A conversa anterior volta para o modelo (por gaveta), e o payload
      INTEIRO é cortado para caber na janela. A compactação é regra determinística, sem LLM e sem
@@ -2158,7 +2211,7 @@ async function executarTurnoChat(
   /* O índice das habilidades entra no prompt de quem pode chamar `ler_habilidade`. */
   const indiceHabs = principal ? "" : await indiceHabilidades(tenant);
   const plano = montarPayload({
-    system: systemPrompt + indiceHabs + (subagente ? SUFIXO_SUBAGENTE : ""),
+    system: systemPrompt + indiceHabs + (subagente ? SUFIXO_SUBAGENTE(descobertaSobDemanda) : ""),
     historico,
     pergunta,
     toolsTokens,
@@ -2181,7 +2234,7 @@ async function executarTurnoChat(
      + pergunta + nota de anexo) e ferramentas. A soma delas É o total do medidor: nada de
      número que não bate com a régua usada para cortar. Calculado sobre as mensagens REAIS
      (depois da nota de anexo), não sobre o plano teórico. */
-  const ferramentasTokens = plano.ferramentas;
+  let ferramentasTokens = plano.ferramentas;
   /* v3.108 — o que a compactação NÃO pode cortar: as instruções (system) e a última pergunta. Se
      só isso já passa do teto, nenhuma tesoura resolve e o provedor responderia com erro opaco. */
   const obrigatorioTokens = (() => {
@@ -2465,14 +2518,14 @@ async function executarTurnoChat(
     const principalSemOrcamento = principal && maxRodadas === 0;
     const podeExecutarFerramentas = principalSemOrcamento ? rodadas <= 1 : rodadas <= maxRodadas;
     /* v3.115: a partir da 2ª repetição da resposta vazia o subagente chama o modelo SEM ferramentas. */
-    const usaFerramentas = pacote.specs.length > 0 && (maxRodadas > 0 || principalSemOrcamento) && (!principal || podeExecutarFerramentas) && !semFerramentasNaRodada;
+    const usaFerramentas = mesa.length > 0 && (maxRodadas > 0 || principalSemOrcamento) && (!principal || podeExecutarFerramentas) && !semFerramentasNaRodada;
     let saiuTexto = false;
     /* cada rodada coloca mais um resultado de ferramenta no payload: aperta ANTES de chamar */
-    if (rodadas > 1) {
+    if (rodadas > 1 || (descobertaSobDemanda && !usaFerramentas)) {
       const apertado = apertarRodada(mensagens as MsgChat[], {
         janela: cfg.janela,
         reserva: cfg.reserva_tokens,
-        toolsTokens,
+        toolsTokens: descobertaSobDemanda && !usaFerramentas ? 0 : toolsTokens,
         verbatim: cfg.comp.protectLastN,
       });
       mensagens.length = 0;
@@ -2485,6 +2538,7 @@ async function executarTurnoChat(
       totalReal = null;
       compactacao.origem_contagem = "estimativa";
       compactacao.estimado = true;
+      ferramentasTokens = apertado.ferramentas;
       fatias = reparticao(mensagens);
       compactacao.detalhe = fatias;
       compactacao.tokens = fatias.prompt + fatias.conversa + fatias.ferramentas;
@@ -2507,7 +2561,7 @@ async function executarTurnoChat(
     let r: Awaited<ReturnType<typeof chamarModelo>>;
     try {
       r = await chamarModelo(cfg, mensagens, {
-        tools: usaFerramentas ? pacote.specs : undefined,
+        tools: usaFerramentas ? mesa : undefined,
         stream: Boolean(emitir),
         /* v3.24: cada rodada traz chamadas novas — o acumulador de argumentos zera aqui */
         onArgs: emitir
@@ -2811,6 +2865,17 @@ async function executarTurnoChat(
       const exec = principal ? await executarDelegacao(nome, args)
         : await executarFerramenta(nome, args, user, pacote, { memoria });
       const duracao = Date.now() - antes;
+      if (descobertaSobDemanda && exec.ok && mesa.length < MAX_MESA_SUBAGENTE) {
+        const nomes = nome === DESCOBRIR_FERRAMENTAS.name ? nomesParaCarregar(exec.saida) : [nome];
+        const tamanho = mesa.length;
+        for (const candidato of nomes) {
+          if (mesa.length === MAX_MESA_SUBAGENTE) break;
+          if (mesa.some((spec) => spec.function.name === candidato)) continue;
+          const spec = pacote.specs.find((ferramenta) => ferramenta.function.name === candidato);
+          if (spec) mesa.push(spec);
+        }
+        if (mesa.length !== tamanho) toolsTokens = custoDoPayload([], mesa);
+      }
       opts.progresso?.(`${exec.nome} ${exec.ok ? "ok" : "falhou"}.`);
       const resumo = resumirSaida(exec.saida, exec.ok);
       chamadas.push({

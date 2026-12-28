@@ -140,7 +140,16 @@ async function mensagemFechoPublicada(key: string, turno: { conversa_id?: number
 }
 
 /** Roteiro comum dos provedores falsos OpenAI. Cada bloco decide quando e o que delegar. */
+const roteiroDescoberta = String.raw`
+  const descobrirSeFaltar = (nomes, nome, necessidade = nome.replace(/_+/g, ' ')) =>
+    nomes.includes('descobrir_ferramentas') && !nomes.includes(nome)
+      ? {id:'descoberta-'+nome,type:'function',
+          function:{name:'descobrir_ferramentas',arguments:JSON.stringify({necessidade})}}
+      : null;
+  const resultadoDaExecucao = m => m.role === 'tool' && !String(m.tool_call_id).startsWith('descoberta-');
+`;
 const roteiroDelegacao = String.raw`
+  ${roteiroDescoberta}
   const mensagens = j.messages || [];
   const nomesTools = (j.tools || []).map(t => t.function.name);
   const principal = nomesTools.includes('delegar');
@@ -1791,16 +1800,18 @@ test("nexos v2 — suíte completa", async (t) => {
       "if(nome==='eco'){const [fixo,...conta]=String(m[0]?.role==='system'?m[0].content:'').split('\\n\\n');",
       "return diz(JSON.stringify({roles:m.map(x=>x.role),ntools:tools.length,nomes:nomesTools,fixo:fixo.includes('vai SEMPRE por delegar'),conta:conta.join('\\n\\n')}));}",
       "if(nome==='agente'){",
-      /* chama a ferramenta na PRIMEIRA resposta desta rodada (sem resultado de tool ainda no
-       historico) — com memoria ligada o numero de mensagens do usuario nao e mais o marcador */
-      "const semResultadoDeTool=!m.some(x=>x.role==='tool');",
-      "if(tools.length&&semResultadoDeTool){const ns=tools.map(x=>x.function.name);const alvo=ns.indexOf('search')>=0?'search':ns[0];",
+      "const t=m.filter(resultadoDaExecucao);",
+      "if(tools.length&&!t.length){const descoberta=descobrirSeFaltar(nomesTools,'search','search documentos');",
+      "if(descoberta)return responder('',[descoberta]);",
+      "const alvo=nomesTools.includes('search')?'search':nomesTools[0];",
       "return pede('c1',alvo,alvo==='search'?'{\"query\":\"nota fiscal\",\"k\":3}':'{\"texto\":\"oi do chat\"}');}",
-      "const t=m.filter(x=>x.role==='tool');return diz(t.length?('USEI:'+String(t[0].content).slice(0,90)+'; TOOLS:'+nomesTools.join(',')):'SEM_FERRAMENTA');}",
+      "return diz(t.length?('USEI:'+String(t[0].content).slice(0,90)+'; TOOLS:'+nomesTools.join(',')):'SEM_FERRAMENTA');}",
       "if(nome==='parcial'){if(tools.length)return pede('p'+m.length,tools[0].function.name,'{}');return diz('SEM_TOOLS');}",
       "if(nome==='usuario'){",
-      "if(!m.some(x=>x.role==='tool'))return pede('u1','criar_usuario','{\"nome\":\"suite-segredo\"}');",
-      "const tt=m.filter(x=>x.role==='tool');return diz('CRIEI. resultado: '+String(tt[tt.length-1].content));}",
+      "const tt=m.filter(resultadoDaExecucao);",
+      "if(!tt.length){const descoberta=descobrirSeFaltar(nomesTools,'criar_usuario');if(descoberta)return responder('',[descoberta]);",
+      "return pede('u1','criar_usuario','{\"nome\":\"suite-segredo\"}');}",
+      "return diz('CRIEI. resultado: '+String(tt[tt.length-1].content));}",
       "diz('resposta do provider falso');});});",
       "s.listen(9913,'127.0.0.1');setTimeout(()=>process.exit(0),240000);",
     ].join("");
@@ -1901,25 +1912,22 @@ test("nexos v2 — suíte completa", async (t) => {
     f.check("prompt da conta vai depois do prompt fixo e antes do pedido", eco.roles?.[0] === "system" &&
       eco.fixo === true && eco.conta === "Responda como um pirata, em uma linha.", eco);
 
-    /* ---- 3. MCP interno ligado dá as ferramentas ao chat ---- */
-    r = await call("POST", "/mcp", { key: TESTKEY, corpo: { jsonrpc: "2.0", id: 900, method: "tools/list" } });
-    const totalMcp = (r.json?.result?.tools ?? []).length;
+    /* ---- 3. MCP interno ligado oferece a descoberta ao subagente ---- */
     r = await provedor({ mcp_interno: true, system_prompt: "" });
     f.check("botão do MCP interno salva", r.status === 200 && r.json?.mcp_interno === true, r.texto.slice(0, 120));
     r = await call("POST", "/chat", { key: TESTKEY, corpo: { pergunta: "sonda MCP interno", memoria: GAV, conversa_id: 0 } });
     const ecoSub = JSON.parse((await lerFecho(TESTKEY, r.json ?? {})).texto ?? "{}");
-    f.check("principal recebe o pacote do agente e subagente recebe as ferramentas do Nexos",
+    f.check("principal recebe o pacote do agente e subagente novo começa só com a descoberta",
       r.json?.ferramentas_ligadas === FERRAMENTAS_PRINCIPAL.length &&
-      r.json?.ferramentas?.[0]?.nome === "delegar" && ecoSub.ntools === totalMcp - 1 &&
-      ecoSub.nomes?.includes("search") && ecoSub.nomes.includes("descobrir_ferramentas") &&
-      FERRAMENTAS_EXCLUSIVAS_PRINCIPAL.every(nome => !ecoSub.nomes.includes(nome)), { ecoSub, no_mcp: totalMcp });
+      r.json?.ferramentas?.[0]?.nome === "delegar" && ecoSub.ntools === 1 &&
+      ecoSub.nomes?.join(",") === "descobrir_ferramentas", ecoSub);
 
     /* ---- 4. agente: o modelo pede ferramenta, ela executa direto, e volta na resposta ---- */
     r = await provedor({ modelo: "agente", mcp_interno: true });
     f.check("mcp interno ligado antes do teste de agente", r.json?.mcp_interno === true, r.texto.slice(0, 120));
     r = await call("POST", "/chat", { key: TESTKEY, corpo: { pergunta: "quanto é a nota da beta?", memoria: GAV, conversa_id: 0 } });
     const fecho1 = await lerFecho(TESTKEY, r.json ?? {});
-    const chamada1 = fecho1.ferramentas?.[0] ?? {};
+    const chamada1 = fecho1.ferramentas?.find((x: any) => x.nome === "search") ?? {};
     f.check("chat executou search do nexos sem pedir confirmação", r.status === 200 && chamada1.servidor === "nexos" && chamada1.nome === "search" && chamada1.ok === true, chamada1);
     f.check("a gaveta da tela entra na busca feita pelo modelo", chamada1.args?.memoria === GAV, chamada1.args);
     f.check("a busca achou o documento da gaveta", /9\.876,54|suite-v28-nota/.test(String(chamada1.resumo)), String(chamada1.resumo).slice(0, 120));
@@ -1927,7 +1935,7 @@ test("nexos v2 — suíte completa", async (t) => {
 
     r = await call("GET", `/chat?memoria=${GAV}`, { key: TESTKEY });
     const guardada = (r.json?.mensagens ?? []).slice().reverse().find((m: any) => m.ferramentas?.length) ?? {};
-    f.check("histórico registra a ferramenta chamada", guardada.ferramentas?.[0]?.nome === "search" && guardada.ferramentas[0].servidor === "nexos", guardada.ferramentas);
+    f.check("histórico registra a ferramenta chamada", guardada.ferramentas?.some((x: any) => x.nome === "search" && x.servidor === "nexos"), guardada.ferramentas);
 
     /* ---- 5. trava de rodadas ---- */
     r = await provedor({ modelo: "parcial", max_rodadas: 1, mcp_interno: true });
@@ -1946,7 +1954,7 @@ test("nexos v2 — suíte completa", async (t) => {
     r = await provedor({ modelo: "usuario", max_rodadas: 3, mcp_interno: true });
     r = await call("POST", "/chat", { key: OPKEY, corpo: { pergunta: "crie um usuario novo", memoria: GAV, conversa_id: 0 } });
     const fechoUsuario = await lerFecho(OPKEY, r.json ?? {});
-    const chamada2 = fechoUsuario.ferramentas?.[0] ?? {};
+    const chamada2 = fechoUsuario.ferramentas?.find((x: any) => x.nome === "criar_usuario") ?? {};
     f.check("subagente criou usuário de verdade", chamada2.nome === "criar_usuario" && chamada2.ok === true, chamada2);
     r = await call("GET", "/usuarios", { key: OPKEY });
     f.check("usuário criado pelo chat existe", (r.json?.usuarios ?? []).some((u: any) => u.nome === "suite-segredo"), (r.json?.usuarios ?? []).map((u: any) => u.nome));
@@ -2149,7 +2157,7 @@ test("nexos v2 — suíte completa", async (t) => {
       "let j={};try{j=JSON.parse(b||'{}');}catch(e){}",
       roteiroDelegacao,
       "const m=mensagens;",
-      "const comFerramenta=m.filter(x=>x.role==='tool').length>0;const nome=j.model||'';",
+      "const n=m.filter(resultadoDaExecucao).length;const comFerramenta=n>0;const nome=j.model||'';",
       "if(fecho)return responder(fecho.resultado+(fecho.aviso?' | '+fecho.aviso:''));",
       "if(j.stream&&principal){",
       "res.setHeader('content-type','text/event-stream');",
@@ -2163,8 +2171,10 @@ test("nexos v2 — suíte completa", async (t) => {
       "res.write('data: [DONE]\\n\\n');res.end();},4);",
       "return;",
       "}",
+      "if(!principal&&(!comFerramenta||nome==='limite')){",
+      "const descoberta=descobrirSeFaltar(nomesTools,'search','search documentos');",
+      "if(descoberta)return responder('',[descoberta]);}",
       "if(nomesTools.includes('search')&&(!comFerramenta||nome==='limite')){",
-      "const n=m.filter(x=>x.role==='tool').length;",
       "return responder('Thinking: vou consultar',[{id:'f'+n,type:'function',function:{name:'search',arguments:JSON.stringify({query:n?'nota fiscal '+n:'nota fiscal',k:3})}}]);}",
       "res.setHeader('content-type','application/json');",
       "if(comFerramenta)return res.end(JSON.stringify({choices:[{message:{role:'assistant',content:'A nota 5512 da Beta soma R$ 9.876,54 [fluxo].'}}]}));",
@@ -2236,7 +2246,7 @@ test("nexos v2 — suíte completa", async (t) => {
       else if (e.tipo === "fim") tela = String(e.dados?.resposta ?? tela);
     }
     f.check("a bolha termina limpa: a narração escrita na trilha nunca entrou nela", tela === String(dados.resposta ?? "") && !/Thinking:/.test(tela), tela.slice(0, 140));
-    const busca = (fecho.ferramentas ?? [])[0] ?? {};
+    const busca = (fecho.ferramentas ?? []).find((x: any) => x.nome === "search") ?? {};
     f.check("a ferramenta registrada mostra o documento achado na gaveta", /suite-v29-nota/.test(String(busca.resumo ?? "")), String(busca.resumo ?? "").slice(0, 200));
     f.check("os argumentos da busca chegaram inteiros (e na gaveta certa)", busca.args?.query === "nota fiscal" && busca.args?.k === 3 && busca.args?.memoria === GAV, busca.args);
     const evFe = fluxoRes.eventos.find((e) => e.tipo === "ferramenta") ?? {};
@@ -2290,15 +2300,17 @@ test("nexos v2 — suíte completa", async (t) => {
     /* o modelo que nunca termina: pensa, pede ferramenta, pensa de novo... até o freio */
     await call("PUT", "/config/provider", {
       key: OPKEY,
-      corpo: { tipo: "litellm", base_url: "http://127.0.0.1:9914/v1", modelo: "limite", mcp_interno: true, max_rodadas: 2, ativo: true, global: true },
+      corpo: { tipo: "litellm", base_url: "http://127.0.0.1:9914/v1", modelo: "limite", mcp_interno: true, max_rodadas: 3, ativo: true, global: true },
     });
     /* v3.69: freio da CONTA `teste` (é ela que o chat obedece) */
-    await call("PUT", "/config/instrucoes", { key: OPKEY, corpo: { tenant: "teste", max_rodadas: 2, memoria_turnos: 0 } });
+    await call("PUT", "/config/instrucoes", { key: OPKEY, corpo: { tenant: "teste", max_rodadas: 3, memoria_turnos: 0 } });
     const fluxoLimite = await fluxo(TESTKEY, { pergunta: "sem limite por favor", memoria: GAV, conversa_id: 0 });
     const dadosLimite = fluxoLimite.eventos.find((e) => e.tipo === "fim")?.dados ?? {};
     const fechoLimite = await lerFecho(TESTKEY, dadosLimite);
     const resumoLimite = await resumoVozDoFecho(TESTKEY, dadosLimite);
-    f.check("freio de duas rodadas no subagente avisou no fecho", fechoLimite.ferramentas?.length === 2 && /limite de 2 rodadas/.test(resumoLimite), { texto: fechoLimite.texto, resumo: resumoLimite });
+    f.check("freio no subagente avisou no fecho após uma descoberta e duas buscas",
+      fechoLimite.ferramentas?.map((x: any) => x.nome).join(",") === "descobrir_ferramentas,search,search" &&
+      /limite de 3 rodadas/.test(resumoLimite), { texto: fechoLimite.texto, resumo: resumoLimite });
     f.check("no estouro de rodadas o raciocínio vazado não vira resposta", !/Thinking:/.test(String(fechoLimite.texto ?? "")), String(fechoLimite.texto ?? "").slice(0, 160));
     await call("PUT", "/config/provider", {
       key: OPKEY,
@@ -3590,8 +3602,9 @@ await bloco(t, "v3.6: máquinas por usuário — hub WS, pareamento, run, escopo
       "http.createServer((req,res)=>{let b='';req.on('data',c=>b+=c);req.on('end',()=>{",
       "let j={};try{j=JSON.parse(b||'{}');}catch(e){}",
       roteiroDelegacao,
-      "const ja=mensagens.some(x=>x.role==='tool');",
+      "const ja=mensagens.some(resultadoDaExecucao);",
       "if(fecho)return responder(fecho.resultado);",
+      "if(!principal){const descoberta=descobrirSeFaltar(nomesTools,'list_gavetas');if(descoberta)return responder('',[descoberta]);}",
       "if(nomesTools.includes('list_gavetas')){res.setHeader('content-type','application/json');",
       "const message=ja?{role:'assistant',content:'PRONTO-V315',reasoning_content:'som1 som2 som3'}:",
       "{role:'assistant',content:'vou ver as gavetas.',reasoning_content:'pen1 pen2 pen3 pen4',tool_calls:[{id:'c1',type:'function',function:{name:'list_gavetas',arguments:'{}'}}]};",
@@ -3630,7 +3643,8 @@ await bloco(t, "v3.6: máquinas por usuário — hub WS, pareamento, run, escopo
     const fim = rod.eventos.find(e => e.tipo === "fim")?.dados ?? {};
     const fecho = await lerFecho(OPKEY, fim);
     const trilha: any[] = fecho.rastro ?? [];
-    const tipos = trilha.map(s => s.tipo).join(">");
+    const tipos = trilha.filter(s => s.nome !== "descobrir_ferramentas").map(s => s.tipo).join(">");
+    f.check("o fecho registra primeiro a descoberta", trilha[0]?.nome === "descobrir_ferramentas" && trilha[0]?.ok === true, trilha[0]);
     f.check("o fecho traz pensamento > narração > ferramenta > pensamento", tipos === "pensamento>narracao>ferramenta>pensamento", tipos);
     const pens = trilha.filter(s => s.tipo === "pensamento");
     const direto = await fluxo(OPKEY, { pergunta: "responda diretamente no fluxo", memoria: GAV, conversa_id: 0 });
@@ -3640,7 +3654,7 @@ await bloco(t, "v3.6: máquinas por usuário — hub WS, pareamento, run, escopo
       pens.length === 2 && pens[0]?.texto.includes("pen4") && pens[1]?.texto.includes("som3") &&
       pensamentosAoVivo.length === 2 && pensamentosAoVivo.every(s => Number(s.ms) > 0),
       { pens, tempos: pensamentosAoVivo.map(s => s.ms) });
-    const tool = trilha.find(s => s.tipo === "ferramenta") ?? {};
+    const tool = trilha.find(s => s.tipo === "ferramenta" && s.nome === "list_gavetas") ?? {};
     f.check("a linha da ferramenta diz qual foi, se deu certo e quanto demorou", tool.nome === "list_gavetas" &&
       tool.servidor === "nexos" && tool.ok === true && Number(tool.ms) >= 0, tool);
     f.check("a narração do subagente fica na trilha do fecho", trilha.some(s => s.tipo === "narracao" && /vou ver as gavetas/.test(s.texto)), tipos);
@@ -3664,7 +3678,8 @@ await bloco(t, "v3.6: máquinas por usuário — hub WS, pareamento, run, escopo
     const guardado = (rh.json?.mensagens ?? []).find((m: any) => m.id === fecho.id);
     f.check("o histórico da gaveta devolve o mesmo rastro", !!guardado &&
       JSON.stringify(guardado.rastro) === JSON.stringify(trilha), guardado?.rastro ?? null);
-    f.check("fecho grava ferramentas e raciocínio; as falas ficam no turno principal", fecho.ferramentas?.length === 1 &&
+    f.check("fecho grava ferramentas e raciocínio; as falas ficam no turno principal",
+      fecho.ferramentas?.map((x: any) => x.nome).join(",") === "descobrir_ferramentas,list_gavetas" &&
       fecho.falas?.length === 0 && /pen1.*som3/s.test(fecho.raciocinio ?? "") && fim.falas?.length === 1,
       { ferramentas: fecho.ferramentas?.length, falas: fecho.falas, raciocinio: fecho.raciocinio });
 
@@ -5384,6 +5399,7 @@ await bloco(t, "v3.6: máquinas por usuário — hub WS, pareamento, run, escopo
       "if(fecho)return responder(fecho.resultado);",
       "if(mensagens.some(m=>m.role==='tool'&&m.tool_call_id==='delegacao'&&m.content.includes('Não há ferramentas disponíveis')))return responder('SEM FERRAMENTAS INTERNAS');",
       "if(principal)return responder('',[delegar()]);",
+      "const descoberta=descobrirSeFaltar(nomesTools,'search','search documentos');if(descoberta)return responder('',[descoberta]);",
       "responder(JSON.stringify({ntools:nomesTools.length,search:nomesTools.includes('search')}));",
       "});});",
       "s.listen(9931,'127.0.0.1');setTimeout(()=>process.exit(0),240000);",
@@ -5530,12 +5546,14 @@ await bloco(t, "v3.6: máquinas por usuário — hub WS, pareamento, run, escopo
       "if(principal&&!j.stream)return responder('',[delegar()]);",
       "const m=j.messages||[];",
       "let q='';for(let i=m.length-1;i>=0;i--){if(m[i].role==='user'){q=String(m[i].content||'');break;}}",
-      "const n=m.filter(x=>x.role==='tool').length;",
+      "const n=m.filter(resultadoDaExecucao).length;",
       "const tc=(id,nome,args)=>({id,type:'function',function:{name:nome,arguments:JSON.stringify(args)}});",
       "let cham=null;",
       "if(principal)cham=[delegar()];else if(q.indexOf('DESPEJO')>=0){if(n===0)cham=[tc('d1','rodar_python',{codigo:'for i in range(1,501):\\n    print(f\"LINHA-{i:04d} \" + (chr(88)*40))\\nprint(\"ZZZ-FIM-DA-SAIDA\")'})];}",
       "else if(q.indexOf('REPETE')>=0){if(n<3)cham=[tc('r'+n,'list_gavetas',{})];}",
       "else if(q.indexOf('MUDA')>=0){if(n===0)cham=[tc('m1','search',{query:'alfa v374'})];else if(n===1)cham=[tc('m2','search',{query:'bravo v374'})];}",
+      "if(!principal&&cham){const alvo=cham[0].function.name;const descoberta=descobrirSeFaltar(nomesTools,alvo,alvo==='search'?'search documentos':undefined);",
+      "if(descoberta)cham=[descoberta];}",
       "const fim=(txt)=>({choices:[{message:{role:'assistant',content:txt},finish_reason:'stop'}]});",
       "const corpo=cham?{choices:[{message:{role:'assistant',content:null,tool_calls:cham},finish_reason:'tool_calls'}]}:fim('pronto — resposta final do fake v374');",
       "if(j.stream){res.setHeader('content-type','text/event-stream');",
@@ -5571,7 +5589,9 @@ await bloco(t, "v3.6: máquinas por usuário — hub WS, pareamento, run, escopo
          sai pelo fecho de voz (`erro`); a mensagem publicada na conversa é a mesma leitura */
       const fecho = await lerFecho(key, r.json ?? {});
       const publicado = Object.keys(fecho).length ? fecho : await mensagemFechoPublicada(key, r.json ?? {});
-      return { r, fecho: publicado, pedidos: payloads().slice(antes).filter(p => p.tools?.some((tool: any) => tool.function?.name === "list_gavetas")) };
+      return { r, fecho: publicado, pedidos: payloads().slice(antes).filter(p =>
+        p.tools?.some((tool: any) => tool.function?.name === "descobrir_ferramentas") &&
+        !p.tools?.some((tool: any) => tool.function?.name === "delegar")) };
     };
 
     /* ================= T056: a MESMA chamada, com os MESMOS argumentos ================= */
@@ -5582,8 +5602,9 @@ await bloco(t, "v3.6: máquinas por usuário — hub WS, pareamento, run, escopo
     /* se o falso não atendeu (porta ocupada), TODAS as contas abaixo falham confusas;
        esta aqui grita a causa na primeira linha */
     f.check("v3.74 o fake atendeu (payload gravado no container)", pedidos.length > 0, `payloads=${pedidos.length}`);
-    f.check("v3.74 a 3ª chamada IDÊNTICA não executou (só 2 no registro)", (d.ferramentas ?? []).length === 2, (d.ferramentas ?? []).map((x: any) => x.nome));
-    f.check("v3.74 as duas executadas são a mesma ferramenta", (d.ferramentas ?? []).every((x: any) => x.nome === "list_gavetas"), (d.ferramentas ?? []).map((x: any) => x.nome));
+    const nomesRepete = (d.ferramentas ?? []).map((x: any) => x.nome);
+    f.check("v3.74 a 3ª chamada IDÊNTICA não executou (descoberta e duas listagens no registro)",
+      nomesRepete.join(",") === "descobrir_ferramentas,list_gavetas,list_gavetas", nomesRepete);
     f.check("v3.74 a tela fica sabendo o motivo", /3ª vez|mesmos argumentos|encerrado/i.test(
       `${String(d.texto ?? "")} ${(d.rastro ?? []).map((s: any) => String(s.texto ?? "")).join(" ")}`), d.rastro);
     f.check("v3.74 a trilha ganhou a linha do guarda", (d.rastro ?? []).some((s: any) => s.tipo === "guarda" && /repetida pela 3ª vez/.test(String(s.texto ?? ""))), (d.rastro ?? []).map((s: any) => s.tipo).join(","));
@@ -5591,9 +5612,11 @@ await bloco(t, "v3.6: máquinas por usuário — hub WS, pareamento, run, escopo
     f.check("v3.74 a resposta não ficou em branco", respostaRepete.length > 0, d.texto);
     /* v3.118.1: o guarda NÃO mata mais o turno na 3ª — devolve um aviso `[não executada]` e o
        modelo responde com o que já tem. Antes fechava `falhou` com o JSON cru da ferramenta. */
-    f.check("v3.118.1: a 3ª repetida virou aviso ao modelo e ele respondeu (4 idas, 2 execuções)",
-      pedidos.length === 4 && (d.ferramentas ?? []).length === 2 && respostaRepete === "pronto — resposta final do fake v374",
-      { idas: pedidos.length, exec: (d.ferramentas ?? []).length, resposta: respostaRepete });
+    f.check("v3.118.1: a 3ª repetida virou aviso ao modelo e ele respondeu (1 descoberta, 4 idas com list_gavetas, 2 listagens)",
+      pedidos.length === 5 && pedidos.slice(1).every(p => p.tools.some((x: any) => x.function.name === "list_gavetas")) &&
+      nomesRepete.filter((nome: string) => nome === "list_gavetas").length === 2 &&
+      respostaRepete === "pronto — resposta final do fake v374",
+      { idas: pedidos.length, exec: nomesRepete, resposta: respostaRepete });
     const ultimoPayload = pedidos[pedidos.length - 1]?.messages ?? [];
     f.check("v3.118.1: o aviso diz que a chamada não rodou e manda responder com o que tem",
       ultimoPayload.some((x: any) => x.role === "tool" && /^\[não executada\]/.test(String(x.content ?? "")) && /NÃO repita/.test(String(x.content ?? ""))),
@@ -5620,7 +5643,9 @@ await bloco(t, "v3.6: máquinas por usuário — hub WS, pareamento, run, escopo
     console.log("-- v3.74 MUDA: search com argumentos diferentes");
     ({ r, pedidos, fecho } = await doTurno("MUDA suite v374", "suite-v374-muda", TESTKEY));
     d = fecho;
-    f.check("v3.74 argumentos diferentes executam as duas (sem guarda)", (d.ferramentas ?? []).length === 2, (d.ferramentas ?? []).map((x: any) => [x.nome, x.args]));
+    f.check("v3.74 argumentos diferentes executam as duas buscas após a descoberta (sem guarda)",
+      (d.ferramentas ?? []).map((x: any) => x.nome).join(",") === "descobrir_ferramentas,search,search",
+      (d.ferramentas ?? []).map((x: any) => [x.nome, x.args]));
     f.check("v3.74 nenhuma linha de guarda na trilha do caso legítimo", !(d.rastro ?? []).some((s: any) => s.tipo === "guarda"), (d.rastro ?? []).map((s: any) => s.tipo).join(","));
     f.check("v3.74 sem aviso de repetição no caso legítimo", d.texto === "pronto — resposta final do fake v374", d.texto);
 
@@ -5650,7 +5675,7 @@ await bloco(t, "v3.6: máquinas por usuário — hub WS, pareamento, run, escopo
 
     /* (b) o payload: cabeça inteira + marcador honesto (a cauda sai, e o modelo é avisado) */
     const txtTool = (pedidos[pedidos.length - 1]?.messages ?? [])
-      .filter((m: any) => m.role === "tool")
+      .filter((m: any) => m.role === "tool" && m.tool_call_id === "d1")
       .map((m: any) => String(m.content ?? ""))
       .join("\n");
     const marcado = /a saída tinha (\d+) caracteres/.exec(txtTool);
@@ -8859,14 +8884,15 @@ await bloco(t, "v3.6: máquinas por usuário — hub WS, pareamento, run, escopo
         if (req.url === "/mcp") {
           const respostas = {
             initialize: { protocolVersion: "2025-03-10", capabilities: { tools: {} }, serverInfo: { name: "suite-voz", version: "1" } },
-            "tools/list": { tools: [{ name: "eco", description: "Eco de teste", inputSchema: { type: "object" } }] },
+            "tools/list": { tools: [{ name: "eco", description: "Eco de teste que confirma o acesso ao MCP externo.", inputSchema: { type: "object" } }] },
             "tools/call": { content: [{ type: "text", text: "MCP externo confirmou" }] },
           };
           return json(res, { jsonrpc: "2.0", id: j.id, result: respostas[j.method] });
         }
+        ${roteiroDescoberta}
         const nomes = (j.tools || []).map(t => t.function.name);
         const pergunta = j.messages.filter(m => m.role === "user").at(-1)?.content || "";
-        const resultados = j.messages.filter(m => m.role === "tool").map(m => m.content);
+        const resultados = j.messages.filter(resultadoDaExecucao).map(m => m.content);
         const sistema0 = j.messages.find(m => m.role === "system")?.content || "";
         /* v3.116: o resumo que acompanha a resposta final é uma chamada à parte — não é turno do agente */
         if (sistema0.startsWith("Fale à pessoa como se você mesmo estivesse respondendo")) {
@@ -8923,6 +8949,11 @@ await bloco(t, "v3.6: máquinas por usuário — hub WS, pareamento, run, escopo
           return json(res, { erro: "falha de teste do executor" });
         }
         if (!resultados.length) {
+          const descobertas = [
+            descobrirSeFaltar(nomes, "list_gavetas"),
+            descobrirSeFaltar(nomes, "suite-voz__eco", "suite confirma"),
+          ].filter(Boolean);
+          if (descobertas.length) return responder("", descobertas);
           return responder("", [tool("gavetas", "list_gavetas", {}), tool("externo", "suite-voz__eco", {})]);
         }
         const concluir = () => responder("Resultado exclusivo do subagente.");
@@ -9509,7 +9540,7 @@ await bloco(t, "v3.6: máquinas por usuário — hub WS, pareamento, run, escopo
         /* v3.116: o resumo que acompanha a resposta final é uma chamada à parte — não é turno do agente */
         const sistemaV3116 = String((mensagens[0] && mensagens[0].content) || "");
         if (sistemaV3116.startsWith("Fale à pessoa como se você mesmo estivesse respondendo")) return responder("Resumo do turno.");
-        const resultados = mensagens.filter(m => m.role === "tool").map(m => m.content);
+        const resultados = mensagens.filter(resultadoDaExecucao).map(m => m.content);
         pedidos.push({ nomes: nomesTools, mensagens, tools: j.tools, pergunta, resultados });
         if (principal) {
           const original = mensagens.find(m => m.role === "user").content;
@@ -9529,6 +9560,8 @@ await bloco(t, "v3.6: máquinas por usuário — hub WS, pareamento, run, escopo
           return;
         }
         const tool = (id, name, args) => ({ id, type: "function", function: { name, arguments: JSON.stringify(args) } });
+        const descobertas = ["list_gavetas", "mostrar_tela"].map(nome => descobrirSeFaltar(nomesTools, nome)).filter(Boolean);
+        if (descobertas.length) return responder("", descobertas);
         return json(res, { choices: [{ message: {
           role: "assistant", content: "", reasoning_content: "Vou conferir a lista e montar o card.",
           tool_calls: [
@@ -9649,10 +9682,11 @@ await bloco(t, "v3.6: máquinas por usuário — hub WS, pareamento, run, escopo
       f.check("subagente recebe as ferramentas reais e usa seus resultados", executor?.nomes.includes("list_gavetas") &&
         executor.nomes.includes("mostrar_tela") && FERRAMENTAS_EXCLUSIVAS_PRINCIPAL.every(nome => !executor.nomes.includes(nome)) &&
         executor.resultados.some(r => r.includes(memoria)), executor?.nomes ?? []);
+      const ordemFerramentas = "descobrir_ferramentas,descobrir_ferramentas,list_gavetas,mostrar_tela";
       f.check("ferramentas e rastro do subagente são publicados em ordem", msgTexto?.ferramentas?.map((x: any) => x.nome).join(",") ===
-        "list_gavetas,mostrar_tela" && msgTexto.ferramentas.every((x: any) => x.servidor === "nexos" && x.ok === true) &&
+        ordemFerramentas && msgTexto.ferramentas.every((x: any) => x.servidor === "nexos" && x.ok === true) &&
         msgTexto.rastro?.filter((s: any) => s.tipo === "ferramenta").map((s: any) => s.nome).join(",") ===
-        "list_gavetas,mostrar_tela", msgTexto?.rastro ?? []);
+        ordemFerramentas, msgTexto?.rastro ?? []);
       f.check("fecho publica tela com HTML, raciocínio e metadados, sem falas", msgTexto?.telas?.length === 1 &&
         Boolean(msgTexto.telas[0].id) && msgTexto.telas[0].html.includes(html) && msgTexto.raciocinio?.includes("montar o card") &&
         msgTexto.provedor === provedor && msgTexto.modelo === "unificado-falso" && Number(msgTexto.custo?.tok_out) > 0 &&
@@ -9751,7 +9785,7 @@ await bloco(t, "v3.6: máquinas por usuário — hub WS, pareamento, run, escopo
           const recuperado = await lerFecho(chave, retomada.json ?? {});
           f.check(`${modo}: ${caso.pergunta} publica o resultado recuperado`,
             Boolean(String(recuperado.texto ?? "").startsWith(respostaPrimeira + "\n\n[entregou: tela")) &&
-            recuperado.ferramentas?.length === 2, recuperado.texto);
+            recuperado.ferramentas?.map((x: any) => x.nome).join(",") === ordemFerramentas, recuperado.texto);
         }
       }
     } finally {
@@ -9847,7 +9881,7 @@ await bloco(t, "v3.6: máquinas por usuário — hub WS, pareamento, run, escopo
           return responder(JSON.stringify({ juntar: false }));
         }
         if (fecho) return responder(fecho.estado === "cancelado" ? ${JSON.stringify(fechoCancelado)} : fecho.resultado);
-        const resultados = mensagens.filter(m => m.role === "tool").map(m => m.content);
+        const resultados = mensagens.filter(resultadoDaExecucao).map(m => m.content);
         pedidos.push({ nomes: nomesTools, pergunta, resultados });
 
         if (pergunta === ${JSON.stringify(perguntaStatus)} || pergunta.startsWith(prefixoGestao)) {
@@ -9861,6 +9895,8 @@ await bloco(t, "v3.6: máquinas por usuário — hub WS, pareamento, run, escopo
         if (principal) return responder("", [delegar("Executar: " + pergunta)]);
 
         if (pergunta === primeira) {
+          const descoberta = descobrirSeFaltar(nomesTools, ferramentaMcp);
+          if (descoberta) return responder("", [descoberta]);
           if (!resultados.length) return responder("", [tool("consulta", ferramentaMcp, {})]);
           return reter(primeira, res, () => responder(${JSON.stringify(fechoPrimeira)}));
         }
@@ -10192,7 +10228,9 @@ await bloco(t, "v3.6: máquinas por usuário — hub WS, pareamento, run, escopo
           return responder(respostaLonga);
         }
         if (atual.startsWith("Leia o anexo")) {
-          if (!resultados.length) {
+          const descoberta = descobrirSeFaltar(nomesTools, "ler_anexo");
+          if (descoberta) return responder("", [descoberta]);
+          if (!mensagens.some(resultadoDaExecucao)) {
             const id = (/[0-9a-f]{24}/.exec(atual) || [])[0];
             return responder("", [tool("t" + (++seq), "ler_anexo", { anexo_id: id })]);
           }
@@ -10490,7 +10528,8 @@ await bloco(t, "v3.6: máquinas por usuário — hub WS, pareamento, run, escopo
       const idLeitura = String(leitura.json?.tarefa_id ?? "");
       const fechoLeitura = await aguardarFecho(chave, convF);
       const msgLeitura = await mensagemDoFecho(convF, idLeitura);
-      const pedidoLeitura = lerPedidos().find(p => p.papel === "subagente" && p.pergunta === "Leia o anexo " + idCsv);
+      const pedidoLeitura = lerPedidos().find(p => p.papel === "subagente" && p.pergunta === "Leia o anexo " + idCsv &&
+        p.nomes.includes("ler_anexo"));
       f.check("v3.113 T085: o subagente recebe ler_anexo e lê o anexo do dono sem máquina",
         pedidoLeitura?.nomes.includes("ler_anexo") === true && fechoLeitura.json?.estado === "pronto" &&
         String(msgLeitura?.texto ?? "").includes("Conteúdo lido:") &&
@@ -11367,6 +11406,159 @@ await bloco(t, "v3.6: máquinas por usuário — hub WS, pareamento, run, escopo
       } catch { /* falso já expirado */ }
     }
     f.fechar(blocoV3125);
+  });
+
+  const blocoV3126 = "v3.126: subagente carrega ferramentas sob demanda";
+  await bloco(t, blocoV3126, async () => {
+    const f = fiscal();
+    const container = process.env.CONTAINER ?? "";
+    const db = process.env.DBCONTAINER ?? container.replace("-api-", "-db-");
+    const porta = 9970;
+    const conta = `chat126-${randomBytes(4).toString("hex")}`;
+    const provedor = "suite-v3126";
+    const memoria = provedor;
+    const descoberta = "descobrir_ferramentas";
+    const primeiro = "Consulte o histórico e as listas da conta.";
+    const segundo = "Continue a tarefa anterior.";
+    const buscar = "buscar_conversas";
+    const usadas = [buscar, "health", "list_gavetas", "list_docs", "list_jobs", "list_anexos"];
+    const codigo = String.raw`
+      const http = require("node:http");
+      const pedidos = [];
+      const usadas = ${JSON.stringify(usadas)};
+      const descoberta = ${JSON.stringify(descoberta)};
+      const tool = (id, name, args) => ({ id, type: "function", function: { name, arguments: JSON.stringify(args) } });
+      http.createServer(async (req, res) => {
+        if (req.url === "/pedidos") return res.end(JSON.stringify(pedidos));
+        let corpo = "";
+        for await (const parte of req) corpo += parte;
+        const j = JSON.parse(corpo || "{}");
+        ${roteiroDelegacao}
+        if (fecho) return responder(fecho.resultado);
+        pedidos.push(j);
+        if (principal) return responder("", [delegar()]);
+        if (pergunta === ${JSON.stringify(segundo)}) return responder("Segunda tarefa concluída.");
+        if (pergunta !== ${JSON.stringify(primeiro)}) return responder("Pedido inesperado.");
+
+        const resultado = id => mensagens.find(m => m.role === "tool" && m.tool_call_id === id)?.content;
+        if (!resultado("busca")) return responder("", [tool("busca", descoberta, { necessidade: "conversas antigas" })]);
+        if (!resultado("indice")) return responder("", [tool("indice", descoberta, { listar_tudo: true })]);
+        if (!resultado("health")) {
+          // A chamada direta exercita a rota válida que ainda não foi oferecida na mesa.
+          return responder("", [tool("historico", usadas[0], { termo: "histórico" }), tool("health", usadas[1], {})]);
+        }
+        if (!resultado("detalhe-0")) {
+          const indice = JSON.parse(resultado("indice"));
+          const nomes = [...new Set([...usadas, ...indice.ferramentas.map(f => f.nome)])]
+            .filter(nome => !nomesTools.includes(nome)).slice(0, Math.max(0, 13 - nomesTools.length));
+          if (!nomes.length) return responder("A mesa já estava cheia antes dos detalhes.");
+          return responder("", nomes.map((nome, i) => tool("detalhe-" + i, descoberta, { nome })));
+        }
+        if (!resultado("uso-0")) {
+          if (!usadas.every(nome => nomesTools.includes(nome))) return responder("Faltam ferramentas para executar.");
+          return responder("", usadas.slice(2).map((nome, i) => tool("uso-" + i, nome, {})));
+        }
+        return responder("Primeira tarefa concluída.");
+      }).listen(${porta}, "127.0.0.1");
+      setTimeout(() => process.exit(0), 120000);
+    `;
+    const psql = (sql: string) => execFileSync("docker", [
+      "exec", db, "sh", "-c", 'psql -v ON_ERROR_STOP=1 -U "$POSTGRES_USER" -d "$POSTGRES_DB" -tAc "$1"', "sh", sql,
+    ], { encoding: "utf8" }).trim();
+    type PedidoRecebido = {
+      tools?: { function: { name: string; description: string } }[];
+      messages: { role: string; content: string; tool_call_id?: string }[];
+    };
+    const lerPedidos = (): PedidoRecebido[] => JSON.parse(execFileSync("docker", [
+      "exec", container, "node", "-e",
+      "fetch(process.argv[1]).then(r=>r.text()).then(t=>process.stdout.write(t)).catch(e=>{console.error(e);process.exitCode=1;})",
+      `http://127.0.0.1:${porta}/pedidos`,
+    ], { encoding: "utf8", timeout: 5000 }));
+    const nomes = (p?: PedidoRecebido) => p?.tools?.map(t => t.function.name) ?? [];
+    const lerCatalogo = (p: PedidoRecebido | undefined, id: string) => {
+      const conteudo = p?.messages.find(m => m.role === "tool" && m.tool_call_id === id)?.content;
+      try { return JSON.parse(conteudo ?? "{}"); } catch { return {}; }
+    };
+    const subiu = Boolean(container && db && subirFalso(codigo, porta));
+    f.check("provedor falso da mesa no ar", subiu, { porta, container, db });
+    if (!subiu) return f.fechar(blocoV3126);
+
+    let chave = "";
+    const enviar = (pergunta: string, conversa_id = 0) =>
+      call("POST", "/chat", { key: chave, corpo: { pergunta, memoria, provedor, conversa_id } });
+    const pedidosDo = (pergunta: string) => lerPedidos().filter(p => !nomes(p).includes("delegar") &&
+      p.messages.some(m => m.role === "user" && m.content === pergunta));
+    try {
+      const criada = await call("POST", "/usuarios", { key: OPKEY, corpo: { nome: conta, papel: "usuario" } });
+      chave = String(criada.json?.chave ?? "");
+      f.check("conta isolada para testar a mesa criada", criada.status === 201 && Boolean(chave), criada.status);
+      if (!chave) return f.fechar(blocoV3126);
+      psql(`INSERT INTO provider_config (escopo, base_url, modelo, max_rodadas, memoria_turnos, ferramentas_internas, resumo_voz)
+        VALUES ('${conta}', '', '', 5, 0, true, false)`);
+      psql(`INSERT INTO provedores (escopo, nome, tipo, base_url, modelo, mcp_interno, ativo, contexto_tokens)
+        VALUES ('${conta}', '${provedor}', 'openai', 'http://127.0.0.1:${porta}/v1', 'v3126-falso', true, true, 32768)`);
+      const gaveta = await call("POST", "/gavetas", { key: chave, corpo: { memoria } });
+      f.check("gaveta da conta criada", gaveta.status === 201, gaveta.texto);
+
+      const primeira = await enviar(primeiro);
+      const conversaId = Number(primeira.json?.conversa_id);
+      const idPrimeira = String(primeira.json?.tarefa_id ?? "");
+      const publicado = await lerFecho(chave, primeira.json ?? {});
+      const [inicial, aposBusca, aposIndice, aposExecucao, aposDetalhes, final] = pedidosDo(primeiro);
+      f.check("principal delega na conversa nova com o pacote e o texto de descoberta de sempre",
+        primeira.status === 200 && conversaId > 0 && UUID.test(idPrimeira) && primeira.json?.ferramentas?.[0]?.nome === "delegar" &&
+        lerPedidos().some(p => pacotePrincipal(nomes(p)) && p.tools?.some(t => t.function.name === descoberta &&
+          t.function.description.includes("Para executar, delegue citando o nome da ferramenta."))), primeira.json);
+      f.check("primeiro pedido real do subagente traz só a descoberta", nomes(inicial).join(",") === descoberta, nomes(inicial));
+
+      const busca = lerCatalogo(aposBusca, "busca");
+      const nomesBusca = (busca.ferramentas ?? []).map((item: { nome: string }) => item.nome);
+      f.check("pedido após a busca traz buscar_conversas e todas as ferramentas encontradas",
+        busca.modo === "busca" && nomesBusca[0] === buscar && nomesBusca.length > 1 &&
+        nomes(aposBusca).join(",") === [descoberta, ...nomesBusca].join(","), nomes(aposBusca));
+      const indice = lerCatalogo(aposIndice, "indice");
+      f.check("índice completo chega como resultado e mantém a mesa da rodada anterior",
+        indice.modo === "indice" && indice.ferramentas?.length > 12 &&
+        nomes(aposIndice).join(",") === nomes(aposBusca).join(","), { totalIndice: indice.ferramentas?.length, mesa: nomes(aposIndice) });
+      f.check("execução bem-sucedida de health acrescenta a spec à mesa mesmo sem descoberta",
+        !nomes(aposIndice).includes("health") && nomes(aposExecucao).join(",") === [...nomes(aposIndice), "health"].join(",") &&
+        aposExecucao?.messages.some(m => m.role === "tool" && m.tool_call_id === "health"), nomes(aposExecucao));
+      const primeiroDetalhe = lerCatalogo(aposDetalhes, "detalhe-0");
+      f.check("detalhes carregam as ferramentas pedidas até o teto de 12 specs", primeiroDetalhe.modo === "detalhe" &&
+        typeof primeiroDetalhe.ferramenta?.nome === "string" && nomes(aposDetalhes).includes(primeiroDetalhe.ferramenta.nome) &&
+        usadas.every(nome => nomes(aposDetalhes).includes(nome)) && nomes(aposDetalhes).length === 12 &&
+        new Set(nomes(aposDetalhes)).size === 12, nomes(aposDetalhes));
+      const executadas = (publicado.ferramentas ?? []).filter((x: any) => x.nome !== descoberta && x.ok)
+        .map((x: any) => x.nome);
+      f.check("primeira tarefa executa as seis ferramentas e publica o fecho",
+        publicado.texto === "Primeira tarefa concluída." && executadas.join(",") === usadas.join(","), executadas);
+      const ctx = publicado.custo?.ctx;
+      f.check("custo do fecho usa as specs do último pedido real", final?.tools &&
+        ctx?.detalhe?.ferramentas === Math.ceil(JSON.stringify(final.tools).length / 4) + 32 &&
+        ctx.tokens === ctx.detalhe.prompt + ctx.detalhe.conversa + ctx.detalhe.ferramentas, ctx);
+
+      if (!(conversaId > 0 && UUID.test(idPrimeira))) return f.fechar(blocoV3126);
+      const segunda = await enviar(segundo, conversaId);
+      const fechoSegunda = await aguardarFecho(chave, conversaId, idPrimeira);
+      const [mesaSegunda] = pedidosDo(segundo);
+      f.check("segunda tarefa abre na mesma conversa com cinco ferramentas já usadas e a descoberta",
+        segunda.status === 200 && Number(segunda.json?.conversa_id) === conversaId &&
+        fechoSegunda.json?.tarefa_id === segunda.json?.tarefa_id && fechoSegunda.json?.estado === "pronto" &&
+        nomes(mesaSegunda).join(",") === [descoberta, ...usadas.slice(0, 5)].join(","),
+        { conversaId, nomes: nomes(mesaSegunda), estado: fechoSegunda.json?.estado });
+    } finally {
+      if (chave) await call("DELETE", `/usuarios/${conta}`, { key: OPKEY });
+      psql(`DELETE FROM chat_mensagens WHERE tenant='${conta}';
+        DELETE FROM chat_tarefas WHERE tenant='${conta}';
+        DELETE FROM conversas WHERE tenant='${conta}';
+        DELETE FROM gavetas WHERE tenant='${conta}';
+        DELETE FROM provider_config WHERE escopo='${conta}';
+        DELETE FROM provedores WHERE escopo='${conta}';`);
+      try {
+        execFileSync("docker", ["exec", container, "sh", "-c", pkill(porta)], { stdio: "ignore" });
+      } catch { /* falso já expirado */ }
+    }
+    f.fechar(blocoV3126);
   });
 
   await bloco(t, "freio de força bruta (último: bloqueia o IP)", async () => {

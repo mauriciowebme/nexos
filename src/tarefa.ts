@@ -612,17 +612,18 @@ async function registrarFechoSubagente(
   texto: string | null,
   resumoVoz: string | null = null,
 ): Promise<boolean> {
+  const detalhes = resultado.detalhes;
+  const ferramentas = JSON.stringify(detalhes?.ferramentas ?? []);
   const r = await c.query(
     `UPDATE chat_tarefas SET status = $2, parcial = $3, aviso = $4, atualizado_em = now(),
-       terminado_em = clock_timestamp()
+       terminado_em = clock_timestamp(), ferramentas = $8::jsonb
      WHERE id = $1 AND tenant = $5 AND conversa_id = $6 AND tipo = 'subagente' AND status = $7`,
-    [tarefa.id, resultado.status, resultado.resposta, resultado.aviso, tarefa.tenant, tarefa.conversaId, estadoAnterior],
+    [tarefa.id, resultado.status, resultado.resposta, resultado.aviso, tarefa.tenant, tarefa.conversaId, estadoAnterior, ferramentas],
   );
   if (!r.rowCount) return false;
   if (texto !== null) {
     /* v3.109 — o fecho leva os detalhes da execução para o histórico.
        v3.113 (T087) — o texto é a resposta completa; o resumo curto (voz) vai em `resumo_voz`. */
-    const detalhes = resultado.detalhes;
     const custo = detalhes?.custo ? JSON.stringify({ ...detalhes.custo, ms: detalhes.ms }) : null;
     const mensagem = await c.query(
       `INSERT INTO chat_mensagens (
@@ -635,7 +636,7 @@ async function registrarFechoSubagente(
        ON CONFLICT (tarefa_subagente_id) WHERE tarefa_subagente_id IS NOT NULL DO NOTHING`,
       [
         tarefa.tenant, tarefa.conversaId, tarefa.turnoId, tarefa.memoria, texto, tarefa.id,
-        JSON.stringify(detalhes?.rastro ?? []), JSON.stringify(detalhes?.ferramentas ?? []),
+        JSON.stringify(detalhes?.rastro ?? []), ferramentas,
         JSON.stringify(detalhes?.fontes ?? []), JSON.stringify(detalhes?.telas ?? []), JSON.stringify(detalhes?.anexos ?? []),
         detalhes?.raciocinio || null, custo, detalhes?.provedor ?? null, detalhes?.modelo ?? "",
         resumoVoz || null,

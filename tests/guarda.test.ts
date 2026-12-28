@@ -14,7 +14,10 @@ import test from "node:test";
 import assert from "node:assert/strict";
 
 // eslint-disable-next-line @typescript-eslint/no-var-requires
-const { chaveDaChamada, lembreteDeRepeticao, LIMIAR_ENVASE, GUARDA_AVISOS_MAX, achadoEmTexto, fraseQuemFala } = require("../dist/provider.js");
+const {
+  chaveDaChamada, lembreteDeRepeticao, LIMIAR_ENVASE, GUARDA_AVISOS_MAX, achadoEmTexto, fraseQuemFala,
+  mesaInicialDoSubagente, nomesParaCarregar,
+} = require("../dist/provider.js");
 // eslint-disable-next-line @typescript-eslint/no-var-requires
 const { catalogoDeFerramentas, DESCOBRIR_FERRAMENTAS, textoSemCorte, paraTexto, MAX_TEXTO_MODELO } = require("../dist/ferramentas.js");
 
@@ -31,6 +34,38 @@ const pacoteCatalogo = {
     ["buscar_eventos", { servidor: "nexos" }],
   ]),
 };
+
+test("mesa inicial: começa só com a descoberta quando não há ferramentas lembradas", () => {
+  assert.deepEqual(mesaInicialDoSubagente(pacoteCatalogo, []), [pacoteCatalogo.specs[2]]);
+});
+
+test("mesa inicial: mantém até cinco lembradas válidas e distintas na ordem recebida", () => {
+  const nomes = ["search", "list_gavetas", "chat", "ler_anexo", "health", "list_docs", "list_jobs"];
+  const extras = nomes.map((name) => ({ function: { name, description: "", parameters: {} } }));
+  const pacote = { ...pacoteCatalogo, specs: [...pacoteCatalogo.specs, ...extras] };
+  const lembradas = ["desconhecida", "chat", DESCOBRIR_FERRAMENTAS.name, "calendario__agenda", "calendario__agenda", ...nomes];
+  assert.deepEqual(mesaInicialDoSubagente(pacote, lembradas), [
+    pacoteCatalogo.specs[2], pacoteCatalogo.specs[1], extras[0], extras[1], extras[3], extras[4],
+  ]);
+});
+
+test("mesa inicial: sem a descoberta, oferece o pacote inteiro", () => {
+  const specs = pacoteCatalogo.specs.slice(0, 2);
+  assert.deepEqual(mesaInicialDoSubagente({ ...pacoteCatalogo, specs }, []), specs);
+});
+
+test("nomes para carregar: extrai nomes da busca e um nome do detalhe", () => {
+  assert.deepEqual(nomesParaCarregar(JSON.stringify(catalogoDeFerramentas(pacoteCatalogo, { necessidade: "agenda" }))),
+    ["calendario__agenda", "buscar_eventos"]);
+  assert.deepEqual(nomesParaCarregar(JSON.stringify(catalogoDeFerramentas(pacoteCatalogo, { nome: "agenda" }))),
+    ["calendario__agenda"]);
+});
+
+test("nomes para carregar: índice, JSON inválido e saída vazia não carregam ferramentas", () => {
+  for (const saida of [JSON.stringify(catalogoDeFerramentas(pacoteCatalogo)), "{", "", "null"]) {
+    assert.deepEqual(nomesParaCarregar(saida), []);
+  }
+});
 
 test("catálogo: agendadas casa com agenda e o nome pontua mais que a descrição", () => {
   const busca = catalogoDeFerramentas(pacoteCatalogo, { necessidade: "Quais estão agendadas?" });
