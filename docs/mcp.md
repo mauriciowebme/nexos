@@ -1,6 +1,6 @@
 # nexos como servidor MCP
 
-> **Última atualização:** 21/12/2026 · **Versão:** 3.113.0 · **Medido no ambiente de teste**
+> **Última atualização:** 28/12/2026 · **Versão:** 3.126.0 · **Medido no ambiente de teste; `tools/list` do operador conferido no ar (67)**
 
 O nexos é **três coisas ao mesmo tempo**, e é bom que isso esteja escrito num lugar só:
 
@@ -73,8 +73,9 @@ curl -X POST https://nexos.techupsistemas.com/mcp \
 
 ## 3. As ferramentas — e o que cada conta recebe
 
-Na v3.125.0, com o controle de máquinas ligado e as permissões padrão, o `tools/list`
-oferece **67 ferramentas** para a conta de operador e **61** para a conta comum.
+Na v3.126.0, com o controle de máquinas ligado e as permissões padrão, o `tools/list`
+oferece **67 ferramentas** para a conta de operador (conferido no `/mcp` do ar em 28/12) e **61**
+para a conta comum (medido no ambiente de teste na 3.125.0).
 
 | Grupo | Quantas | Ferramentas |
 |---|---|---|
@@ -87,6 +88,13 @@ oferece **67 ferramentas** para a conta de operador e **61** para a conta comum.
 
 **`descobrir_ferramentas`** consulta, em somente leitura, o catálogo real da conta para o
 principal e o subagente, com índice, busca por necessidade ou descrição e parâmetros por nome.
+
+**No chat, as definições do subagente vão sob demanda (v3.126.0):** o subagente começa o turno com
+`descobrir_ferramentas` + até 5 ferramentas já usadas com sucesso naquela conversa e carrega a ficha de
+outras chamando a descoberta (`modo: busca`/`detalhe`; `listar_tudo` não despeja o catálogo) — teto de 12
+specs. Isso vale só para o payload do chat: o `tools/list` do `POST /mcp` continua devolvendo o catálogo
+inteiro, e sem `descobrir_ferramentas` no pacote (MCP interno desligado) o subagente recebe o pacote inteiro
+como antes.
 
 **`ler_anexo` (T085, v3.113.0)** — lê um anexo do próprio usuário direto no servidor, sem
 máquina online: `anexo_id` obrigatório; `offset` (padrão 0) e `limite` (no texto: padrão
