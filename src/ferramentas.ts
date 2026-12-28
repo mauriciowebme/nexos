@@ -353,6 +353,86 @@ export type PacoteFerramentas = {
   externos: number;
 };
 
+export const DESCOBRIR_FERRAMENTAS: FerramentaEspec = {
+  name: "descobrir_ferramentas",
+  description: "Catálogo do que existe nesta conta — só leitura, não executa nada. Lista ou busca as ferramentas disponíveis (nome, origem e o que fazem), inclusive as que o subagente executa. Chame SEMPRE antes de dizer que não consegue fazer algo, que não tem acesso, que não existe ou que não sabe. Para executar, delegue citando o nome da ferramenta. Sem argumentos devolve o índice completo.",
+  inputSchema: {
+    type: "object",
+    properties: {
+      necessidade: { type: "string", description: "O que a pessoa precisa, nas palavras dela." },
+      nome: { type: "string", description: "Nome exato ou parcial para ver a descrição completa e os parâmetros." },
+      listar_tudo: { type: "boolean", description: "Devolve o índice completo." },
+    },
+    additionalProperties: false,
+  },
+};
+
+const PERGUNTA_CATALOGO = /\b(?:quais ferramentas|que ferramentas tem|o que (?:voce )?(?:consegue|sabe) fazer|quais sao (?:as )?suas ferramentas|capacidades|lista as ferramentas|o que voce tem)\b/;
+const PALAVRAS_VAZIAS = new Set(["ainda", "algo", "aquela", "aquele", "aquilo", "como", "consigo", "consegue", "dessa", "desse", "essa", "esse", "esta", "este", "fazer", "isso", "muito", "para", "pela", "pelo", "pode", "posso", "quais", "qual", "quando", "quero", "sobre", "suas", "tenho", "tudo", "voce"]);
+
+function normalizarCatalogo(texto: string): string {
+  return texto.toLowerCase().normalize("NFD").replace(/\p{M}/gu, "");
+}
+
+function termosDoCatalogo(texto: string): string[] {
+  return normalizarCatalogo(texto).match(/[a-z0-9]{4,}/g) ?? [];
+}
+
+function temRadical(termo: string, palavras: string[]): boolean {
+  return palavras.some((palavra) => {
+    const tamanho = Math.min(termo.length, palavra.length, 6);
+    return termo.slice(0, tamanho) === palavra.slice(0, tamanho);
+  });
+}
+
+/** Projeta o pacote do subagente em índice, resultados de busca ou ficha de uma ferramenta. */
+export function catalogoDeFerramentas(pacote: PacoteFerramentas, args: Record<string, unknown> = {}) {
+  const catalogo = pacote.specs.filter(({ function: f }) => f.name !== DESCOBRIR_FERRAMENTAS.name);
+  const origem = (nome: string) => pacote.rotas.get(nome)?.servidor ?? "nexos";
+  const resumir = ({ function: f }: PacoteFerramentas["specs"][number]) => ({
+    nome: f.name,
+    origem: origem(f.name),
+    linha: f.description.trim().match(/^.*?[.!?](?=\s|$)/s)?.[0] ?? f.description.trim(),
+  });
+  const indice = (motivo: "catalogo" | "busca_fraca" | "sem_resultado") => ({
+    modo: "indice" as const, motivo, ferramentas: catalogo.map(resumir),
+  });
+
+  if (args.listar_tudo === true) return indice("catalogo");
+  const nome = typeof args.nome === "string" ? args.nome.trim() : "";
+  if (nome) {
+    const normalizado = normalizarCatalogo(nome);
+    const parcial = catalogo.filter(({ function: f }) => normalizarCatalogo(f.name).includes(normalizado));
+    const achou = parcial.find(({ function: f }) => normalizarCatalogo(f.name) === normalizado)
+      ?? (parcial.length === 1 ? parcial[0] : undefined);
+    if (achou) {
+      const f = achou.function;
+      return { modo: "detalhe" as const, ferramenta: { nome: f.name, origem: origem(f.name), descricao: f.description, parametros: f.parameters } };
+    }
+    const termos = termosDoCatalogo(nome);
+    const candidatas = (parcial.length ? parcial : catalogo.filter(({ function: f }) =>
+      termos.some((termo) => temRadical(termo, termosDoCatalogo(f.name)))))
+      .slice(0, 5).map(({ function: f }) => f.name);
+    const sugestoes = candidatas.length ? ` Candidatas: ${candidatas.join(", ")}.` : "";
+    if (parcial.length) throw erro422(`O nome parcial '${nome}' corresponde a mais de uma ferramenta.${sugestoes}`);
+    throw erro404(`A ferramenta '${nome}' não existe no catálogo desta conta.${sugestoes}`);
+  }
+
+  if (typeof args.necessidade !== "string") return indice("catalogo");
+  const frase = normalizarCatalogo(args.necessidade).replace(/[^a-z0-9]+/g, " ");
+  if (PERGUNTA_CATALOGO.test(frase)) return indice("catalogo");
+  const termos = [...new Set(termosDoCatalogo(frase))].filter((termo) => !PALAVRAS_VAZIAS.has(termo));
+  const resultados = catalogo.map((spec) => {
+    const nome = termosDoCatalogo(spec.function.name);
+    const descricao = termosDoCatalogo(spec.function.description);
+    const pontos = termos.reduce((total, termo) => total + (temRadical(termo, nome) ? 6 : temRadical(termo, descricao) ? 3 : 0), 0);
+    return { spec, pontos };
+  }).filter(({ pontos }) => pontos > 0).sort((a, b) => b.pontos - a.pontos);
+  if (!resultados.length) return indice("sem_resultado");
+  if (resultados[0].pontos < 6) return indice("busca_fraca");
+  return { modo: "busca" as const, ferramentas: resultados.slice(0, 5).map(({ spec }) => resumir(spec)) };
+}
+
 /** Ferramentas ativas agora: as do nexos (se o botão estiver ligado) + as dos servidores ativos. */
 export async function pacoteDeFerramentas(
   mcpInterno: boolean,
@@ -405,7 +485,7 @@ export async function executarFerramenta(
       if (aceitaMemoria && (argsUsados.memoria === undefined || argsUsados.memoria === "") && contexto.memoria) {
         argsUsados.memoria = contexto.memoria;
       }
-      const r = await chamarToolInterna(rota.original, argsUsados, user);
+      const r = await chamarToolInterna(rota.original, argsUsados, user, pacote);
       /* v3.23 — a tela gerada não volta como texto para o modelo (gastaria a janela):
          o HTML viaja no campo `tela`, que só a camada do chat enxerga. */
       if (rota.original === "mostrar_tela" && r && typeof (r as Tela).html === "string") {

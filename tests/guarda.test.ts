@@ -16,7 +16,56 @@ import assert from "node:assert/strict";
 // eslint-disable-next-line @typescript-eslint/no-var-requires
 const { chaveDaChamada, lembreteDeRepeticao, LIMIAR_ENVASE, GUARDA_AVISOS_MAX, achadoEmTexto, fraseQuemFala } = require("../dist/provider.js");
 // eslint-disable-next-line @typescript-eslint/no-var-requires
-const { textoSemCorte, paraTexto, MAX_TEXTO_MODELO } = require("../dist/ferramentas.js");
+const { catalogoDeFerramentas, DESCOBRIR_FERRAMENTAS, textoSemCorte, paraTexto, MAX_TEXTO_MODELO } = require("../dist/ferramentas.js");
+
+const parametrosAgenda = { type: "object", properties: { data: { type: "string" } } };
+const descricaoAgenda = "Consulta a agenda da conta. Devolve a lista de compromissos.";
+const pacoteCatalogo = {
+  specs: [
+    { function: { name: "buscar_eventos", description: "Busca eventos na agenda pública. Outra frase.", parameters: {} } },
+    { function: { name: "calendario__agenda", description: descricaoAgenda, parameters: parametrosAgenda } },
+    { function: { name: DESCOBRIR_FERRAMENTAS.name, description: DESCOBRIR_FERRAMENTAS.description, parameters: DESCOBRIR_FERRAMENTAS.inputSchema } },
+  ],
+  rotas: new Map([
+    ["calendario__agenda", { servidor: "calendario" }],
+    ["buscar_eventos", { servidor: "nexos" }],
+  ]),
+};
+
+test("catálogo: agendadas casa com agenda e o nome pontua mais que a descrição", () => {
+  const busca = catalogoDeFerramentas(pacoteCatalogo, { necessidade: "Quais estão agendadas?" });
+  assert.deepEqual(busca, { modo: "busca", ferramentas: [
+    { nome: "calendario__agenda", origem: "calendario", linha: "Consulta a agenda da conta." },
+    { nome: "buscar_eventos", origem: "nexos", linha: "Busca eventos na agenda pública." },
+  ] });
+});
+
+test("catálogo: o índice exclui a própria ferramenta e reconhece a pergunta de capacidades", () => {
+  const indice = catalogoDeFerramentas(pacoteCatalogo);
+  assert.equal(indice.modo, "indice");
+  assert.equal(indice.motivo, "catalogo");
+  assert.deepEqual(indice.ferramentas.map((f: { nome: string }) => f.nome), ["buscar_eventos", "calendario__agenda"]);
+  assert.deepEqual(catalogoDeFerramentas(pacoteCatalogo, { necessidade: "O que você consegue fazer?" }), indice);
+  assert.deepEqual(catalogoDeFerramentas(pacoteCatalogo, { necessidade: "agenda", listar_tudo: true }), indice);
+});
+
+test("catálogo: busca fraca, vazia ou sem acertos volta ao índice completo", () => {
+  const indice = catalogoDeFerramentas(pacoteCatalogo);
+  assert.deepEqual(catalogoDeFerramentas(pacoteCatalogo, { necessidade: "compromissos" }), { ...indice, motivo: "busca_fraca" });
+  for (const necessidade of ["", "xyzabc"]) {
+    assert.deepEqual(catalogoDeFerramentas(pacoteCatalogo, { necessidade }), { ...indice, motivo: "sem_resultado" });
+  }
+});
+
+test("catálogo: detalhe por nome completo ou parcial contém a descrição e o schema", () => {
+  for (const nome of ["calendario__agenda", "agenda"]) {
+    assert.deepEqual(catalogoDeFerramentas(pacoteCatalogo, { nome }), { modo: "detalhe", ferramenta: {
+      nome: "calendario__agenda", origem: "calendario", descricao: descricaoAgenda, parametros: parametrosAgenda,
+    } });
+  }
+  assert.throws(() => catalogoDeFerramentas(pacoteCatalogo, { nome: "desconhecida" }), /não existe no catálogo/);
+  assert.throws(() => catalogoDeFerramentas(pacoteCatalogo, { nome: "buscar_evento_errado" }), /Candidatas: buscar_eventos/);
+});
 
 test("a chave da chamada não depende da ordem dos argumentos", () => {
   const a = chaveDaChamada("baixar_arquivo", { caminho: "/a/b.txt", bloco: 2 });

@@ -12,7 +12,7 @@
 import { randomUUID } from "node:crypto";
 import { CONFIG, Usuario, log, tenantFor } from "./config";
 import { REGRAS_CASA } from "./regras";
-import { erro409, erro422 } from "./errors";
+import { erro409, erro422, HttpError } from "./errors";
 import { q, tx } from "./db";
 import { apertarRodada, CHARS_POR_TOKEN, custoDoPayload, type MsgChat, montarPayload, OPCOES_PADRAO, type Opcoes } from "./compactar";
 import { abrirAnexo, type AnexoMeta } from "./anexos";
@@ -28,6 +28,7 @@ import {
 import {
   type ChamadaFerramenta,
   type PacoteFerramentas,
+  DESCOBRIR_FERRAMENTAS,
   executarFerramenta,
   mascararArgs,
   mascararTexto,
@@ -1623,6 +1624,7 @@ const PROMPT_AGENTE =
   "Todo pedido que dependa de olhar, buscar, checar, contar, rodar ou trazer qualquer dado do sistema " +
   `vai SEMPRE por delegar, com uma instrução completa e o contexto necessário (cabe até ${CONFIG.maxInstrucaoChars} caracteres). ` +
   "Perguntar se você consegue ver ou checar alguma coisa do sistema é pedido de delegação, não conversa. " +
+  "Quando não souber se dá para fazer algo, ou quando perguntarem o que você consegue fazer, consulte descobrir_ferramentas antes de responder — nunca diga que não consegue sem antes ter consultado o catálogo; para executar, delegue. " +
   "Nunca diga que não tem acesso, que não vê ou que não tem ferramenta; responda como quem já está " +
   "cuidando (\"já estou vendo\", \"tô checando isso agora\") e chame delegar na mesma resposta — nunca " +
   "prometa checar sem chamar delegar. " +
@@ -1655,6 +1657,8 @@ const SUFIXO_SUBAGENTE =
   " Para ler um anexo já enviado (CSV, TXT, PDF, planilha, documento), use ler_anexo com o id — não precisa de máquina online.";
 /* "estou vendo que..." é constatação, não promessa — só "vendo/olhando" com objeto implícito conta. */
 const PROMESSA_VOZ = /\b(?:(?:estou|t[oô])\s+(?:(?:já|só|aqui|agora)\s+)?(?:checando|verificando|conferindo|buscando|procurando|vendo(?!\s+que\b)|olhando(?!\s+que\b))|(?:vou|deixa eu)\s+(?:checar|ver|olhar|verificar|conferir|buscar|procurar))\b/i;
+// "Não consigo" também cobre as variantes seguidas de ver, acessar ou consultar.
+const RECUSA_VOZ = /\b(?:n[aã]o\s+(?:consigo|tenho\s+(?:acesso|como|ferramentas?|mem[oó]ria)|guardo|lembro|vejo\s+conversas|tem\s+mem[oó]ria)|come[cç]a\s+do\s+zero)\b/i;
 
 const ALVO_SUBAGENTE = {
   type: "object",
@@ -1715,6 +1719,13 @@ const PACOTE_DELEGAR: PacoteFerramentas = {
         required: ["para"],
         additionalProperties: false,
       },
+    },
+  }, {
+    type: "function",
+    function: {
+      name: DESCOBRIR_FERRAMENTAS.name,
+      description: DESCOBRIR_FERRAMENTAS.description,
+      parameters: DESCOBRIR_FERRAMENTAS.inputSchema,
     },
   }],
   rotas: new Map(),
@@ -2010,6 +2021,18 @@ async function executarTurnoChat(
       "chat desligado: não há provedor disponível para esta conta. Peça ao administrador para cadastrar um provedor ou torná-lo público.",
     );
   }
+  /* A escolha do provedor usa as permissões de quem chamou. Numa conta
+     selecionada pelo operador, a execução usa as permissões dessa conta. */
+  const operadorTarefa = user.tenant === tenant && Boolean(user.operador);
+  const contaSubagente = { tenant, operador: operadorTarefa };
+  const configDoSubagente = async (): Promise<CfgResolvida> => {
+    const conta = await lerComportamentoConta(tenant);
+    if (conta.provedor_subagente || conta.modelo_subagente) {
+      const dedicada = await resolverProvider(tenant, { operador: user.operador, papel: "subagente" });
+      if (dedicada) return dedicada;
+    }
+    return cfg;
+  };
   let aviso: string | null = null;
   const executarDelegacao = async (nome: string, args: Record<string, unknown>): ReturnType<typeof executarFerramenta> => {
     const inicio = Date.now();
@@ -2018,6 +2041,17 @@ async function executarTurnoChat(
       const mensagem = `ferramenta '${nome}' não está disponível para o agente principal`;
       aviso ??= mensagem;
       return saida(mensagem, false);
+    }
+    if (nome === DESCOBRIR_FERRAMENTAS.name) {
+      try {
+        const cfgSub = await configDoSubagente();
+        const catalogo = await pacoteDeFerramentas(cfgSub.mcp_interno, contaSubagente);
+        const { chamarToolInterna } = await import("./mcp");
+        return saida(textoSemCorte(await chamarToolInterna(nome, args, contaSubagente, catalogo)), true);
+      } catch (e) {
+        log(`agente: ${nome} no turno ${principal.id} falhou: ${String(e)}`);
+        return saida(e instanceof HttpError ? e.detail : "Não consegui consultar o catálogo desta conta agora.", false);
+      }
     }
     if (nome !== "delegar") {
       try {
@@ -2044,21 +2078,14 @@ async function executarTurnoChat(
 
     /* v3.117 — o subagente usa o modelo do papel "subagente" quando a conta gravou um
        (senão herda o principal, como antes). */
-    let cfgSub = cfg;
-    const papeisConta = await lerComportamentoConta(tenant);
-    if (papeisConta.provedor_subagente || papeisConta.modelo_subagente) {
-      try {
-        const c2 = await resolverProvider(tenant, { operador: user.operador, papel: "subagente" });
-        if (c2) cfgSub = c2;
-      } catch (e) {
-        return saida(`O modelo do subagente configurado na conta está com problema: ${String((e as Error).message ?? e)}. Avise a pessoa e peça para conferir em Configurações.`, false);
-      }
+    let cfgSub: CfgResolvida;
+    try {
+      cfgSub = await configDoSubagente();
+    } catch (e) {
+      return saida(`O modelo do subagente configurado na conta está com problema: ${String((e as Error).message ?? e)}. Avise a pessoa e peça para conferir em Configurações.`, false);
     }
-    /* A escolha do provedor usa as permissões de quem chamou. Numa conta
-       selecionada pelo operador, a execução usa as permissões dessa conta. */
-    const operadorTarefa = user.tenant === tenant && Boolean(user.operador);
     /* v3.108 — sem rodadas ou ferramentas efetivas, o subagente não tem como consultar. */
-    if (cfgSub.max_rodadas === 0 || !(await pacoteDeFerramentas(cfgSub.mcp_interno, { tenant, operador: operadorTarefa })).specs.length) {
+    if (cfgSub.max_rodadas === 0 || !(await pacoteDeFerramentas(cfgSub.mcp_interno, contaSubagente)).specs.length) {
       return saida(
         "Não há ferramentas disponíveis para o subagente nesta conta (rodadas em zero ou nenhuma ferramenta habilitada). " +
         "Explique à pessoa que não dá para consultar com a configuração atual.",
@@ -2281,6 +2308,7 @@ async function executarTurnoChat(
   let semFerramentasNaRodada = false;
   let finishUltima: string | null = null;
   let repetiuPromessa = false;
+  let repetiuRecusa = false;
   /* O principal reaproveita a rodada vazia, inclusive ao responder depois de uma ferramenta de gestão. */
   const mensagemVazia = (): Mensagem => principal
     ? { role: "user", content:
@@ -2616,6 +2644,20 @@ async function executarTurnoChat(
     }
     fecharBloco();
     if (!pedidas.length) {
+      if (principal && !principal.tarefa && RECUSA_VOZ.test(textoRodada)) {
+        if (narraViva) emitir?.({ tipo: "fala_fim" });
+        resetarNarracaoViva();
+        if (repetiuRecusa) {
+          texto = "Não consegui consultar isso agora. Pode repetir o pedido?";
+          break;
+        }
+        repetiuRecusa = true;
+        anotar({ tipo: "aviso", texto: "respondeu que não consegue sem consultar o catálogo — repeti uma vez", em: decorrido() });
+        mensagens.push({ role: "user", content:
+          "Você disse que não consegue. Se depende de dado, histórico ou ação no sistema, consulte descobrir_ferramentas e chame delegar — nunca responda que não consegue sem antes consultar o catálogo. Se não é do sistema (cumprimento, opinião, algo que você já sabe), mantenha a resposta direta." });
+        rodadas--;
+        continue;
+      }
       /* v3.108 — descarte a promessa antes de ela virar resposta. */
       if (principal && !principal.tarefa && PROMESSA_VOZ.test(textoRodada)) {
         if (narraViva) emitir?.({ tipo: "fala_fim" });

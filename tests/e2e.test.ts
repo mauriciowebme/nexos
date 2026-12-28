@@ -76,7 +76,8 @@ const dormir = (ms: number) => new Promise((r) => setTimeout(r, ms));
 const UUID = /^[0-9a-f]{8}-(?:[0-9a-f]{4}-){3}[0-9a-f]{12}$/;
 const TAREFA_INICIADA = "Comecei a tarefa e te aviso quando tiver o resultado.";
 const PEDIDO_ANOTADO = "Anotei. Faço assim que chegar a vez.";
-const FERRAMENTAS_PRINCIPAL = ["delegar", "subagente_status", "subagente_cancelar", "subagente_remover", "subagente_mover"];
+const FERRAMENTAS_EXCLUSIVAS_PRINCIPAL = ["delegar", "subagente_status", "subagente_cancelar", "subagente_remover", "subagente_mover"];
+const FERRAMENTAS_PRINCIPAL = [...FERRAMENTAS_EXCLUSIVAS_PRINCIPAL, "descobrir_ferramentas"];
 
 function pacotePrincipal(nomes: unknown): boolean {
   return Array.isArray(nomes) && nomes.length === FERRAMENTAS_PRINCIPAL.length &&
@@ -657,7 +658,7 @@ test("nexos v2 — suíte completa", async (t) => {
     f.fechar("v1.8");
   });
 
-  await bloco(t, "MCP: JSON-RPC stateless com as 60 tools", async () => {
+  await bloco(t, "MCP: JSON-RPC stateless com as 67 tools", async () => {
     const f = fiscal();
     const rpc = (id: unknown, method: string, params?: unknown, key: string | null = TESTKEY) =>
       call("POST", "/mcp", {
@@ -691,6 +692,7 @@ test("nexos v2 — suíte completa", async (t) => {
       "criar_usuario",
       "delete_doc",
       "delete_gaveta",
+      "descobrir_ferramentas",
       "edit_doc",
       "esquecimento",
       "get_file",
@@ -740,7 +742,7 @@ test("nexos v2 — suíte completa", async (t) => {
     /* v3.36 — a lista passou a dizer a verdade da CONTA: as 5 de operador saem para o comum */
     const SO_OPERADOR_336 = ["listar_usuarios", "criar_usuario", "apagar_usuario", "esquecimento", "gerir_mcp"];
     const ESPERADAS_COMUM = ESPERADAS.filter((n) => !SO_OPERADOR_336.includes(n)).sort();
-    f.check("tools/list da conta comum traz as 60 (as 6 de operador ficam fora)", JSON.stringify(nomes) === JSON.stringify(ESPERADAS_COMUM), `${nomes.length}: ${nomes.filter((n: string) => !ESPERADAS_COMUM.includes(n)).join(", ")}`);
+    f.check("tools/list da conta comum traz as 61", JSON.stringify(nomes) === JSON.stringify(ESPERADAS_COMUM), `${nomes.length}: ${nomes.filter((n: string) => !ESPERADAS_COMUM.includes(n)).join(", ")}`);
 
     r = await rpc(5, "tools/call", { name: "health" }, null);
     f.check("tools/call sem Bearer -> 401", r.status === 401 && "error" in (r.json ?? {}), r.texto.slice(0, 150));
@@ -936,12 +938,12 @@ test("nexos v2 — suíte completa", async (t) => {
     r = await call("PATCH", "/config/mcp/usuarios", { key: OPKEY, corpo: { ativo: false } });
     f.check("operador desliga o MCP das contas", r.status === 200 && r.json?.usuarios_habilitado === false, r.texto.slice(0, 160));
     f.check("com o MCP desligado a conta comum não vê ferramenta nenhuma", (await lista(TESTKEY)).length === 0, (await lista(TESTKEY)).length);
-    f.check("o operador continua entrando (para poder reverter)", (await lista(OPKEY)).length === 66, (await lista(OPKEY)).length);
+    f.check("o operador continua entrando (para poder reverter)", (await lista(OPKEY)).length === 67, (await lista(OPKEY)).length);
     r = await call("POST", "/mcp", { key: TESTKEY, corpo: { jsonrpc: "2.0", id: 8, method: "tools/call", params: { name: "health", arguments: {} } } });
     f.check("chamada da conta comum com MCP desligado: 403 com o motivo", r.status === 403 && /desligado/.test(r.texto), r.texto.slice(0, 160));
 
     r = await call("PATCH", "/config/mcp/usuarios", { key: OPKEY, corpo: { ativo: true } });
-    f.check("religado, a conta comum volta a ver as 60", r.status === 200 && (await lista(TESTKEY)).length === 60, (await lista(TESTKEY)).length);
+    f.check("religado, a conta comum volta a ver as 61", r.status === 200 && (await lista(TESTKEY)).length === 61, (await lista(TESTKEY)).length);
     r = await call("GET", "/config/mcp", { key: OPKEY });
     f.check("a config do admin mostra o interruptor", r.json?.usuarios_habilitado === true, JSON.stringify(r.json).slice(0, 120));
 
@@ -1881,7 +1883,7 @@ test("nexos v2 — suíte completa", async (t) => {
     })();
     f.check("sem instruções da conta: o principal recebe o prompt fixo e a pergunta",
       eco.roles?.join(",") === "system,user" && eco.fixo === true && eco.conta === "", eco);
-    f.check("sem MCP ligado: o principal recebe as quatro ferramentas do agente", pacotePrincipal(eco.nomes) &&
+    f.check("sem MCP ligado: o principal recebe o pacote do agente com descoberta", pacotePrincipal(eco.nomes) &&
       r.json?.ferramentas_ligadas === FERRAMENTAS_PRINCIPAL.length && r.json?.tarefa_id === null, eco);
     f.check("sem ferramenta: resposta sai em 1 rodada", r.json?.rodadas === 1 && (r.json?.ferramentas ?? []).length === 0, { rodadas: r.json?.rodadas });
 
@@ -1906,10 +1908,11 @@ test("nexos v2 — suíte completa", async (t) => {
     f.check("botão do MCP interno salva", r.status === 200 && r.json?.mcp_interno === true, r.texto.slice(0, 120));
     r = await call("POST", "/chat", { key: TESTKEY, corpo: { pergunta: "sonda MCP interno", memoria: GAV, conversa_id: 0 } });
     const ecoSub = JSON.parse((await lerFecho(TESTKEY, r.json ?? {})).texto ?? "{}");
-    f.check("principal recebe as quatro ferramentas do agente e subagente recebe as do Nexos",
+    f.check("principal recebe o pacote do agente e subagente recebe as ferramentas do Nexos",
       r.json?.ferramentas_ligadas === FERRAMENTAS_PRINCIPAL.length &&
       r.json?.ferramentas?.[0]?.nome === "delegar" && ecoSub.ntools === totalMcp - 1 &&
-      ecoSub.nomes?.includes("search") && FERRAMENTAS_PRINCIPAL.every(nome => !ecoSub.nomes.includes(nome)), { ecoSub, no_mcp: totalMcp });
+      ecoSub.nomes?.includes("search") && ecoSub.nomes.includes("descobrir_ferramentas") &&
+      FERRAMENTAS_EXCLUSIVAS_PRINCIPAL.every(nome => !ecoSub.nomes.includes(nome)), { ecoSub, no_mcp: totalMcp });
 
     /* ---- 4. agente: o modelo pede ferramenta, ela executa direto, e volta na resposta ---- */
     r = await provedor({ modelo: "agente", mcp_interno: true });
@@ -2476,10 +2479,9 @@ test("nexos v2 — suíte completa", async (t) => {
     await call("PUT", "/config/instrucoes", { key: OPKEY, corpo: { compactacao_percent: 90 } });
 
     /* ---------------------------------------------- 3. compactação determinística (sem LLM) */
-    /* A janela comporta o prompt fixo (704 tokens: principal + regras do subagente) e as
-       cinco ferramentas do principal (626 tokens). O histórico passa do gatilho de 90% para
-       que a cascata de compactação seja exercitada. */
-    const janelaCompactacao = 1800;
+    /* A janela comporta o prompt fixo e o pacote do principal com descoberta. Os turnos de
+       enchimento passam do orçamento restante e exercitam a cascata de compactação. */
+    const janelaCompactacao = 2100;
     const reservaCompactacao = 60;
     for (let i = 0; i < 6; i++) {
       await call("POST", "/chat", { key: OPKEY, corpo: { memoria: GAV, pergunta: `enchimento ${i} ` + "texto longo para empurrar o contexto ".repeat(24) } });
@@ -2506,11 +2508,8 @@ test("nexos v2 — suíte completa", async (t) => {
     f.check("números batem: o que saiu do payload foi contado", (c.resumidas ?? 0) + (c.pares ?? 0) + (c.descartadas ?? 0) >= 1 && c.janela === janelaCompactacao && c.origem_janela === "configurada", c);
     f.check("histórico gravado na tela permanece íntegro (compactação não reescreve o banco)", (antes.json?.mensagens ?? []).length >= 6, (antes.json?.mensagens ?? []).length);
 
-    /* v3.108 — um pedido que continua fora da janela vira erro antes de chegar ao modelo. */
-    /* v3.113 — o gate olha só o que não se corta: prompt (704) + pergunta (504 = 1998 chars)
-       = 1208. Com 1250 de janela (disponível 1190) esse pedido estoura; e 1190 não serve de
-       "turno normal" porque as cinco ferramentas do principal somam 626 — por isso a janela
-       do "sexta" sobe para a da compactação (1800). A pergunta tem teto de 2000 caracteres. */
+    /* v3.108 — o prompt fixo e a pergunta ultrapassam os 1190 tokens disponíveis. O turno
+       seguinte usa a janela da compactação para acomodar também o pacote do principal. */
     const janelaEstouro = 1250;
     await call("PUT", "/config/provider", { key: OPKEY, corpo: { ...base, system_prompt: "PROMPT-DE-INSTRUCAO", memoria_turnos: 12, verbatim_turnos: 0, reserva_tokens: reservaCompactacao, contexto_tokens: janelaEstouro } });
     const estouro = await call("POST", "/chat", { key: OPKEY, corpo: { memoria: GAV, pergunta: "pergunta comprida ".repeat(111) } });
@@ -9156,7 +9155,7 @@ await bloco(t, "v3.6: máquinas por usuário — hub WS, pareamento, run, escopo
       });
       const pedidos = lerPedidos();
       const principais = pedidos.filter(p => !p.pergunta.startsWith("Executar: ") && p.nomes.length);
-      f.check("principal oferece as quatro ferramentas do agente em JSON e SSE",
+      f.check("principal oferece o pacote do agente com descoberta em JSON e SSE",
         principais.some(p => p.stream) && principais.some(p => !p.stream) && principais.every(p => pacotePrincipal(p.nomes)),
         principais.map(p => p.nomes));
       f.check("principal de voz recebe o prompt fixo (delega sempre) e depois o da conta, em toda chamada",
@@ -9178,7 +9177,7 @@ await bloco(t, "v3.6: máquinas por usuário — hub WS, pareamento, run, escopo
       const executor = pedidos.find(p => p.pergunta === "Executar: " + pergunta && p.resultados.length > 0);
       f.check("subagente recebe e executa ferramentas internas da conta e MCP externo", executor?.nomes.includes("list_gavetas") &&
         executor.nomes.includes(mcp + "__eco") && !executor.nomes.includes("criar_usuario") &&
-        FERRAMENTAS_PRINCIPAL.every(nome => !executor.nomes.includes(nome)) &&
+        FERRAMENTAS_EXCLUSIVAS_PRINCIPAL.every(nome => !executor.nomes.includes(nome)) &&
         executor.resultados.some(r => r.includes(memoria)) && executor.resultados.includes("MCP externo confirmou"), executor ?? {});
       const fechamento = pedidos.filter(p => p.nomes.length === 0 && !p.pergunta.startsWith("DECISAO_GRUPO ") &&
         p.pergunta.includes("Executar: " + pergunta));
@@ -9602,7 +9601,7 @@ await bloco(t, "v3.6: máquinas por usuário — hub WS, pareamento, run, escopo
 
       const chamadasTexto = lerPedidos().filter(p => p.pergunta === primeira);
       const system = chamadasTexto[0]?.mensagens.find(m => m.role === "system")?.content ?? "";
-      f.check("principal de texto recebe uma só chamada com as quatro ferramentas do agente", chamadasTexto.length === 1 &&
+      f.check("principal de texto recebe uma só chamada com o pacote do agente", chamadasTexto.length === 1 &&
         pacotePrincipal(chamadasTexto[0]?.nomes), chamadasTexto.map(p => p.nomes));
       f.check("prompt fixo de delegação vem antes do prompt da conta", system.includes("vai SEMPRE por delegar") &&
         system.endsWith("\n\n" + promptConta), system.slice(-180));
@@ -9648,7 +9647,7 @@ await bloco(t, "v3.6: máquinas por usuário — hub WS, pareamento, run, escopo
         String(msgTexto?.id) === vinculo, { vinculo, mensagem: msgTexto?.id });
       const executor = lerPedidos().find(p => p.pergunta === "Executar: " + primeira && p.resultados.length > 0);
       f.check("subagente recebe as ferramentas reais e usa seus resultados", executor?.nomes.includes("list_gavetas") &&
-        executor.nomes.includes("mostrar_tela") && FERRAMENTAS_PRINCIPAL.every(nome => !executor.nomes.includes(nome)) &&
+        executor.nomes.includes("mostrar_tela") && FERRAMENTAS_EXCLUSIVAS_PRINCIPAL.every(nome => !executor.nomes.includes(nome)) &&
         executor.resultados.some(r => r.includes(memoria)), executor?.nomes ?? []);
       f.check("ferramentas e rastro do subagente são publicados em ordem", msgTexto?.ferramentas?.map((x: any) => x.nome).join(",") ===
         "list_gavetas,mostrar_tela" && msgTexto.ferramentas.every((x: any) => x.servidor === "nexos" && x.ok === true) &&
@@ -9964,7 +9963,7 @@ await bloco(t, "v3.6: máquinas por usuário — hub WS, pareamento, run, escopo
       const execucao = await esperar(lerFalso, e => e.retidas.includes(ferramentaMcp));
       f.check("subagente chegou ao MCP com ferramentas de execução e sem o pacote do principal",
         execucao.retidas.includes(ferramentaMcp) && execucao.pedidos.some(p => p.pergunta === instrucao(primeira) &&
-          p.nomes.includes(ferramentaMcp) && FERRAMENTAS_PRINCIPAL.every(nome => !p.nomes.includes(nome))), execucao.retidas);
+          p.nomes.includes(ferramentaMcp) && FERRAMENTAS_EXCLUSIVAS_PRINCIPAL.every(nome => !p.nomes.includes(nome))), execucao.retidas);
       const parcial = await esperar(() => psql(`SELECT parcial FROM chat_tarefas WHERE id='${ativa}' AND status='rodando'`),
         texto => texto === atividadeEsperada);
       f.check("chat_tarefas.parcial espelha o uso da ferramenta enquanto ela aguarda resposta", parcial === atividadeEsperada, parcial);
@@ -11197,6 +11196,177 @@ await bloco(t, "v3.6: máquinas por usuário — hub WS, pareamento, run, escopo
       } catch { /* falso já expirado */ }
     }
     f.fechar(blocoV31210);
+  });
+
+  const blocoV3125 = "v3.125: descoberta de ferramentas e guarda de recusa";
+  await bloco(t, blocoV3125, async () => {
+    const f = fiscal();
+    const container = process.env.CONTAINER ?? "";
+    const db = process.env.DBCONTAINER ?? container.replace("-api-", "-db-");
+    const porta = 9969;
+    const conta = `chat125-${randomBytes(4).toString("hex")}`;
+    const provedor = "suite-v3125";
+    const memoria = provedor;
+    const descoberta = "descobrir_ferramentas";
+    const perguntaHimalayan = "Consegue ver que conversamos outro dia aí sobre a himalayan 450?";
+    const recusa = "Essa eu não consigo — cada conversa começa do zero pra mim, sem memória do que ficou pra trás.";
+    const sempre = "SEMPRE RECUSA";
+    const consulta = "CONSULTE O CATÁLOGO";
+    const consultaCompleta = "LISTE O CATÁLOGO INTEIRO";
+    const instrucao = "Use buscar_conversas para achar a conversa sobre a Himalayan 450.";
+    const codigo = String.raw`
+      const http = require("node:http");
+      http.createServer(async (req, res) => {
+        let corpo = "";
+        for await (const parte of req) corpo += parte;
+        const j = JSON.parse(corpo || "{}");
+        const mensagens = j.messages || [];
+        const usuarios = mensagens.filter(m => m.role === "user");
+        const original = usuarios[0]?.content;
+        const ultima = usuarios.at(-1)?.content;
+        const resultado = mensagens.find(m => m.role === "tool")?.content;
+        const nomes = (j.tools || []).map(t => t.function.name);
+        const responder = (content, tool_calls) => {
+          res.setHeader("content-type", "application/json");
+          res.end(JSON.stringify({ choices: [{ message: { role: "assistant", content, tool_calls } }] }));
+        };
+        const chamar = (name, args, content = "") => responder(content, [{ id: "chamada125", type: "function",
+          function: { name, arguments: JSON.stringify(args) } }]);
+        if (String(mensagens[0]?.content).startsWith("Dê o fecho para ser falado em voz alta")) return responder("Consultei o catálogo.");
+        const catalogoCompleto = original === ${JSON.stringify(consultaCompleta)};
+        const consultou = catalogoCompleto || original === ${JSON.stringify(consulta)};
+        if (consultou && resultado) return responder(resultado);
+        if (nomes.includes("delegar")) {
+          if (original === ${JSON.stringify(sempre)}) return responder(${JSON.stringify(recusa)});
+          if (original === ${JSON.stringify(perguntaHimalayan)}) {
+            if (String(ultima).startsWith("Você disse que não consegue.") && String(ultima).includes(${JSON.stringify(descoberta)})) {
+              return chamar("delegar", { instrucao: ${JSON.stringify(instrucao)} });
+            }
+            return responder(${JSON.stringify(recusa)});
+          }
+          if (consultou) {
+            return chamar(${JSON.stringify(descoberta)}, catalogoCompleto ? { listar_tudo: true } : { necessidade: "conversas" }, ${JSON.stringify(recusa)});
+          }
+        }
+        if (original === ${JSON.stringify(instrucao)} && nomes.includes(${JSON.stringify(descoberta)})) {
+          if (!resultado) return chamar(${JSON.stringify(descoberta)}, { necessidade: "conversas antigas" });
+          return responder("TOOLS:" + nomes.join(",") + "\nCATÁLOGO:" + resultado);
+        }
+        return responder("Roteiro inesperado.");
+      }).listen(${porta}, "127.0.0.1");
+      setTimeout(() => process.exit(0), 120000);
+    `;
+    const psql = (sql: string) => execFileSync("docker", [
+      "exec", db, "sh", "-c", 'psql -v ON_ERROR_STOP=1 -U "$POSTGRES_USER" -d "$POSTGRES_DB" -tAc "$1"', "sh", sql,
+    ], { encoding: "utf8" }).trim();
+    const subiu = Boolean(container && db && subirFalso(codigo, porta));
+    f.check("provedor falso de descoberta no ar", subiu, { porta, container, db });
+    if (!subiu) return f.fechar(blocoV3125);
+
+    const ativo = `${conta}-ativo`;
+    const inativo = `${conta}-inativo`;
+    const adminAntes = psql("SELECT COALESCE(ferramentas_internas::text, 'NULL') FROM provider_config WHERE escopo='op'");
+    let chave = "";
+    const enviar = (pergunta: string) => call("POST", "/chat", { key: chave, corpo: { pergunta, memoria, provedor, conversa_id: 0 } });
+    const tarefas = (conversaId: unknown) => psql(`SELECT count(*) FROM chat_tarefas
+      WHERE tenant='${conta}' AND conversa_id=${Number(conversaId) || 0} AND tipo='subagente'`);
+    const avisosDeRecusa = (dados: any) => (dados?.rastro ?? []).filter((e: any) =>
+      e.tipo === "aviso" && String(e.texto).includes("repeti uma vez"));
+    try {
+      const criada = await call("POST", "/usuarios", { key: OPKEY, corpo: { nome: conta, papel: "usuario" } });
+      chave = String(criada.json?.chave ?? "");
+      f.check("conta isolada para testar descoberta criada", criada.status === 201 && Boolean(chave), criada.status);
+      if (!chave) return f.fechar(blocoV3125);
+      psql(`INSERT INTO provider_config (escopo, base_url, modelo, max_rodadas, memoria_turnos, ferramentas_internas, resumo_voz)
+        VALUES ('${conta}', '', '', 1, 0, true, false), ('op', '', '', 1, 0, true, false)
+        ON CONFLICT (escopo) DO UPDATE SET ferramentas_internas=EXCLUDED.ferramentas_internas`);
+      psql(`INSERT INTO provedores (escopo, nome, tipo, base_url, modelo, mcp_interno, ativo, contexto_tokens)
+        VALUES ('${conta}', '${provedor}', 'openai', 'http://127.0.0.1:${porta}/v1', 'v3125-falso', true, true, 32768)`);
+      const gaveta = await call("POST", "/gavetas", { key: chave, corpo: { memoria } });
+      f.check("gaveta de descoberta criada", gaveta.status === 201, gaveta.texto);
+
+      const mcp = (args: Record<string, unknown>) => toolTeste(OPKEY, descoberta, args);
+      const rpcIndice = await mcp({});
+      const indice = resultadoToolTeste(rpcIndice);
+      const nomes = (indice.ferramentas ?? []).map((ferramenta: any) => ferramenta.nome);
+      f.check("índice MCP de admin lista o histórico e omite a própria descoberta e chat", rpcIndice.status === 200 &&
+        indice.modo === "indice" && indice.motivo === "catalogo" && nomes.includes("buscar_conversas") &&
+        nomes.includes("rodar_python") && !nomes.includes(descoberta) && !nomes.includes("chat"), nomes);
+      const busca = resultadoToolTeste(await mcp({ necessidade: "conversas antigas" }));
+      f.check("busca MCP por conversas antigas traz buscar_conversas primeiro", busca.modo === "busca" &&
+        busca.ferramentas?.[0]?.nome === "buscar_conversas" && busca.ferramentas[0].origem === "nexos", busca);
+      const listaMcp = await call("POST", "/mcp", {
+        key: OPKEY, corpo: { jsonrpc: "2.0", id: 2, method: "tools/list" },
+      });
+      const spec = listaMcp.json?.result?.tools?.find((tool: any) => tool.name === "buscar_conversas");
+      const detalhe = resultadoToolTeste(await mcp({ nome: "buscar_conversas" }));
+      f.check("detalhe MCP entrega descrição integral e parâmetros do registro nativo", detalhe.modo === "detalhe" &&
+        typeof spec?.description === "string" && detalhe.ferramenta?.descricao === spec.description &&
+        detalhe.ferramenta.descricao.startsWith(busca.ferramentas?.[0]?.linha) &&
+        detalhe.ferramenta.descricao.length > busca.ferramentas?.[0]?.linha?.length &&
+        JSON.stringify(detalhe.ferramenta.parametros) === JSON.stringify(spec.inputSchema), detalhe);
+      const fallback = resultadoToolTeste(await mcp({ necessidade: "xyzabc" }));
+      f.check("busca sem acerto volta ao índice inteiro", fallback.modo === "indice" && fallback.motivo === "sem_resultado" &&
+        JSON.stringify(fallback.ferramentas) === JSON.stringify(indice.ferramentas), fallback.motivo);
+      const desconhecida = await mcp({ nome: "xyzabc" });
+      f.check("nome desconhecido volta como erro de ferramenta MCP", desconhecida.status === 200 &&
+        desconhecida.json?.result?.isError === true && desconhecida.texto.includes("não existe no catálogo"), desconhecida.texto);
+
+      const umaVez = await enviar(perguntaHimalayan);
+      const idConversa = Number(umaVez.json?.conversa_id);
+      const publicado = await lerFecho(chave, umaVez.json ?? {});
+      const historico = idConversa > 0 ? await call("GET", `/conversas/${idConversa}`, { key: chave }) : null;
+      f.check("primeira recusa é repetida sem gastar rodada e cria uma tarefa com aviso gravado", umaVez.status === 200 &&
+        UUID.test(umaVez.json?.tarefa_id ?? "") && umaVez.json?.rodadas === 1 && tarefas(idConversa) === "1" &&
+        umaVez.json?.ferramentas?.[0]?.nome === "delegar" && umaVez.json?.resposta === TAREFA_INICIADA &&
+        avisosDeRecusa(umaVez.json).length === 1 &&
+        historico?.json?.mensagens?.some((m: any) => m.papel === "assistant" && avisosDeRecusa(m).length === 1), umaVez.json);
+      f.check("subagente ecoa TOOLS com a descoberta e recebe o resultado nativo", /^TOOLS:.*\bdescobrir_ferramentas\b/m.test(publicado.texto ?? "") &&
+        /CATÁLOGO:.*"nome":"buscar_conversas"/.test(publicado.texto ?? "") &&
+        publicado.ferramentas?.some((x: any) => x.nome === descoberta && x.servidor === "nexos" && x.ok), publicado);
+
+      const duasVezes = await enviar(sempre);
+      f.check("segunda recusa encerra com a frase de reserva e sem tarefa", duasVezes.status === 200 &&
+        duasVezes.json?.resposta === "Não consegui consultar isso agora. Pode repetir o pedido?" &&
+        avisosDeRecusa(duasVezes.json).length === 1 && duasVezes.json?.tarefa_id === null &&
+        Number(duasVezes.json?.conversa_id) > 0 && tarefas(duasVezes.json.conversa_id) === "0", duasVezes.json);
+
+      const direta = await enviar(consulta);
+      f.check("principal recebe o catálogo e a guarda ignora a recusa acompanhada de ferramenta", direta.status === 200 &&
+        String(direta.json?.resposta).includes('"nome":"buscar_conversas"') &&
+        direta.json?.ferramentas?.some((x: any) => x.nome === descoberta && x.servidor === "agente" && x.ok) &&
+        String(direta.json?.resposta).includes('"modo":"busca"') &&
+        avisosDeRecusa(direta.json).length === 0 && direta.json?.tarefa_id === null, direta.json);
+
+      const ferramentasExternas = JSON.stringify([{ name: "eco", description: "Ecoa o texto. Outra frase.", inputSchema: { type: "object" } }]);
+      psql(`INSERT INTO mcp_servidores (nome, url, ativo, ferramentas) VALUES
+        ('${ativo}', 'http://127.0.0.1:1/mcp', true, '${ferramentasExternas}'::jsonb),
+        ('${inativo}', 'http://127.0.0.1:1/mcp', false, '${ferramentasExternas}'::jsonb);
+        UPDATE provider_config SET ferramentas_internas=false WHERE escopo IN ('${conta}', 'op')`);
+      const diretoSemInternas = await enviar(consultaCompleta);
+      const mcpSemInternas = resultadoToolTeste(await mcp({}));
+      const soExternas = (lista: any) => Array.isArray(lista) && lista.every((x: any) => x.origem !== "nexos") &&
+        lista.some((x: any) => x.nome === `${ativo}__eco` && x.origem === ativo && x.linha === "Ecoa o texto.") &&
+        !lista.some((x: any) => x.nome === `${inativo}__eco`);
+      const catalogoPrincipal = JSON.parse(diretoSemInternas.json?.resposta ?? "null");
+      f.check("interruptor da conta desligado mantém somente MCPs externos ativos nos dois caminhos", diretoSemInternas.status === 200 &&
+        soExternas(catalogoPrincipal?.ferramentas) && soExternas(mcpSemInternas.ferramentas), [catalogoPrincipal, mcpSemInternas]);
+    } finally {
+      if (chave) await call("DELETE", `/usuarios/${conta}`, { key: OPKEY });
+      psql(`DELETE FROM chat_mensagens WHERE tenant='${conta}';
+        DELETE FROM chat_tarefas WHERE tenant='${conta}';
+        DELETE FROM conversas WHERE tenant='${conta}';
+        DELETE FROM gavetas WHERE tenant='${conta}';
+        DELETE FROM provider_config WHERE escopo='${conta}';
+        DELETE FROM provedores WHERE escopo='${conta}';
+        DELETE FROM mcp_servidores WHERE nome IN ('${ativo}', '${inativo}');
+        ${adminAntes ? `UPDATE provider_config SET ferramentas_internas=${adminAntes} WHERE escopo='op';`
+          : "DELETE FROM provider_config WHERE escopo='op';"}`);
+      try {
+        execFileSync("docker", ["exec", container, "sh", "-c", pkill(porta)], { stdio: "ignore" });
+      } catch { /* falso já expirado */ }
+    }
+    f.fechar(blocoV3125);
   });
 
   await bloco(t, "freio de força bruta (último: bloqueia o IP)", async () => {

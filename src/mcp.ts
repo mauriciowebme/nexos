@@ -21,22 +21,26 @@ import { abrirAnexo, criarAnexo, lerAnexo, listarAnexos } from "./anexos";
 import { extrairTexto, infoArquivo } from "./conversor";
 import fsp from "node:fs/promises";
 import { CONFIG } from "./config";
-import { healthAtual } from "./ferramentas";
 import { ocrDisponivel, ocrImagem } from "./ocr";
 import { criarUsuario, listarUsuarios, exigirOperador, removerUsuario } from "./usuarios";
 import { escreverEsquecimento, lerEsquecimento } from "./esquecimento";
 import { alvoMaquina, criarPareamento, controleDeMaquinaAtivo, listarMaquinas, rodar, registrarTool, resultadoToolFalhou, PRAZO_HERMES, SAIDA_COMANDO_MAX, ERRO_COMANDO_MAX } from "./maquinas";
 import { toolMaquina, wrapComando } from "./maquinas_tools";
 import { eDeMaquina, ferramentaPermitida, motivoDeBloqueio } from "./mcp_acesso";
-import { responderChat, salvarProvider, testarProvider, verProvider } from "./provider";
+import { lerComportamentoConta, resolverProvider, responderChat, salvarProvider, testarProvider, verProvider } from "./provider";
 import { montarTela } from "./telas";
 import { abrirPagina, baixarImagem, buscarWeb } from "./web";
 import {
   atualizarFerramentas,
   atualizarServidor,
   apagarServidor,
+  catalogoDeFerramentas,
   conectarServidor,
+  DESCOBRIR_FERRAMENTAS,
+  healthAtual,
   listarServidores,
+  pacoteDeFerramentas,
+  type PacoteFerramentas,
 } from "./ferramentas";
 
 /** Base64 de 16 MiB ocupa quase 21,34 MiB, mais os metadados JSON-RPC. */
@@ -59,10 +63,10 @@ export function toolsParaChat(user?: { tenant: string; operador?: boolean }): To
 }
 
 /** Executa uma ferramenta interna no MESMO processo — é o mesmo caminho do POST /mcp, sem HTTP. */
-export async function chamarToolInterna(name: string, args: Record<string, unknown>, user: Usuario) {
+export async function chamarToolInterna(name: string, args: Record<string, unknown>, user: Usuario, pacoteCatalogo?: PacoteFerramentas) {
   if (!TOOLS.some((t) => t.name === name)) throw new Error(`tool desconhecida: ${name}`);
   const deps: McpDeps = { health: healthAtual, autenticar: () => user };
-  return executarComRegistro(name, args ?? {}, user, deps);
+  return executarComRegistro(name, args ?? {}, user, deps, pacoteCatalogo);
 }
 
 /* T071 (3.89.0): registro por chamada das ferramentas que NÃO passam por shell. Antes `search`,
@@ -123,13 +127,14 @@ async function executarComRegistro(
   args: Record<string, unknown>,
   user: Usuario,
   deps: McpDeps,
+  pacoteCatalogo?: PacoteFerramentas,
 ): Promise<unknown> {
   const t0 = Date.now();
   const alvo = user?.tenant ?? "";
   const semShell = !eDeMaquina(name);
   const dosArgs = semShell ? resumoDosArgs(name, args) : "";
   try {
-    const r = await executarTool(name, args, user, deps);
+    const r = await executarTool(name, args, user, deps, pacoteCatalogo);
     if (semShell) {
       const falhou = resultadoToolFalhou(r);
       void registrarTool(alvo, "servidor", name, Date.now() - t0, !falhou,
@@ -1003,6 +1008,7 @@ export const TOOLS: Tool[] = [
       timeout: { type: "integer", description: "prazo da máquina em segundos para executar a ponte (padrão 60; abrir/ir 90; máximo 900). " + PRAZO_HERMES },
       }, required: ["host", "acao"] },
   },
+  DESCOBRIR_FERRAMENTAS,
 ];
 
 const ok = (id: unknown, result: unknown) => ({ jsonrpc: "2.0", id, result });
@@ -1180,8 +1186,18 @@ async function executarTool(
   args: Row,
   user: Usuario,
   deps: { health: () => unknown },
+  pacoteCatalogo?: PacoteFerramentas,
 ) {
   switch (name) {
+    case DESCOBRIR_FERRAMENTAS.name: {
+      if (pacoteCatalogo) return catalogoDeFerramentas(pacoteCatalogo, args);
+      // O POST /mcp não tem provedor escolhido no turno. Use o interruptor da conta
+      // ou, para contas que ainda o herdam, a configuração padrão do subagente.
+      const conta = await lerComportamentoConta(user.tenant);
+      const mcpInterno = conta.ferramentas_internas ??
+        (await resolverProvider(user.tenant, { operador: user.operador, papel: "subagente" }))?.mcp_interno ?? false;
+      return catalogoDeFerramentas(await pacoteDeFerramentas(mcpInterno, user), args);
+    }
     case "rodar_python": {
       if (!user.operador) throw erro403("somente o operador pode rodar scripts");
       const codigo = String(args.codigo ?? "");
