@@ -73,21 +73,20 @@ curl -X POST https://nexos.techupsistemas.com/mcp \
 
 ## 3. As ferramentas — e o que cada conta recebe
 
-Medido em 21/12/2026 (v3.113.0), conta **operador** com o controle de máquinas ligado:
-**65 ferramentas** no `tools/list`. Conta comum vê **60** (5 de operador — `listar_usuarios`,
-`criar_usuario`, `apagar_usuario`, `esquecimento`, `gerir_mcp` — saem da lista). O quadro
-abaixo é o retrato de 30/10/2026 (v3.50.0, 59 ferramentas) e cresceu depois: entraram, entre
-outras, `buscar_conversas`, `ler_conversa`, `gerir_habilidades`, `ler_habilidade`, `gui`,
-`gui_uia`, `processo_bg`, `navegador` e `ler_anexo`.
+Na v3.125.0, com o controle de máquinas ligado e as permissões padrão, o `tools/list`
+oferece **67 ferramentas** para a conta de operador e **61** para a conta comum.
 
 | Grupo | Quantas | Ferramentas |
 |---|---|---|
-| Operação e assistente | 11 | `rodar_python`, `health`, `analisar_imagem`, `list_anexos`, `mostrar_tela`, `web_search`, `web_open`, `chat`, `config_provider`, `list_jobs`, `maquinas_online` |
+| Operação e assistente | 17 | `rodar_python`, `health`, `analisar_imagem`, `buscar_conversas`, `ler_conversa`, `gerir_habilidades`, `ler_habilidade`, `list_anexos`, `ler_anexo`, `mostrar_tela`, `web_search`, `web_open`, `chat`, `config_provider`, `list_jobs`, `maquinas_online`, `descobrir_ferramentas` |
 | Documentos | 10 | `search`, `ingest`, `ingest_status`, `list_docs`, `delete_doc`, `upload_file`, `get_file`, `edit_doc`, `rename_doc`, `archive_doc` |
 | Gavetas | 3 | `list_gavetas`, `create_gaveta`, `delete_gaveta` |
 | Usuários e MCP | 6 | `listar_usuarios`, `criar_usuario`, `apagar_usuario`, `esquecimento`, `listar_mcp`, `gerir_mcp` |
 | Pareamento | 1 | `gerar_pareamento` |
-| Máquinas (túnel) | 26 | só existem com o **controle de máquinas** ligado pelo operador |
+| Máquinas (túnel) | 30 | só existem com o **controle de máquinas** ligado pelo operador |
+
+**`descobrir_ferramentas`** consulta, em somente leitura, o catálogo real da conta para o
+principal e o subagente, com índice, busca por necessidade ou descrição e parâmetros por nome.
 
 **`ler_anexo` (T085, v3.113.0)** — lê um anexo do próprio usuário direto no servidor, sem
 máquina online: `anexo_id` obrigatório; `offset` (padrão 0) e `limite` (no texto: padrão
@@ -153,16 +152,14 @@ sem rede direta e alcança a internet só pelas ferramentas. Nome com URL ou op�
 
 **O que o operador controla (e vale para todo mundo):**
 
-1. **Ferramentas internas** (`mcp_interno`) — desligado, o chat não recebe ferramenta nenhuma.
-2. **Controle das máquinas** — desligado, as 20 ferramentas de máquina **desaparecem do `tools/list`**
+1. **Ferramentas internas** (`mcp_interno`) — desligado, o catálogo e o pacote do subagente contêm somente as ferramentas dos MCPs externos ativos.
+2. **Controle das máquinas** — desligado, as 30 ferramentas de máquina **desaparecem do `tools/list`**
    e a chamada é recusada (409).
 3. **Servidores MCP externos** — cada um vira `<servidor>__<ferramenta>` no chat.
 
-**O que é do papel, não do cadastro:** cinco ferramentas são só de operador e devolvem **403** para
-usuário comum: `listar_usuarios`, `criar_usuario`, `apagar_usuario`, `esquecimento`, `gerir_mcp`.
-
-> ⚠️ **Hoje o `tools/list` não filtra por papel**: um usuário comum vê as 49 na lista e descobre o
-> limite só ao chamar (403). A lista diz a verdade sobre o *servidor*, não sobre a *conta*.
+O `tools/list` filtra por papel e pelas permissões da conta. Seis ferramentas são exclusivas de
+operador e devolvem **403** quando chamadas por usuário comum. São elas `rodar_python`,
+`listar_usuarios`, `criar_usuario`, `apagar_usuario`, `esquecimento` e `gerir_mcp`.
 
 **O que cada conta vê dos próprios dados:** tudo é filtrado pelo tenant do usuário — as gavetas,
 documentos e máquinas que ele enxerga são as dele. O operador pode apontar `tenant` em várias
