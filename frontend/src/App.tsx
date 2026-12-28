@@ -214,6 +214,18 @@ export default function App() {
   const [railAberto, setRailAberto] = useState(() => {
     try { return localStorage.getItem("mr_rail") === "1"; } catch { return false; }
   });
+  /* v3.127.2 (dono, 28/12): a coluna de conversas (300 px) recolhe no computador e lembra
+     a escolha, igual ao trilho. Padrão: aberta (como era até aqui). */
+  const [conversasAbertas, setConversasAbertas] = useState(() => {
+    try { return localStorage.getItem("mr_conversas") !== "0"; } catch { return true; }
+  });
+  const alternarConversas = useCallback((abrir?: boolean) => {
+    setConversasAbertas((atual) => {
+      const novo = abrir ?? !atual;
+      try { localStorage.setItem("mr_conversas", novo ? "1" : "0"); } catch { /* modo privado */ }
+      return novo;
+    });
+  }, []);
   const alternarRail = () => {
     const novo = !railAberto;
     setRailAberto(novo);
@@ -570,8 +582,9 @@ export default function App() {
       <div className="sticky top-0 hidden h-[100dvh] lg:block">{lateralDe(railAberto, true)}</div>
 
       {/* v3.81: no Chat, a coluna de conversas mora entre o trilho e a conversa */}
-      {vista === "chat" && (
-        <div className="sticky top-0 hidden h-[100dvh] lg:block">
+      {/* v3.127.2: no computador ela recolhe pelo botão do topo (e reabre pelo "☰ conversas" do chat) */}
+      {vista === "chat" && conversasAbertas && (
+        <div className="sticky top-0 hidden h-[100dvh] lg:block" id="colunaConversas">
           <Conversas
             tenant={tenant}
             operador={operador}
@@ -584,6 +597,7 @@ export default function App() {
               setListaAberta(false);
             }}
             onNova={novaConversa}
+            onRecolher={() => alternarConversas(false)}
           />
         </div>
       )}
@@ -715,8 +729,14 @@ export default function App() {
               provider={provider}
               onProviderConfirmado={() => setProvider((p) => (p ? { ...p, configurado: true } : p))}
               onIrConfig={() => navegar("config")}
-              onAbrirConversas={() => setListaAberta(true)}
+              /* v3.127.2: no computador o botão do topo reabre a coluna recolhida; no
+                 celular continua abrindo a gaveta (listaAberta) */
+              onAbrirConversas={() => {
+                if (window.matchMedia("(min-width: 1024px)").matches) alternarConversas(true);
+                else setListaAberta(true);
+              }}
               onNova={novaConversa}
+              conversasRecolhidas={!conversasAbertas}
               conversaId={conversaSel}
               onTurnoFim={turnoGravado}
               onRascunhoGravado={abrirRascunhoGravado}

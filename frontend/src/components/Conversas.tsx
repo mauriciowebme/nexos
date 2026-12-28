@@ -17,6 +17,8 @@ type Props = {
   onFechar?: () => void;
   /** v3.82: atalho para o menu do app (o topo do chat tem um ☰ só, que abre esta gaveta) */
   onAbrirMenu?: () => void;
+  /** v3.127.2: recolhe a coluna no computador (no celular ela é gaveta e fecha com o ✕) */
+  onRecolher?: () => void;
 };
 
 const dia = (iso: string): string => String(iso ?? "").slice(0, 10);
@@ -41,7 +43,7 @@ function quandoCurto(iso: string): string {
   return `${String(d.getDate()).padStart(2, "0")}/${String(d.getMonth() + 1).padStart(2, "0")}`;
 }
 
-export function Conversas({ tenant, operador, memoria, selecionada, recarga, onSelecionar, onNova, onFechar, onAbrirMenu }: Props) {
+export function Conversas({ tenant, operador, memoria, selecionada, recarga, onSelecionar, onNova, onFechar, onAbrirMenu, onRecolher }: Props) {
   const { toast } = useToast();
   const [lista, setLista] = useState<ConversaMeta[]>([]);
   const [contagem, setContagem] = useState({ ativas: 0, arquivadas: 0 });
@@ -137,6 +139,23 @@ export function Conversas({ tenant, operador, memoria, selecionada, recarga, onS
         {onFechar && (
           <button className="conv-fechar" onClick={onFechar} aria-label="fechar lista de conversas">
             ✕
+          </button>
+        )}
+        {/* v3.127.2 (dono, 28/12): no computador a coluna ficava fixa (300 px) sem como
+            recolher. O botão recolhe; o topo do chat ganha o "☰ conversas" para reabrir. */}
+        {onRecolher && (
+          <button
+            id="convRecolher"
+            className="conv-fechar"
+            onClick={onRecolher}
+            aria-label="recolher a lista de conversas"
+            title="recolher a lista de conversas"
+          >
+            <svg className="h-4 w-4" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="1.7" strokeLinecap="round" strokeLinejoin="round" aria-hidden="true">
+              <rect x="3" y="5" width="18" height="14" rx="2" />
+              <path d="M9 5v14" />
+              <path d="m16 9-3 3 3 3" />
+            </svg>
           </button>
         )}
       </div>

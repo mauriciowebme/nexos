@@ -1157,6 +1157,13 @@
       display: inline-flex;
     }
   }
+  /* v3.127.2: o "☰ conversas" (reabre a coluna recolhida) só existe no computador —
+     abaixo de lg a coluna é gaveta e o ☰ de sempre já a abre */
+  @media (max-width: 1023px) {
+    .chat-topo .chat-conversas-abrir {
+      display: none;
+    }
+  }
   /* v3.81.1: o "nova conversa" da linha do campo saiu — o botão vive na coluna de
      conversas (.conv-nova). */
   /* v3.105: no celular a coluna de conversas vive na gaveta, então "nova conversa"

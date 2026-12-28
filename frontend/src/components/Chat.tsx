@@ -653,6 +653,7 @@ export function Chat({
   onIrConfig,
   onAbrirConversas,
   onNova,
+  conversasRecolhidas = false,
   conversaId,
   onTurnoFim,
   onRascunhoGravado,
@@ -682,6 +683,8 @@ export function Chat({
   onAbrirConversas: () => void;
   /** v3.105: "nova conversa" fora da gaveta — o botão do topo no celular usa o mesmo caminho */
   onNova: () => void;
+  /** v3.127.2: no computador a coluna de conversas está recolhida (o topo ganha "conversas") */
+  conversasRecolhidas?: boolean;
 }) {
   const { toast } = useToast();
   const [memoria, setMemoria] = useState(escopo.memoria);
@@ -1628,6 +1631,20 @@ export function Chat({
         >
           ☰
         </button>
+        {/* v3.127.2 (dono, 28/12): a coluna de conversas recolhe no computador; este é o
+            botão que a reabre. Só existe recolhida e só no computador (CSS abaixo de 1024 px
+            esconde: no celular o ☰ acima já abre a gaveta com as conversas). */}
+        {conversasRecolhidas && (
+          <button
+            id="chatConversasAbrir"
+            className="chat-acao chat-conversas-abrir"
+            aria-label="abrir a lista de conversas"
+            title="abrir a lista de conversas"
+            onClick={onAbrirConversas}
+          >
+            ☰ conversas
+          </button>
+        )}
         {/* v3.81: o contexto da conversa (gaveta + modelo) veio da lateral para cá, em pílulas */}
         <label className="chat-ctx" title="gaveta de documentos desta conversa">
           <span className="chat-ctx-rot">gaveta</span>
