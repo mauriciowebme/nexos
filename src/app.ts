@@ -91,6 +91,7 @@ import {
   arquivarConversa,
   buscarConversas,
   contarConversas,
+  conversaDoTurno,
   criarConversa,
   listarConversas,
   marcarConversaLida,
@@ -114,7 +115,7 @@ import {
   provarModelos,
   salvarPapeis,
 } from "./provedores";
-import { assinarTarefa, consultarFechoVoz, criarTarefa, cancelarTarefa, enfileirarFala, listarTarefas, notificarTarefa, rodarTarefa, verTarefa } from "./tarefa";
+import { abrirTarefaDireta, assinarTarefa, consultarFechoVoz, criarTarefa, cancelarTarefa, encerrarTarefaDireta, enfileirarFala, espelharTarefaDireta, listarTarefas, notificarTarefa, rodarTarefa, verTarefa } from "./tarefa";
 import multipart from "@fastify/multipart";
 import { LIMITE_BYTES } from "./conversor";
 import {
@@ -1634,6 +1635,28 @@ function escopo(u: Usuario, req: { query?: unknown; body?: unknown }): Usuario {
     const provedor = vString(b.provedor, "provedor", { max: 40, def: "" });
     const modelo = vString(b.modelo, "modelo", { max: 100, def: "" });
 
+    /* v3.131: este caminho (voz, imagem, servidor antigo) não criava linha em chat_tarefas e a
+       lista de conversas — que lê o anel "respondendo…" de lá — não via o turno. A conversa é
+       resolvida ANTES do hijack (id inválido continua 404 de verdade) e a linha nasce aqui. */
+    const tenantDoTurno = tenantFor(u, tenant);
+    const memoriaDoTurno = String(memoria ?? "").trim();
+    const conversaId = await conversaDoTurno(tenantDoTurno, memoriaDoTurno, b.conversa_id ?? null, String(pergunta).trim());
+    const anexosDoTurno = (b.anexos as { id: string; nome?: string; bytes?: number }[] | undefined) ?? [];
+    const tarefaId = await abrirTarefaDireta({
+      tenant: tenantDoTurno, memoria: memoriaDoTurno, pergunta: String(pergunta).trim(),
+      provedor: String(provedor ?? ""), modelo: String(modelo ?? ""), anexos: anexosDoTurno, conversaId,
+    });
+    /* espelho do parcial: a fila promise serializa as gravações (nenhuma atrasada amassa o fim) */
+    let parcial = "";
+    let grava = Promise.resolve();
+    const espelhar = (texto: string): void => {
+      grava = grava
+        .then(async () => {
+          await espelharTarefaDireta(tarefaId, texto);
+        })
+        .catch(() => {});
+    };
+
     reply.hijack();
     const bruto = reply.raw;
     bruto.writeHead(200, {
@@ -1657,6 +1680,22 @@ function escopo(u: Usuario, req: { query?: unknown; body?: unknown }): Usuario {
         vivo = false;
       }
     };
+    /* v3.131: espelha o parcial do turno direto na linha da tarefa — o mesmo critério do
+       worker de tarefa (delta soma, mover_resposta troca, descartar/fala limpa). */
+    const evento = (e: unknown): void => {
+      const ev = (e ?? {}) as { tipo?: string; texto?: string };
+      if (ev.tipo === "delta" || ev.tipo === "narracao_viva") {
+        parcial += String(ev.texto ?? "");
+        espelhar(parcial);
+      } else if (ev.tipo === "mover_resposta") {
+        parcial = String(ev.texto ?? "");
+        espelhar(parcial);
+      } else if (ev.tipo === "descartar" || ev.tipo === "fala") {
+        parcial = "";
+        espelhar("");
+      }
+      enviar(e);
+    };
     /* espera do modelo local passa de 10 s; o pulso mantém a conexão viva nos proxies */
     const pulso = setInterval(() => {
       if (!vivo || bruto.writableEnded || bruto.destroyed) return;
@@ -1670,18 +1709,26 @@ function escopo(u: Usuario, req: { query?: unknown; body?: unknown }): Usuario {
       const dados = await responderChat(
         u,
         { pergunta, memoria, tenant, provedor, modelo, imagens: b.imagens as { mime: string; base64: string }[] | undefined,
-          anexos: (b.anexos as { id: string; nome?: string; bytes?: number }[] | undefined) ?? [],
+          anexos: anexosDoTurno,
           /* v3.106: conversa_id vai SEMPRE (antes só no modo voz — o turno com imagem caía
              na conversa mais recente da gaveta). 0 = conversa nova. */
-          conversa_id: b.conversa_id ?? null,
+          /* v3.131: o id já resolvido acima (a linha da tarefa precisa dele) */
+          conversa_id: conversaId,
           /* v3.114: turno do modo conversa por voz — a resposta direta ganha `resumo_voz` */
           voz: b.voz === true },
-        enviar,
+        evento,
       );
+      await grava; // drena o espelho ANTES do UPDATE final (nenhuma gravação atrasada amassa o fim)
+      await encerrarTarefaDireta(tarefaId, {
+        status: "terminou", dados: dados as Record<string, unknown>, parcial: String((dados as Record<string, unknown>).resposta ?? parcial),
+      }).catch(() => {});
       enviar({ tipo: "fim", dados });
       void contarUso("chats");
     } catch (e) {
-      enviar({ tipo: "erro", detalhe: (e as Error).message ?? "o chat falhou" });
+      const msg = (e as Error).message ?? "o chat falhou";
+      await grava;
+      await encerrarTarefaDireta(tarefaId, { status: "falhou", parcial, aviso: msg }).catch(() => {});
+      enviar({ tipo: "erro", detalhe: msg });
     } finally {
       clearInterval(pulso);
       if (!bruto.writableEnded) {

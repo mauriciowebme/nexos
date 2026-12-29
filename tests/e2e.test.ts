@@ -9610,6 +9610,107 @@ await bloco(t, "v3.6: máquinas por usuário — hub WS, pareamento, run, escopo
     f.fechar("v3.130");
   });
 
+  /* v3.131 (dono, 29/12): "acabei de iniciar uma nova conversa pra ver" e o anel não acendeu —
+     o turno do modo voz/imagem vai DIRETO pelo /chat/stream, e esse caminho não criava linha
+     em chat_tarefas (a lista lê o anel de lá). Agora o caminho direto cria a linha rodando e
+     fecha no fim. */
+  await bloco(t, "v3.131: turno do caminho direto (/chat/stream: voz/imagem) acende o anel e fecha a linha no fim", async () => {
+    const f = fiscal();
+    const CONTAINER = process.env.CONTAINER ?? "";
+    if (!CONTAINER) {
+      f.check("v3.131 precisa do container (provedor falso dentro dele)", true, "sem CONTAINER: bloco não executável");
+      f.fechar("v3.131");
+      return;
+    }
+    const GAV = `suite-v3131-${randomBytes(3).toString("hex")}`;
+    const sql = (q: string) =>
+      execFileSync("docker", ["exec", process.env.DBCONTAINER ?? CONTAINER, "sh", "-c",
+        `psql -U "$POSTGRES_USER" -d "$POSTGRES_DB" -tAc "${q}"`], { encoding: "utf8" }).trim();
+
+    /* provedor falso LENTO (~2,1 s em três pedaços): dá tempo de ver o anel aceso no meio */
+    const codigo = [
+      "const http=require('http');",
+      "const s=http.createServer((req,res)=>{let b='';req.on('data',c=>b+=c);req.on('end',()=>{",
+      "let j={};try{j=JSON.parse(b||'{}');}catch(e){}",
+      "const frases=['resposta',' lenta',' do stream'];let k=0;",
+      "if(j.stream){res.setHeader('content-type','text/event-stream');",
+      "const t=setInterval(()=>{if(k<frases.length){res.write('data: '+JSON.stringify({choices:[{delta:{content:frases[k]}}]})+'\\n\\n');k++;return;}",
+      "clearInterval(t);res.write('data: [DONE]\\n\\n');res.end();},700);",
+      "setTimeout(()=>{clearInterval(t);if(!res.writableEnded)res.end();},9000);return;}",
+      "res.setHeader('content-type','application/json');",
+      "res.end(JSON.stringify({choices:[{message:{role:'assistant',content:frases.join('')}}]}));});});",
+      "s.listen(9925,'127.0.0.1');setTimeout(()=>process.exit(0),120000);",
+    ].join("");
+    f.check("v3.131 provedor falso lento no ar", subirFalso(codigo, 9925), "porta 9925");
+
+    const prov = await call("PUT", "/config/provider", {
+      key: OPKEY,
+      corpo: { tenant: "teste", tipo: "litellm", base_url: "http://127.0.0.1:9925/v1", modelo: "lento3131",
+        temperatura: 0, system_prompt: "", mcp_interno: false, max_rodadas: 1, ativo: true },
+    });
+    f.check("v3.131 provedor lento da conta teste", prov.status === 200, prov.texto.slice(0, 160));
+
+    const criar = await call("POST", "/conversas", { key: TESTKEY, corpo: { memoria: GAV, titulo: "prova do anel no stream" } });
+    const id = Number(criar.json?.id);
+    f.check("v3.131 conversa criada", criar.status === 201 && id > 0, criar.texto.slice(0, 160));
+
+    const listar = async () => {
+      const r = await call("GET", `/conversas?memoria=${GAV}`, { key: TESTKEY });
+      return ((r.json?.conversas ?? []) as any[]).find((c) => Number(c.id) === id) ?? {};
+    };
+
+    /* dispara o turno de voz (caminho /chat/stream) SEM esperar: o anel tem que acender no meio */
+    const pedirStream = async (corpo: Record<string, unknown>) => {
+      const rr = await fetch(`${BASE}/chat/stream`, {
+        method: "POST",
+        headers: { authorization: `Bearer ${TESTKEY}`, "content-type": "application/json" },
+        body: JSON.stringify(corpo),
+        signal: AbortSignal.timeout(60_000),
+      });
+      const texto = await rr.text();
+      const eventos = texto
+        .split("\n\n")
+        .map((b) => b.split("\n").find((l) => l.startsWith("data:")))
+        .filter((l): l is string => !!l)
+        .map((l) => {
+          try {
+            return JSON.parse(l.slice(5).trim());
+          } catch {
+            return null;
+          }
+        })
+        .filter(Boolean) as any[];
+      return { status: rr.status, eventos };
+    };
+    const promessa = pedirStream({ pergunta: "oi pelo stream direto", memoria: GAV, conversa_id: id, voz: true });
+    let viuAnel = false;
+    let durante: any = {};
+    for (let i = 0; i < 20 && !viuAnel; i++) {
+      await new Promise((r) => setTimeout(r, 250));
+      durante = await listar();
+      viuAnel = durante.status === "respondendo";
+    }
+    f.check("v3.131 turno de voz/imagem rodando acende o anel respondendo na lista", viuAnel, JSON.stringify(durante));
+
+    const r = await promessa;
+    f.check("v3.131 o stream termina com o evento fim", r.eventos.some((e) => e.tipo === "fim"), r.eventos.map((e) => e.tipo).join(","));
+
+    const depois = await listar();
+    f.check("v3.131 ao terminar o anel apaga (status null)", depois.status === null, JSON.stringify(depois));
+
+    const linha = sql(`SELECT status||'|'||(CASE WHEN parcial <> '' THEN 'sim' ELSE 'nao' END)||'|'||COALESCE(conversa_id::text,'') FROM chat_tarefas WHERE conversa_id = ${id} ORDER BY criado_em DESC LIMIT 1`);
+    f.check("v3.131 a linha da tarefa ficou terminou, com parcial e o conversa_id", linha === "terminou|sim|" + id, linha);
+    const quantas = sql(`SELECT count(*) FROM chat_tarefas WHERE conversa_id = ${id}`);
+    f.check("v3.131 uma linha só por turno (não duplica)", quantas === "1", quantas);
+
+    /* faxina: provedor da conta volta ao silêncio, linha e conversa da prova saem */
+    await call("PUT", "/config/provider", { key: OPKEY, corpo: { tenant: "teste", base_url: "http://127.0.0.1:1/v1", modelo: "", ativo: false } });
+    sql(`DELETE FROM chat_tarefas WHERE conversa_id = ${id}`);
+    sql(`DELETE FROM chat_mensagens WHERE conversa_id = ${id}`);
+    await call("DELETE", `/conversas/${id}`, { key: TESTKEY });
+    f.fechar("v3.131");
+  });
+
   const blocoUnificado = "v3.109: texto e voz — mesmo agente, subagente e fila dos dois lados";
   await bloco(t, blocoUnificado, async () => {
     const f = fiscal();

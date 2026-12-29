@@ -115,6 +115,45 @@ export async function criarTarefa(
   return id;
 }
 
+/** v3.131 — turno do caminho DIRETO (/chat/stream: voz, imagem, servidor antigo).
+ *  Esse caminho não passava por `criarTarefa` e não deixava linha em `chat_tarefas`; como o
+ *  anel "respondendo…" da lista de conversas lê só `chat_tarefas`, o turno de voz/imagem era
+ *  invisível para a lista. A linha é a MESMA do turno de texto (tipo chat, status rodando,
+ *  com o conversa_id já resolvido) — nasce com o pedido e fecha no fim. */
+export async function abrirTarefaDireta(b: {
+  tenant: string; memoria: string; pergunta: string; provedor?: string; modelo?: string;
+  anexos?: { id: string; nome?: string; bytes?: number }[]; conversaId: number;
+}): Promise<string> {
+  const id = randomUUID();
+  await q(
+    `INSERT INTO chat_tarefas (id, tenant, memoria, pergunta, provedor, modelo, anexos, conversa_id)
+     VALUES ($1, $2, $3, $4, $5, $6, $7::jsonb, $8)`,
+    [id, b.tenant, b.memoria, b.pergunta, b.provedor ?? "", b.modelo ?? "",
+     JSON.stringify(b.anexos ?? []), b.conversaId],
+  );
+  return id;
+}
+
+/** espelho do parcial do caminho direto — quem reabre a conversa no meio vê o texto já andado */
+export async function espelharTarefaDireta(id: string, parcial: string): Promise<void> {
+  await q(`UPDATE chat_tarefas SET parcial = $1, atualizado_em = now() WHERE id = $2`, [parcial, id]);
+}
+
+/** fecha a linha do caminho direto; avisa quem estiver religado (o stream da tarefa fecha no fim) */
+export async function encerrarTarefaDireta(
+  id: string,
+  fim: { status: "terminou" | "falhou"; parcial?: string; aviso?: string | null; dados?: Record<string, unknown> },
+): Promise<void> {
+  const parcial = String(fim.parcial ?? fim.dados?.resposta ?? "");
+  await q(
+    `UPDATE chat_tarefas SET status = $1, parcial = $2, aviso = $3, terminado_em = clock_timestamp(),
+      atualizado_em = now() WHERE id = $4`,
+    [fim.status, parcial, fim.aviso ?? null, id],
+  );
+  if (fim.status === "terminou") notificarTarefa(id, { tipo: "fim", dados: fim.dados ?? { resposta: parcial } });
+  else notificarTarefa(id, { tipo: "erro", detalhe: fim.aviso ?? "a tarefa falhou" });
+}
+
 export type Subagente = {
   tenant: string;
   conversaId: number;
