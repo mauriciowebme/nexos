@@ -94,6 +94,7 @@ import {
   conversaDoTurno,
   criarConversa,
   listarConversas,
+  marcarConversaFalando,
   marcarConversaLida,
   renomearConversa,
   verConversa,
@@ -1824,6 +1825,15 @@ function escopo(u: Usuario, req: { query?: unknown; body?: unknown }): Usuario {
     const u = usuario(req);
     const s = req.query as Record<string, string>;
     return marcarConversaLida(u, idConversa(req), s.tenant ?? null);
+  });
+
+  /* v3.132: a voz dele está preparando/tocando nesta conversa — {segundos} renova o prazo
+     (0 = acabou). A lista mostra "respondendo…" enquanto o áudio sai. */
+  app.post("/conversas/:id/falando", async (req) => {
+    const u = usuario(req);
+    const s = req.query as Record<string, string>;
+    const b = corpo(req);
+    return marcarConversaFalando(u, idConversa(req), Number(b.segundos ?? 0), s.tenant ?? null);
   });
 
   app.patch("/conversas/:id", async (req) => {

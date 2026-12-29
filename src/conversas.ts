@@ -93,6 +93,9 @@ const SELECAO = `
          EXISTS (SELECT 1 FROM chat_tarefas t
                   WHERE t.conversa_id = c.id AND t.tipo = 'chat'
                     AND t.status IN ('rodando', 'na_fila')) AS respondendo,
+         /* v3.132: a voz dele está preparando/tocando (voz_ate = prazo do áudio) — a lista
+            segue "respondendo…" depois de o turno fechar, até o áudio acabar. */
+         (c.voz_ate IS NOT NULL AND c.voz_ate > now()) AS falando,
          (SELECT count(*) FROM chat_tarefas t
            WHERE t.conversa_id = c.id AND t.tipo = 'subagente'
              AND t.status = 'rodando') AS tarefas_rodando,
@@ -114,7 +117,7 @@ function linha(r: any): Conversa {
     mensagens: Number(r.mensagens ?? 0),
     previa: String(r.previa ?? "").replace(/\s+/g, " ").slice(0, 160),
     novas: Number(r.novas ?? 0),
-    status: r.respondendo ? "respondendo" : rodando || fila > 0 ? "executando" : null,
+    status: r.respondendo || r.falando ? "respondendo" : rodando || fila > 0 ? "executando" : null,
     fila,
   };
 }
@@ -238,6 +241,23 @@ export async function marcarConversaLida(user: Usuario, id: number, tenantArg?: 
   );
   if (!r.rows.length) throw erro404("conversa não encontrada");
   return { ok: true, id, lida_ate: Number(r.rows[0].lida_ate ?? 0) };
+}
+
+/** v3.132: a voz dele está preparando/tocando nesta conversa. A tela manda `segundos` (o
+ *  prazo do áudio, renovado enquanto toca; 0 = acabou/parou) e a lista mostra "respondendo…"
+ *  até o prazo — o turno já fechou, mas a resposta ainda está saindo no alto-falante. */
+export async function marcarConversaFalando(user: Usuario, id: number, segundos: number, tenantArg?: string | null) {
+  const tenant = tenantFor(user, tenantArg ?? null);
+  const seg = Number.isFinite(segundos) ? Math.min(Math.max(Math.round(segundos), 0), 900) : 0;
+  const r = await q(
+    `UPDATE conversas
+        SET voz_ate = CASE WHEN $3::int > 0 THEN now() + ($3::int * interval '1 second') ELSE NULL END
+      WHERE id = $1 AND tenant = $2
+      RETURNING id, voz_ate`,
+    [id, tenant, seg],
+  );
+  if (!r.rows.length) throw erro404("conversa não encontrada");
+  return { ok: true, id, segundos: seg };
 }
 
 /** o turno terminou: data sobe; se a conversa ainda não tinha título, ganha o da pergunta. */

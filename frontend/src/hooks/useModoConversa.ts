@@ -523,6 +523,7 @@ export function useModoConversa({ conversaId, escopo, chave, conta, tenant, envi
       const fala: Fala = { resposta, pedido: new AbortController(), buffers: [], fontes: [], pronta: false };
       falaAtual = fala;
       setAudioEstado("Preparando áudio…");
+      marcarFalando(true);
       setErroFala("");
       let prazo: number | undefined;
       try {
@@ -624,6 +625,7 @@ export function useModoConversa({ conversaId, escopo, chave, conta, tenant, envi
         fonte.disconnect();
       }
       setAudioEstado("");
+      marcarFalando(false);
     }
 
     function encerrarFala(fala: Fala, terminou: boolean) {
@@ -664,6 +666,29 @@ export function useModoConversa({ conversaId, escopo, chave, conta, tenant, envi
       encerrarFala(fala, false);
     }
 
+    /* v3.132: enquanto o áudio da resposta é preparado/tocado a conversa segue "respondendo…"
+       na lista — o turno já fechou, a voz não. O status mora no servidor (`conversas.voz_ate`):
+       batida de 4 s renova um prazo de 10 s; no fim/parada manda 0 e apaga. */
+    let batidaFala: number | undefined;
+    function marcarFalando(ativo: boolean) {
+      if (idAtual === null) return;
+      const id = idAtual;
+      const postar = (segundos: number) => {
+        void api(`/conversas/${id}/falando?` + qs({ tenant }), {
+          method: "POST", body: JSON.stringify({ segundos }),
+        }).catch(() => undefined);
+      };
+      if (ativo) {
+        if (batidaFala !== undefined) return;
+        postar(10);
+        batidaFala = window.setInterval(() => postar(10), 4000);
+      } else if (batidaFala !== undefined) {
+        window.clearInterval(batidaFala);
+        batidaFala = undefined;
+        postar(0);
+      }
+    }
+
     function falar(resposta: RespostaFalavel) {
       if (!resposta.texto.trim()) return;
       if (resposta.tarefa) resposta.tarefa.anunciar = false;
@@ -678,7 +703,10 @@ export function useModoConversa({ conversaId, escopo, chave, conta, tenant, envi
       filaFalas.length = 0;
       if (falaAtual?.fontes.length && !encerrado) aguardarEco();
       if (falaAtual) liberarFala(falaAtual, true);
-      else setAudioEstado("");
+      else {
+        setAudioEstado("");
+        marcarFalando(false);
+      }
     }
 
     function pararFala() {
@@ -1246,6 +1274,7 @@ export function useModoConversa({ conversaId, escopo, chave, conta, tenant, envi
       encerrado = true;
       controles.current = null;
       desligarOuvir();
+      marcarFalando(false);
       definirId(null);
       window.clearTimeout(eco);
       window.clearTimeout(prazoToque);

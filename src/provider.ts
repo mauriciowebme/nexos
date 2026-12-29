@@ -288,6 +288,9 @@ export async function initProvider(): Promise<void> {
     );
   }
   await q(`ALTER TABLE chat_tarefas ADD COLUMN IF NOT EXISTS conversa_id BIGINT`);
+  /* v3.132: prazo até quando o áudio da resposta está tocando (`POST /conversas/:id/falando`);
+     a lista mostra "respondendo…" enquanto now() < voz_ate — o turno já fechou, a voz não. */
+  await q(`ALTER TABLE conversas ADD COLUMN IF NOT EXISTS voz_ate TIMESTAMPTZ`);
   await q(`ALTER TABLE chat_tarefas ADD COLUMN IF NOT EXISTS rastro JSONB`);
   await q(`ALTER TABLE chat_mensagens ADD COLUMN IF NOT EXISTS turno_id UUID`);
   await q(`ALTER TABLE chat_mensagens ADD COLUMN IF NOT EXISTS tarefa_subagente_id TEXT`);

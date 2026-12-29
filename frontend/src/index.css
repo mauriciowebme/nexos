@@ -1964,11 +1964,8 @@
     flex: none;
     animation: chat-girar 1.1s linear infinite;
   }
-  @media (prefers-reduced-motion: reduce) {
-    .conv-anel {
-      animation: none;
-    }
-  }
+  /* v3.132: o anel gira SEMPRE — a regra de `prefers-reduced-motion` que o parava deixava o
+     anel parado para quem tem "reduzir animações" ligado (dono: "o anel não gira"). */
   .conv-lado {
     @apply flex flex-none items-center gap-1 pr-1.5 pt-1.5;
   }

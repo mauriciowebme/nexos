@@ -9711,6 +9711,71 @@ await bloco(t, "v3.6: máquinas por usuário — hub WS, pareamento, run, escopo
     f.fechar("v3.131");
   });
 
+  /* v3.132 (dono, 29/12): "o final não gira e o áudio saindo não fica ainda com o status de
+     respondendo" — o turno fecha em chat_tarefas quando o texto fica pronto, mas a voz ainda
+     está saindo no alto-falante; e a lista só se reconsulta a cada 10 s (o anel nem aparecia
+     num turno curto). Agora a tela marca `POST /conversas/:id/falando` com prazo (voz_ate) e
+     a lista se reconsulta a cada 2 s. */
+  await bloco(t, "v3.132: a voz dele tocando mantém 'respondendo' na lista (voz_ate) e o prazo se resolve sozinho", async () => {
+    const f = fiscal();
+    const CONTAINER = process.env.CONTAINER ?? "";
+    if (!CONTAINER) {
+      f.check("v3.132 precisa do container (banco para conferir voz_ate)", true, "sem CONTAINER: bloco não executável");
+      f.fechar("v3.132");
+      return;
+    }
+    const GAV = `suite-v3132-${randomBytes(3).toString("hex")}`;
+    const sql = (q: string) =>
+      execFileSync("docker", ["exec", process.env.DBCONTAINER ?? CONTAINER, "sh", "-c",
+        `psql -U "$POSTGRES_USER" -d "$POSTGRES_DB" -tAc "${q}"`], { encoding: "utf8" }).trim();
+
+    const criar = await call("POST", "/conversas", { key: TESTKEY, corpo: { memoria: GAV, titulo: "prova da voz tocando" } });
+    const id = Number(criar.json?.id);
+    f.check("v3.132 conversa criada", criar.status === 201 && id > 0, criar.texto.slice(0, 160));
+
+    const listar = async () => {
+      const r = await call("GET", `/conversas?memoria=${GAV}`, { key: TESTKEY });
+      return ((r.json?.conversas ?? []) as any[]).find((c) => Number(c.id) === id) ?? {};
+    };
+
+    const semChave = await call("POST", `/conversas/${id}/falando`, { corpo: { segundos: 10 } });
+    f.check("v3.132 falando sem chave é 401", semChave.status === 401, semChave.texto.slice(0, 120));
+
+    const marca = await call("POST", `/conversas/${id}/falando`, { key: TESTKEY, corpo: { segundos: 30 } });
+    f.check("v3.132 marcar falando responde 200 e o prazo", marca.status === 200 && marca.json?.segundos === 30, marca.texto.slice(0, 160));
+
+    const aceso = await listar();
+    f.check("v3.132 sem turno rodando, a voz tocando segura o status 'respondendo'", aceso.status === "respondendo", JSON.stringify(aceso));
+
+    const prazo = sql(`SELECT CASE WHEN voz_ate IS NOT NULL AND voz_ate > now() THEN 'sim' ELSE 'nao' END FROM conversas WHERE id = ${id}`);
+    f.check("v3.132 voz_ate gravado no futuro", prazo === "sim", prazo);
+
+    const solta = await call("POST", `/conversas/${id}/falando`, { key: TESTKEY, corpo: { segundos: 0 } });
+    f.check("v3.132 segundos 0 limpa o prazo", solta.status === 200 && solta.json?.segundos === 0, solta.texto.slice(0, 160));
+    const apagado = await listar();
+    f.check("v3.132 ao parar o áudio o anel apaga (status null)", apagado.status === null, JSON.stringify(apagado));
+
+    /* prazo vencido não segura o anel (a tela sumiu/caiu sem avisar) */
+    await call("POST", `/conversas/${id}/falando`, { key: TESTKEY, corpo: { segundos: 30 } });
+    sql(`UPDATE conversas SET voz_ate = now() - interval '1 minute' WHERE id = ${id}`);
+    const vencido = await listar();
+    f.check("v3.132 prazo vencido apaga o anel sozinho", vencido.status === null, JSON.stringify(vencido));
+
+    /* número inválido/negativo = apaga (não deixa prazo negativo nem trava) */
+    const negativo = await call("POST", `/conversas/${id}/falando`, { key: TESTKEY, corpo: { segundos: -99 } });
+    f.check("v3.132 segundos negativo vira 0 (apaga)", negativo.status === 200 && negativo.json?.segundos === 0, negativo.texto.slice(0, 160));
+    const texto_ = await call("POST", `/conversas/${id}/falando`, { key: TESTKEY, corpo: { segundos: "abc" } });
+    f.check("v3.132 segundos não numérico vira 0 (apaga)", texto_.status === 200 && texto_.json?.segundos === 0, texto_.texto.slice(0, 160));
+
+    const inexistente = await call("POST", "/conversas/999999999/falando", { key: TESTKEY, corpo: { segundos: 5 } });
+    f.check("v3.132 conversa inexistente é 404", inexistente.status === 404, inexistente.texto.slice(0, 120));
+
+    /* faxina */
+    sql(`UPDATE conversas SET voz_ate = NULL WHERE id = ${id}`);
+    await call("DELETE", `/conversas/${id}`, { key: TESTKEY });
+    f.fechar("v3.132");
+  });
+
   const blocoUnificado = "v3.109: texto e voz — mesmo agente, subagente e fila dos dois lados";
   await bloco(t, blocoUnificado, async () => {
     const f = fiscal();

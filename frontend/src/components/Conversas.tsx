@@ -80,14 +80,14 @@ export function Conversas({ tenant, operador, memoria, selecionada, recarga, onS
   }, [memoria, recarga, tenant]);
 
   /* v3.130: o estado de cada conversa (anel de executando / selo verde de resposta nova)
-     muda sozinho — enquanto a tela está à vista, a lista se reconsulta a cada 10 s (tarefa
-     que acaba noutra conversa vira selo verde sem precisar de F5). */
+     muda sozinho — enquanto a tela está à vista, a lista se reconsulta a cada 2 s (v3.132:
+     era 10 s: um turno de voz de 19 s terminava antes de o anel aparecer). */
   const buscaAtual = useRef("");
   buscaAtual.current = busca;
   useEffect(() => {
     const t = window.setInterval(() => {
       if (document.visibilityState === "visible") void carregar(buscaAtual.current.trim());
-    }, 10000);
+    }, 2000);
     return () => window.clearInterval(t);
   }, [carregar]);
 
