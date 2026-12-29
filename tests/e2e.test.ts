@@ -74,8 +74,12 @@ async function call(
 const dormir = (ms: number) => new Promise((r) => setTimeout(r, ms));
 
 const UUID = /^[0-9a-f]{8}-(?:[0-9a-f]{4}-){3}[0-9a-f]{12}$/;
-const TAREFA_INICIADA = "Comecei a tarefa e te aviso quando tiver o resultado.";
-const PEDIDO_ANOTADO = "Anotei. Faço assim que chegar a vez.";
+/* v3.128.0 (dono, 28/12): o fecho da delegação deixou de ser texto fixo — o MODELO responde,
+   na rodada seguinte, com o estado real da tarefa ("já está rodando agora" / "entrou na fila,
+   posição N"). O provedor falso usa estas duas frases (uma por estado). As duas frases antigas
+   ("Comecei a tarefa…" / "Anotei. Faço…") ficaram só como reserva quando o modelo não escreve. */
+const ACK_RODANDO = "Já comecei aqui — te aviso quando tiver o resultado.";
+const ACK_FILA = "Anotei, entrou na fila — te aviso quando chegar a vez.";
 const FERRAMENTAS_EXCLUSIVAS_PRINCIPAL = ["delegar", "subagente_falar", "subagente_status", "subagente_cancelar", "subagente_remover", "subagente_mover"];
 const FERRAMENTAS_PRINCIPAL = [...FERRAMENTAS_EXCLUSIVAS_PRINCIPAL, "descobrir_ferramentas"];
 
@@ -158,6 +162,10 @@ const roteiroDelegacao = String.raw`
     ? JSON.parse(pergunta) : null;
   const delegar = (instrucao = pergunta) => ({id:'delegacao',type:'function',
     function:{name:'delegar',arguments:JSON.stringify({instrucao})}});
+  /* v3.128.0 — rodada do fecho da delegação: a última mensagem do usuário é a instrução com o
+     estado real da tarefa. O falso responde com a frase do estado que ela traz. */
+  const pedidoDeFecho = /^A tarefa [0-9a-f-]{36}/.test(pergunta);
+  const ackDoFecho = () => pergunta.includes('entrou na fila') ? ${JSON.stringify(ACK_FILA)} : ${JSON.stringify(ACK_RODANDO)};
   const responder = (content, tool_calls) => {
     res.setHeader('content-type','application/json');
     res.end(JSON.stringify({choices:[{message:{role:'assistant',content,tool_calls}}]}));
@@ -1791,6 +1799,7 @@ test("nexos v2 — suíte completa", async (t) => {
       roteiroDelegacao,
       "const m=mensagens;const tools=j.tools||[];const nome=j.model||'';",
       "if(fecho)return responder(fecho.aviso||fecho.resultado);",
+      "if(pedidoDeFecho)return responder(ackDoFecho());",
       "const recusada=m.find(x=>x.role==='tool'&&x.tool_call_id==='delegacao');",
       "if(recusada)return responder('Consulta indisponível: '+recusada.content);",
       "if(principal&&(nome!=='eco'||pergunta.startsWith('sonda MCP')))return responder('',[delegar()]);",
@@ -1931,7 +1940,7 @@ test("nexos v2 — suíte completa", async (t) => {
     f.check("chat executou search do nexos sem pedir confirmação", r.status === 200 && chamada1.servidor === "nexos" && chamada1.nome === "search" && chamada1.ok === true, chamada1);
     f.check("a gaveta da tela entra na busca feita pelo modelo", chamada1.args?.memoria === GAV, chamada1.args);
     f.check("a busca achou o documento da gaveta", /9\.876,54|suite-v28-nota/.test(String(chamada1.resumo)), String(chamada1.resumo).slice(0, 120));
-    f.check("resposta usa o resultado da ferramenta", /^USEI:/.test(fecho1.texto ?? "") && r.json?.rodadas === 1, { resposta: fecho1.texto?.slice(0, 90), rodadasPrincipal: r.json?.rodadas });
+    f.check("resposta usa o resultado da ferramenta", /^USEI:/.test(fecho1.texto ?? "") && r.json?.rodadas === 2, { resposta: fecho1.texto?.slice(0, 90), rodadasPrincipal: r.json?.rodadas });
 
     r = await call("GET", `/chat?memoria=${GAV}`, { key: TESTKEY });
     const guardada = (r.json?.mensagens ?? []).slice().reverse().find((m: any) => m.ferramentas?.length) ?? {};
@@ -2159,6 +2168,7 @@ test("nexos v2 — suíte completa", async (t) => {
       "const m=mensagens;",
       "const n=m.filter(resultadoDaExecucao).length;const comFerramenta=n>0;const nome=j.model||'';",
       "if(fecho)return responder(fecho.resultado+(fecho.aviso?' | '+fecho.aviso:''));",
+      "if(pedidoDeFecho)return responder(ackDoFecho());",
       "if(j.stream&&principal){",
       "res.setHeader('content-type','text/event-stream');",
       "const pecas=['Thinking:',' vou consultar',' a gaveta'];",
@@ -2251,7 +2261,7 @@ test("nexos v2 — suíte completa", async (t) => {
     f.check("os argumentos da busca chegaram inteiros (e na gaveta certa)", busca.args?.query === "nota fiscal" && busca.args?.k === 3 && busca.args?.memoria === GAV, busca.args);
     const evFe = fluxoRes.eventos.find((e) => e.tipo === "ferramenta") ?? {};
     f.check("o evento de ferramenta ao vivo traz servidor, nome e tempo", evFe.servidor === "agente" && evFe.nome === "delegar" && evFe.ok === true && Number(evFe.ms) >= 0, evFe);
-    f.check("principal confirma a delegação em uma rodada; fecho registra a busca", dados.rodadas === 1 && dados.resposta === TAREFA_INICIADA && busca.nome === "search" && busca.ok === true, { rodadas: dados.rodadas, busca });
+    f.check("principal confirma a delegação com o modelo na rodada do fecho; fecho registra a busca", dados.rodadas === 2 && dados.resposta === ACK_RODANDO && busca.nome === "search" && busca.ok === true, { rodadas: dados.rodadas, busca });
 
     /* v3.73 (T054/T055): o `fim` publica o que foi MEDIDO do pedido. O provedor falso deste
        fluxo não devolve `usage`, então o número tem que sair declarado como estimativa da casa
@@ -2754,6 +2764,7 @@ test("nexos v2 — suíte completa", async (t) => {
       roteiroDelegacao,
       "const comFerramenta=mensagens.some(x=>x.role==='tool');",
       "if(fecho)return responder(fecho.resultado);",
+      "if(pedidoDeFecho)return responder(ackDoFecho());",
       "const sse=(pecas,fim)=>{res.setHeader('content-type','text/event-stream');let k=0;",
       "const t=setInterval(()=>{",
       "if(k<pecas.length){res.write('data: '+JSON.stringify({choices:[{delta:{content:pecas[k]}}]})+'\\n\\n');k++;return;}",
@@ -2820,7 +2831,7 @@ test("nexos v2 — suíte completa", async (t) => {
     const turno = await call("GET", `/chat/tarefa/${id}`, { key: TESTKEY });
     const fecho = await lerFecho(TESTKEY, turno.json ?? {});
     f.check("parcial da tarefa de chat confirma a delegação; fecho entrega o valor",
-      parcial === TAREFA_INICIADA && /9\.876,54/.test(fecho.texto ?? "") && !/Thinking:/.test(fecho.texto) &&
+      parcial === ACK_RODANDO && /9\.876,54/.test(fecho.texto ?? "") && !/Thinking:/.test(fecho.texto) &&
       fecho.ferramentas?.[0]?.nome === "search" && fecho.ferramentas[0].ok === true, { parcial, fecho: fecho.texto });
 
     console.log("-- SSE reanexável (Task 4): abre, lê o replay, ABORTA no meio, reanexa do zero");
@@ -3607,6 +3618,7 @@ await bloco(t, "v3.6: máquinas por usuário — hub WS, pareamento, run, escopo
       roteiroDelegacao,
       "const ja=mensagens.some(resultadoDaExecucao);",
       "if(fecho)return responder(fecho.resultado);",
+      "if(pedidoDeFecho)return responder(ackDoFecho());",
       "if(!principal){const descoberta=descobrirSeFaltar(nomesTools,'list_gavetas');if(descoberta)return responder('',[descoberta]);}",
       "if(nomesTools.includes('list_gavetas')){res.setHeader('content-type','application/json');",
       "const message=ja?{role:'assistant',content:'PRONTO-V315',reasoning_content:'som1 som2 som3'}:",
@@ -3714,6 +3726,7 @@ await bloco(t, "v3.6: máquinas por usuário — hub WS, pareamento, run, escopo
         "http.createServer((req,res)=>{let b='';req.on('data',c=>b+=c);req.on('end',()=>{const j=JSON.parse(b||'{}');",
         roteiroDelegacao,
         "if(fecho)return responder(fecho.resultado);",
+      "if(pedidoDeFecho)return responder(ackDoFecho());",
         "if(principal)return responder('vou ver a pasta',[delegar()]);",
         "res.setHeader('content-type','application/json');let out;",
         "if(!mensagens.some(m=>m.role==='tool'))out={choices:[{message:{role:'assistant',content:'vou ver a pasta',tool_calls:[{id:'c1',type:'function',function:{name:'listar_arquivos',arguments:'" + '{"host":"maq-8","caminho":"/tmp"}' + "'}}]}}]};",
@@ -3782,7 +3795,7 @@ await bloco(t, "v3.6: máquinas por usuário — hub WS, pareamento, run, escopo
     f.check("fecho registra a ferramenta e a listagem da máquina", fecho.ferramentas?.some((x: any) =>
       x.nome === "listar_arquivos" && x.ok === true && /fake-listing/.test(String(x.resumo))), fecho.ferramentas ?? []);
     const hist = await call("GET", `/conversas/${r.json?.conversa_id}`, { key: TESTKEY });
-    const principal = hist.json?.mensagens?.find((m: any) => m.papel === "assistant" && m.texto === TAREFA_INICIADA);
+    const principal = hist.json?.mensagens?.find((m: any) => m.papel === "assistant" && m.texto === ACK_RODANDO);
     f.check("histórico mantém a fala no principal e publica o fecho sem falas",
       principal?.falas?.[0] === "vou ver a pasta" && fecho.falas?.length === 0 &&
       fecho.rastro?.some((s: any) => s.tipo === "narracao" && s.texto === "vou ver a pasta"), hist.texto.slice(0, 220));
@@ -3817,6 +3830,7 @@ await bloco(t, "v3.6: máquinas por usuário — hub WS, pareamento, run, escopo
       roteiroDelegacao,
       "const m=mensagens;const comTool=m.some(x=>x.role==='tool');",
       "if(fecho)return responder(fecho.resultado);",
+      "if(pedidoDeFecho)return responder(ackDoFecho());",
       "if(j.stream){res.setHeader('content-type','text/event-stream');const base=['A ','nota ','5512 ','da ','Beta ','somou ','R$9.876,54 ','e ','fechou ','o ','teste ','parar. '];const longo=(j.messages||[]).some(x=>String(x.content||'').includes('devagar-lento'));const pecas=longo?base.concat(Array.from({length:200},()=>'devagar ')):base;let k=0;",
       "const t=setInterval(()=>{if(k<pecas.length){res.write('data: '+JSON.stringify({choices:[{delta:{content:pecas[k]}}]})+'\\n\\n');k++;return;}clearInterval(t);res.write('data: [DONE]\\n\\n');res.end();},240);return;}",
       "res.setHeader('content-type','application/json');",
@@ -4198,6 +4212,7 @@ await bloco(t, "v3.6: máquinas por usuário — hub WS, pareamento, run, escopo
       "res.setHeader('content-type','application/json');",
       roteiroDelegacao,
       "if(fecho)return responder(fecho.resultado+(fecho.aviso?' | '+fecho.aviso:''));",
+      "if(pedidoDeFecho)return responder(ackDoFecho());",
       "if(principal)return responder('',[delegar()]);",
       "let out;",
       "if(!mensagens.some(m=>m.role==='tool')){const calls=[1,2,3,4].map(i=>({id:'c'+i,type:'function',function:{name:'mostrar_tela',arguments:JSON.stringify({titulo:'Tela '+i,html:'<h2>tela '+i+'</h2><button id=\"b'+i+'\">ok</button>'})}}));",
@@ -4262,6 +4277,7 @@ await bloco(t, "v3.6: máquinas por usuário — hub WS, pareamento, run, escopo
       "http.createServer((req,res)=>{let b='';req.on('data',c=>b+=c);req.on('end',()=>{const j=JSON.parse(b||'{}');",
       roteiroDelegacao,
       "if(fecho)return responder(fecho.resultado);",
+      "if(pedidoDeFecho)return responder(ackDoFecho());",
       "if(!principal){if(mensagens.some(m=>m.role==='tool'))return responder('PRONTO-V324');",
       "return responder('',[{id:'tela',type:'function',function:{name:'mostrar_tela',arguments:pergunta}}]);}",
       "res.setHeader('content-type','text/event-stream');",
@@ -4304,7 +4320,7 @@ await bloco(t, "v3.6: máquinas por usuário — hub WS, pareamento, run, escopo
       { tamanho: card?.html?.length, titulo: card?.titulo });
     f.check("o card só aparece no fecho; a confirmação vem no fluxo principal",
       !tipos.includes("tela") && !tipos.includes("codigo") && fim.telas?.length === 0 &&
-      fim.resposta === TAREFA_INICIADA && Boolean(card?.id), tipos);
+      fim.resposta === ACK_RODANDO && Boolean(card?.id), tipos);
     f.check("a resposta final traz a fala do modelo sem repetir o HTML", /^PRONTO-V324\n\n\[entregou: tela "Tela viva" \(id: [^)]+\)\]$/.test(fecho.texto ?? "") &&
       !eventos.some(e => ["delta", "mover_resposta"].includes(e.tipo) && /<h1>oi<\/h1>/.test(e.texto)), fecho.texto);
     f.check("fecho publica exatamente um card da ferramenta mostrar_tela",
@@ -4335,6 +4351,7 @@ await bloco(t, "v3.6: máquinas por usuário — hub WS, pareamento, run, escopo
       "let j={};try{j=JSON.parse(b||'{}');}catch(e){}",
       roteiroDelegacao,
       "if(fecho)return responder(fecho.resultado);",
+      "if(pedidoDeFecho)return responder(ackDoFecho());",
       "const alvo=pergunta.split(') ').at(-1);",
       "if(principal){",
       "if(pergunta.includes('falou enquanto você trabalhava'))return responder('',[delegar(alvo)]);",
@@ -5109,6 +5126,7 @@ await bloco(t, "v3.6: máquinas por usuário — hub WS, pareamento, run, escopo
       roteiroDelegacao,
       "const modelo=String(j.model||'');const m=mensagens;",
       "if(fecho)return responder(fecho.resultado);",
+      "if(pedidoDeFecho)return responder(ackDoFecho());",
       "if(principal&&modelo==='anexa')return responder('',[delegar()]);",
       "const diz=(t)=>res.end(JSON.stringify({choices:[{message:{role:'assistant',content:t}}]}));",
       "if(modelo==='vazio')return diz('');",
@@ -5208,6 +5226,7 @@ await bloco(t, "v3.6: máquinas por usuário — hub WS, pareamento, run, escopo
       "const j=JSON.parse(b||'{}');const tools=j.tools||[];",
       roteiroDelegacao,
       "if(fecho)return responder(fecho.aviso||fecho.resultado);",
+      "if(pedidoDeFecho)return responder(ackDoFecho());",
       "if(principal)return responder('',[delegar()]);",
       "if(tools.length){res.end(JSON.stringify({choices:[{message:{role:'assistant',content:'quero ferramenta',tool_calls:[{id:'c1',type:'function',function:{name:tools[0].function.name,arguments:'{}'}}]}}]}));}",
       "else{res.end(JSON.stringify({choices:[{message:{role:'assistant',content:'SEM_TOOLS'}}]}));}",
@@ -5298,6 +5317,7 @@ await bloco(t, "v3.6: máquinas por usuário — hub WS, pareamento, run, escopo
       "const temResultado=mensagens.some(x=>x.role==='tool');",
       "const desconhecida=String(j.model||'').includes('inventada');",
       "if(fecho)return responder(fecho.resultado);",
+      "if(pedidoDeFecho)return responder(ackDoFecho());",
       "if(principal&&!desconhecida&&!j.stream)return responder('',[delegar()]);",
       "const texto=temResultado?'Pronto — a tela foi exibida.':desconhecida?inventada:principal?'Vou cuidar disso.\\n<tool_call>\\n<function=delegar>\\n<parameter=instrucao>\\nGere a tela pedida.\\n</parameter>\\n</function>\\n</tool_call>':quebrado;",
       "if(j.stream){res.setHeader('content-type','text/event-stream');",
@@ -5400,6 +5420,7 @@ await bloco(t, "v3.6: máquinas por usuário — hub WS, pareamento, run, escopo
       "const j=JSON.parse(b||'{}');",
       roteiroDelegacao,
       "if(fecho)return responder(fecho.resultado);",
+      "if(pedidoDeFecho)return responder(ackDoFecho());",
       "if(mensagens.some(m=>m.role==='tool'&&m.tool_call_id==='delegacao'&&m.content.includes('Não há ferramentas disponíveis')))return responder('SEM FERRAMENTAS INTERNAS');",
       "if(principal)return responder('',[delegar()]);",
       "const descoberta=descobrirSeFaltar(nomesTools,'search','search documentos');if(descoberta)return responder('',[descoberta]);",
@@ -5546,6 +5567,7 @@ await bloco(t, "v3.6: máquinas por usuário — hub WS, pareamento, run, escopo
       "fs.appendFileSync(LOG,b+'\\n');",
       roteiroDelegacao,
       "if(fecho)return responder(fecho.resultado+(fecho.aviso?' | '+fecho.aviso:''));",
+      "if(pedidoDeFecho)return responder(ackDoFecho());",
       "if(principal&&!j.stream)return responder('',[delegar()]);",
       "const m=j.messages||[];",
       "let q='';for(let i=m.length-1;i>=0;i--){if(m[i].role==='user'){q=String(m[i].content||'');break;}}",
@@ -5704,7 +5726,7 @@ await bloco(t, "v3.6: máquinas por usuário — hub WS, pareamento, run, escopo
     /* o "dos N" é o tamanho do JSON da ferramenta, que carrega `ms` (varia 1 dígito entre
        execuções): compara o texto do aviso com o tamanho normalizado. */
     const semTamanho = (t: unknown) => String(t ?? "").replace(/\(dos \d+\)/, "(dos N)");
-    f.check("v3.77 delegação via SSE publica o mesmo aviso que o caminho JSON", fim.resposta === TAREFA_INICIADA &&
+    f.check("v3.77 delegação via SSE publica o mesmo aviso que o caminho JSON", fim.resposta === ACK_RODANDO &&
       guardas.length === 1 && cortes.length === 1 && semTamanho(guardas[0].texto) === semTamanho(cortes[0].texto),
       { resposta: fim.resposta, guardas, cortes });
 
@@ -8904,6 +8926,9 @@ await bloco(t, "v3.6: máquinas por usuário — hub WS, pareamento, run, escopo
         ${roteiroDescoberta}
         const nomes = (j.tools || []).map(t => t.function.name);
         const pergunta = j.messages.filter(m => m.role === "user").at(-1)?.content || "";
+        /* v3.128.0 — rodada do fecho da delegação: responde pela frase do estado que a instrução traz */
+        const pedidoDeFecho = /^A tarefa [0-9a-f-]{36}/.test(pergunta);
+        const ackDoFecho = () => pergunta.includes("entrou na fila") ? ${JSON.stringify(ACK_FILA)} : ${JSON.stringify(ACK_RODANDO)};
         const resultados = j.messages.filter(resultadoDaExecucao).map(m => m.content);
         const sistema0 = j.messages.find(m => m.role === "system")?.content || "";
         /* v3.116: o resumo que acompanha a resposta final é uma chamada à parte — não é turno do agente */
@@ -8928,6 +8953,7 @@ await bloco(t, "v3.6: máquinas por usuário — hub WS, pareamento, run, escopo
         if (resultados.at(-1)?.includes("Não há ferramentas disponíveis")) {
           return responder("Não dá para consultar com a configuração atual.");
         }
+        if (pedidoDeFecho) return responder(ackDoFecho());
         if (nomes.length === 0) {
           if (!pergunta.startsWith("{")) return responder("O provedor recebeu uma chamada inesperada.");
           const fecho = JSON.parse(pergunta);
@@ -9062,7 +9088,7 @@ await bloco(t, "v3.6: máquinas por usuário — hub WS, pareamento, run, escopo
       const conversaId = Number(imediata.json?.conversa_id);
       const id = String(imediata.json?.tarefa_id ?? "");
       f.check("principal responde enquanto o executor está bloqueado", imediata.status === 200 &&
-        imediata.json?.resposta === TAREFA_INICIADA && id && conversaId > 0, imediata.texto);
+        imediata.json?.resposta === ACK_RODANDO && id && conversaId > 0, imediata.texto);
       if (!(conversaId > 0) || !/^[0-9a-f-]{36}$/.test(id)) return f.fechar(blocoVoz);
 
       const tarefa = psql(`SELECT tipo||'|'||status||'|'||tenant||'|'||turno_id
@@ -9085,7 +9111,7 @@ await bloco(t, "v3.6: máquinas por usuário — hub WS, pareamento, run, escopo
       const invalida = await call("GET", "/chat/voz/fecho?conversa_id=abc", { key: chave });
       f.check("poll valida id de conversa", invalida.status === 422, invalida.status);
 
-      const anotado = PEDIDO_ANOTADO;
+      const anotado = ACK_FILA;
       const segundaPergunta = "SEGUNDO pedido: verifique a gaveta novamente.";
       const segunda = await call("POST", "/chat", {
         key: chave, corpo: { ...corpoVoz, conversa_id: conversaId, pergunta: segundaPergunta },
@@ -9124,7 +9150,7 @@ await bloco(t, "v3.6: máquinas por usuário — hub WS, pareamento, run, escopo
       /* v3.113 (T087): a bolha leva a resposta COMPLETA do subagente; o resumo curto é a voz */
       f.check("histórico mantém os avisos dos turnos e o fecho da primeira tarefa", JSON.stringify(mensagens) ===
         JSON.stringify([
-          ["user", pergunta], ["assistant", TAREFA_INICIADA],
+          ["user", pergunta], ["assistant", ACK_RODANDO],
           ["user", segundaPergunta], ["assistant", anotado],
           ["user", perguntaFalha], ["assistant", anotado],
           ["assistant", "Resultado exclusivo do subagente."],
@@ -9169,7 +9195,7 @@ await bloco(t, "v3.6: máquinas por usuário — hub WS, pareamento, run, escopo
       });
       const perguntasConcorrentes = ["Confira a tarefa A.", "Confira a tarefa B."];
       const concorrentes = await Promise.all(perguntasConcorrentes.map(enviarVoz));
-      const iniciada = concorrentes.find(r => r.json?.resposta === TAREFA_INICIADA);
+      const iniciada = concorrentes.find(r => r.json?.resposta === ACK_RODANDO);
       const indiceEnfileirada = concorrentes.findIndex(r => r.json?.resposta === anotado);
       const enfileirada = concorrentes[indiceEnfileirada];
       const idAtiva = String(iniciada?.json?.tarefa_id ?? "");
@@ -9210,7 +9236,7 @@ await bloco(t, "v3.6: máquinas por usuário — hub WS, pareamento, run, escopo
             s.indexOf("faz tudo o que o subagente faz") < s.indexOf("PROMPT-DA-CONTA-VOZ");
         }), principais.map(p => String(p.sistema ?? "").slice(0, 160)));
       f.check("o principal encerra com a confirmação da fila; cada delegação aparece no turno com servidor agente",
-        segunda.json?.rodadas === 1 && fimFalha?.rodadas === 1 &&
+        segunda.json?.rodadas === 2 && fimFalha?.rodadas === 2 &&
         segunda.json?.ferramentas?.[0]?.servidor === "agente" && fimFalha?.ferramentas?.[0]?.servidor === "agente" &&
         segunda.json.ferramentas[0].resumo === `Na fila, id ${idSegunda}, posição 1.` &&
         fimFalha.ferramentas[0].resumo === `Na fila, id ${idFalha}, posição 2.` &&
@@ -9254,7 +9280,7 @@ await bloco(t, "v3.6: máquinas por usuário — hub WS, pareamento, run, escopo
         const fechoVazio = await esperarFecho(conversaVazia);
         f.check("tarefa criada na repetição recebe o id e publica o fecho",
           fechoVazio.json?.tarefa_id === idVazio && fechoVazio.json?.estado === "pronto" &&
-          vazia.json?.resposta === TAREFA_INICIADA,
+          vazia.json?.resposta === ACK_RODANDO,
           [fechoVazio.json, vazia.json?.resposta]);
       }
 
@@ -9548,6 +9574,8 @@ await bloco(t, "v3.6: máquinas por usuário — hub WS, pareamento, run, escopo
         for await (const parte of req) corpo += parte;
         const j = JSON.parse(corpo || "{}");
         ${roteiroDelegacao}
+        /* v3.128.0: rodada do fecho — o modelo escreve a frase com o estado real da tarefa */
+        if (pedidoDeFecho) return responder(ackDoFecho());
         if (fecho) return responder("Fecho: " + fecho.resultado);
         /* v3.116: o resumo que acompanha a resposta final é uma chamada à parte — não é turno do agente */
         const sistemaV3116 = String((mensagens[0] && mensagens[0].content) || "");
@@ -9636,7 +9664,7 @@ await bloco(t, "v3.6: máquinas por usuário — hub WS, pareamento, run, escopo
       const idConversa = Number(texto.json?.conversa_id);
       const idPrimeira = String(texto.json?.tarefa_id ?? "");
       f.check("texto confirma o início em uma rodada e devolve o UUID", texto.status === 200 &&
-        texto.json?.resposta === TAREFA_INICIADA && texto.json?.rodadas === 1 && UUID.test(idPrimeira) && idConversa > 0,
+        texto.json?.resposta === ACK_RODANDO && texto.json?.rodadas === 2 && UUID.test(idPrimeira) && idConversa > 0,
         [texto.status, texto.json?.resposta, texto.json?.rodadas, idPrimeira]);
       if (!(idConversa > 0 && UUID.test(idPrimeira))) return f.fechar(blocoUnificado);
       const turno = texto.json.ferramentas ?? [];
@@ -9663,7 +9691,7 @@ await bloco(t, "v3.6: máquinas por usuário — hub WS, pareamento, run, escopo
       const enfileirada = await enviar(segunda, idConversa);
       const idSegunda = String(enfileirada.json?.tarefa_id ?? "");
       f.check("segundo texto é anotado com um UUID próprio", enfileirada.status === 200 &&
-        enfileirada.json?.resposta === PEDIDO_ANOTADO && enfileirada.json?.rodadas === 1 &&
+        enfileirada.json?.resposta === ACK_FILA && enfileirada.json?.rodadas === 2 &&
         enfileirada.json?.ferramentas?.[0]?.ok === true && UUID.test(idSegunda) && idSegunda !== idPrimeira,
         [enfileirada.status, enfileirada.json?.resposta, idSegunda]);
       if (!(UUID.test(idSegunda) && idSegunda !== idPrimeira)) return f.fechar(blocoUnificado);
@@ -9719,7 +9747,7 @@ await bloco(t, "v3.6: máquinas por usuário — hub WS, pareamento, run, escopo
       const textosAssistant = (reaberta.json?.mensagens ?? []).filter((m: any) => m.papel === "assistant").map((m: any) => m.texto);
       const comTela = (inicio: string) => (t: string) => t.startsWith(inicio + "\n\n[entregou: tela \"Gavetas conferidas\" (id: ") && t.endsWith(")]");
       f.check("histórico mantém os dois fechos na ordem em que foram publicados", textosAssistant.length === 4 &&
-        textosAssistant[0] === TAREFA_INICIADA && textosAssistant[1] === PEDIDO_ANOTADO &&
+        textosAssistant[0] === ACK_RODANDO && textosAssistant[1] === ACK_FILA &&
         comTela(respostaPrimeira)(textosAssistant[2]) && comTela(respostaSegundo)(textosAssistant[3]), textosAssistant);
       f.check("reabrir após publicação tem fila vazia e cursor no último fecho", reaberta.status === 200 &&
         reaberta.json?.fechos?.depois_de === idSegunda && reaberta.json?.fechos?.pendentes?.length === 0, reaberta.json?.fechos);
@@ -9738,7 +9766,7 @@ await bloco(t, "v3.6: máquinas por usuário — hub WS, pareamento, run, escopo
         JSON.stringify(canonizarPedido(chamadasVoz[0])) === JSON.stringify(canonizarPedido(chamadasTexto[0])),
         chamadasVoz.map(p => p.nomes));
       f.check("voz devolve a mesma confirmação com outro UUID", voz.status === 200 && voz.json?.resposta === texto.json.resposta &&
-        voz.json?.rodadas === 1 && voz.json?.ferramentas?.[0]?.servidor === "agente" &&
+        voz.json?.rodadas === 2 && voz.json?.ferramentas?.[0]?.servidor === "agente" &&
         UUID.test(idVoz) && idVoz !== idPrimeira && conversaVoz > 0 && conversaVoz !== idConversa, voz.json?.resposta);
       if (!(conversaVoz > 0 && UUID.test(idVoz))) return f.fechar(blocoUnificado);
 
@@ -9746,7 +9774,7 @@ await bloco(t, "v3.6: máquinas por usuário — hub WS, pareamento, run, escopo
       const idSegundaVoz = String(segundaVoz.json?.tarefa_id ?? "");
       const filaVoz = estados(conversaVoz);
       f.check("segundo pedido de voz também é anotado e fica na_fila até o primeiro sair", segundaVoz.status === 200 &&
-        segundaVoz.json?.resposta === PEDIDO_ANOTADO && UUID.test(idSegundaVoz) && idSegundaVoz !== idVoz &&
+        segundaVoz.json?.resposta === ACK_FILA && UUID.test(idSegundaVoz) && idSegundaVoz !== idVoz &&
         filaVoz === `${idVoz}|rodando\n${idSegundaVoz}|na_fila` &&
         !lerPedidos().slice(antesVoz).some(p => p.pergunta === "Executar: " + segunda), filaVoz);
 
@@ -9788,7 +9816,7 @@ await bloco(t, "v3.6: máquinas por usuário — hub WS, pareamento, run, escopo
           const retomada = await enviar(caso.pergunta, 0, modoVoz);
           const chamadas = lerPedidos().slice(antes).filter(p => p.nomes.includes("delegar"));
           f.check(`${modo}: ${caso.pergunta} repete uma vez, conserva a rodada e delega`, retomada.status === 200 &&
-            retomada.json?.resposta === TAREFA_INICIADA && retomada.json?.rodadas === 1 &&
+            retomada.json?.resposta === ACK_RODANDO && retomada.json?.rodadas === 2 &&
             UUID.test(retomada.json?.tarefa_id ?? "") && retomada.json?.ferramentas?.[0]?.ok === true &&
             retomada.json?.rastro?.some((s: any) => s.tipo === "aviso" && caso.aviso.test(s.texto)) &&
             chamadas.length === 2 && chamadas.every(p => pacotePrincipal(p.nomes)) &&
@@ -9892,6 +9920,7 @@ await bloco(t, "v3.6: máquinas por usuário — hub WS, pareamento, run, escopo
         if (String(mensagens[0] && mensagens[0].content || "").startsWith("Você é o assistente principal")) {
           return responder(JSON.stringify({ juntar: false }));
         }
+        if (pedidoDeFecho) return responder(ackDoFecho());
         if (fecho) return responder(fecho.estado === "cancelado" ? ${JSON.stringify(fechoCancelado)} : fecho.resultado);
         const resultados = mensagens.filter(resultadoDaExecucao).map(m => m.content);
         pedidos.push({ nomes: nomesTools, pergunta, resultados });
@@ -9983,12 +10012,12 @@ await bloco(t, "v3.6: máquinas por usuário — hub WS, pareamento, run, escopo
       const pedidosDelegacao = lerFalso().pedidos.filter(p => p.pergunta === primeira);
       f.check("turno que só delega encerra com a confirmação e uma única chamada ao provedor",
         chamada(delegada, "delegar", true) && conversaId > 0 && UUID.test(ativa) &&
-        delegada.json?.resposta === TAREFA_INICIADA && delegada.json?.rodadas === 1 &&
+        delegada.json?.resposta === ACK_RODANDO && delegada.json?.rodadas === 2 &&
         pedidosDelegacao.length === 1 && pacotePrincipal(pedidosDelegacao[0].nomes) &&
         pedidosDelegacao[0].resultados.length === 0, [delegada.texto, pedidosDelegacao]);
       f.check("outra conversa do mesmo tenant começa uma tarefa própria", outraConversa > 0 &&
         outraConversa !== conversaId && UUID.test(idOutraAtiva) && idOutraAtiva !== ativa &&
-        chamada(outroTurno, "delegar", true) && outroTurno.json?.resposta === TAREFA_INICIADA, outroTurno.texto);
+        chamada(outroTurno, "delegar", true) && outroTurno.json?.resposta === ACK_RODANDO, outroTurno.texto);
       if (!(conversaId > 0 && outraConversa > 0 && outraConversa !== conversaId && [ativa, idOutraAtiva].every(id => UUID.test(id)))) {
         return f.fechar(blocoGestao);
       }
@@ -10004,7 +10033,7 @@ await bloco(t, "v3.6: máquinas por usuário — hub WS, pareamento, run, escopo
       const filasIniciais = [estados(conversaId), estados(outraConversa)];
       f.check("cada conversa mantém a própria fila e os pedidos têm UUIDs distintos",
         ids.every(id => UUID.test(id)) && new Set(ids).size === ids.length &&
-        [fila1, fila2].every(r => chamada(r, "delegar", true) && r.json?.resposta === PEDIDO_ANOTADO) &&
+        [fila1, fila2].every(r => chamada(r, "delegar", true) && r.json?.resposta === ACK_FILA) &&
         filasIniciais[0] === filaOriginal && filasIniciais[1] === filaAlheia, [ids, filasIniciais]);
       if (!ids.every(id => UUID.test(id))) return f.fechar(blocoGestao);
 
@@ -11284,6 +11313,10 @@ await bloco(t, "v3.6: máquinas por usuário — hub WS, pareamento, run, escopo
         const chamar = (name, args, content = "") => responder(content, [{ id: "chamada125", type: "function",
           function: { name, arguments: JSON.stringify(args) } }]);
         if (String(mensagens[0]?.content).startsWith("Dê o fecho para ser falado em voz alta")) return responder("Consultei o catálogo.");
+        /* v3.128.0: rodada do fecho — o modelo escreve a frase com o estado real da tarefa */
+        if (/^A tarefa [0-9a-f-]{36}/.test(String(ultima))) {
+          return responder(String(ultima).includes("entrou na fila") ? ${JSON.stringify(ACK_FILA)} : ${JSON.stringify(ACK_RODANDO)});
+        }
         const catalogoCompleto = original === ${JSON.stringify(consultaCompleta)};
         const consultou = catalogoCompleto || original === ${JSON.stringify(consulta)};
         if (consultou && resultado) return responder(resultado);
@@ -11368,8 +11401,8 @@ await bloco(t, "v3.6: máquinas por usuário — hub WS, pareamento, run, escopo
       const publicado = await lerFecho(chave, umaVez.json ?? {});
       const historico = idConversa > 0 ? await call("GET", `/conversas/${idConversa}`, { key: chave }) : null;
       f.check("primeira recusa é repetida sem gastar rodada e cria uma tarefa com aviso gravado", umaVez.status === 200 &&
-        UUID.test(umaVez.json?.tarefa_id ?? "") && umaVez.json?.rodadas === 1 && tarefas(idConversa) === "1" &&
-        umaVez.json?.ferramentas?.[0]?.nome === "delegar" && umaVez.json?.resposta === TAREFA_INICIADA &&
+        UUID.test(umaVez.json?.tarefa_id ?? "") && umaVez.json?.rodadas === 2 && tarefas(idConversa) === "1" &&
+        umaVez.json?.ferramentas?.[0]?.nome === "delegar" && umaVez.json?.resposta === ACK_RODANDO &&
         avisosDeRecusa(umaVez.json).length === 1 &&
         historico?.json?.mensagens?.some((m: any) => m.papel === "assistant" && avisosDeRecusa(m).length === 1), umaVez.json);
       f.check("subagente ecoa TOOLS com a descoberta e recebe o resultado nativo", /^TOOLS:.*\bdescobrir_ferramentas\b/m.test(publicado.texto ?? "") &&
@@ -11446,6 +11479,7 @@ await bloco(t, "v3.6: máquinas por usuário — hub WS, pareamento, run, escopo
         for await (const parte of req) corpo += parte;
         const j = JSON.parse(corpo || "{}");
         ${roteiroDelegacao}
+        if (pedidoDeFecho) return responder(ackDoFecho());
         if (fecho) return responder(fecho.resultado);
         pedidos.push(j);
         if (principal) return responder("", [delegar()]);
@@ -11664,6 +11698,7 @@ await bloco(t, "v3.6: máquinas por usuário — hub WS, pareamento, run, escopo
         if (sistema.startsWith("Chegou um pedido novo")) return responder(JSON.stringify({ juntar_com: [] }));
         if (sistema.startsWith("Dê o fecho")) return responder("Fecho falado da tarefa.");
         if (sistema.startsWith("Fale à pessoa como se você mesmo")) return responder("Resumo falado da resposta.");
+        if (pedidoDeFecho) return responder(ackDoFecho());
         const resultados = mensagens.filter(resultadoDaExecucao).map(m => m.content);
         const chamou = (id) => mensagens.some(m => m.role === "tool" && m.tool_call_id === id);
         pedidos.push({
@@ -11762,15 +11797,15 @@ await bloco(t, "v3.6: máquinas por usuário — hub WS, pareamento, run, escopo
       const idFiltro = String(rFiltro.json?.tarefa_id ?? "");
       f.check("v3.127 T089: delegar com nome devolve tarefa_nome e o ack de sempre",
         rFiltro.status === 200 && UUID.test(idFiltro) && rFiltro.json?.tarefa_nome === nomeFiltro &&
-        rFiltro.json?.resposta === TAREFA_INICIADA, [rFiltro.json?.tarefa_nome, rFiltro.json?.resposta]);
+        rFiltro.json?.resposta === ACK_RODANDO, [rFiltro.json?.tarefa_nome, rFiltro.json?.resposta]);
       f.check("v3.127 T089: o nome curto fica gravado na linha da tarefa",
         UUID.test(idFiltro) && psql(`SELECT COALESCE(nome,'<nulo>') FROM chat_tarefas WHERE id='${idFiltro}'`) === nomeFiltro,
         UUID.test(idFiltro) ? psql(`SELECT COALESCE(nome,'<nulo>') FROM chat_tarefas WHERE id='${idFiltro}'`) : "");
       /* a linha do ACK, não a última da conversa: o fecho do subagente pode chegar antes desta sonda */
       const ackBanco = psql(`SELECT COALESCE(resumo_voz,'') FROM chat_mensagens WHERE tenant='${conta}'
-        AND conversa_id=${convFiltro} AND papel='assistant' AND texto='${TAREFA_INICIADA}' ORDER BY id DESC LIMIT 1`);
+        AND conversa_id=${convFiltro} AND papel='assistant' AND texto='${ACK_RODANDO}' ORDER BY id DESC LIMIT 1`);
       f.check("v3.127 T091: o ack de delegação sai com resumo_voz igual ao próprio texto",
-        rFiltro.json?.resumo_voz === TAREFA_INICIADA && ackBanco === TAREFA_INICIADA,
+        rFiltro.json?.resumo_voz === ACK_RODANDO && ackBanco === ACK_RODANDO,
         [rFiltro.json?.resumo_voz, ackBanco, convFiltro]);
       if (!(UUID.test(idFiltro) && convFiltro > 0)) return f.fechar(blocoV3127);
 
@@ -11826,7 +11861,7 @@ await bloco(t, "v3.6: máquinas por usuário — hub WS, pareamento, run, escopo
       const rFila = await enviar(pedidoFila, convLonga);
       const idFila = String(rFila.json?.tarefa_id ?? "");
       f.check("v3.127 T088: o segundo pedido entra na fila enquanto a tarefa longa roda",
-        UUID.test(idFila) && rFila.json?.resposta === PEDIDO_ANOTADO &&
+        UUID.test(idFila) && rFila.json?.resposta === ACK_FILA &&
         estados(convLonga) === `${idLonga}|rodando,${idFila}|na_fila`, [rFila.json?.resposta, estados(convLonga)]);
 
       const naFila = await gesto("subagente_falar", { posicao: 1, texto: "Ajuste o pedido." }, convLonga);

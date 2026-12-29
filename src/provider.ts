@@ -1608,6 +1608,8 @@ type TurnoPrincipal = {
   gravado: Promise<boolean>;
   marcarGravado: () => void;
   tarefa?: SubagenteCriada;
+  /** v3.128.0 — tarefas abertas que vão sair no mesmo anúncio (dado para o fecho do modelo) */
+  juntaCom?: string[];
 };
 type TurnoSubagente = { modo: "subagente"; conversaId: number; cfg: CfgResolvida };
 
@@ -2230,11 +2232,15 @@ async function executarTurnoChat(
       return saida("Não consegui colocar a tarefa na fila. Você pode pedir para tentar de novo.", false);
     }
     principal.tarefa = tarefa;
+    principal.juntaCom = juntaCom;
     return tarefa.situacao === "rodando"
       ? saida(`Rodando, id ${tarefa.id}.${juntaCom.length ? ` Vai sair no mesmo anúncio da tarefa ${juntaCom[0]} (mesmo trabalho).` : ""}`, true)
       : saida(`Na fila, id ${tarefa.id}, posição ${tarefa.posicao}.${juntaCom.length ? ` Vai sair no mesmo anúncio da tarefa ${juntaCom[0]} (mesmo trabalho).` : ""}`, true);
   };
-  const respostaDeDelegacao = (tarefa: SubagenteCriada) => tarefa.situacao === "rodando"
+  /* v3.128.0 (pedido do dono, 28/12): o fecho da delegação é escrito pelo MODELO, com o dado
+     real da tarefa (rodando ou na fila/posição). Estas duas frases só cobrem a falha: modelo
+     sem texto nenhum ou erro na rodada do fecho. */
+  const fechoDeReserva = (tarefa: SubagenteCriada) => tarefa.situacao === "rodando"
     ? "Comecei a tarefa e te aviso quando tiver o resultado."
     : "Anotei. Faço assim que chegar a vez.";
   /* v3.35 — a instrução é da CONTA, não do modelo: vale para o provider nomeado escolhido na
@@ -2417,6 +2423,9 @@ async function executarTurnoChat(
   const MAX_REPETICOES_VAZIA = 5;
   let vazias = 0;
   let semFerramentasNaRodada = false;
+  /* v3.128.0 — a rodada seguinte à delegação é só para o fecho: o modelo fala com o dado real
+     da tarefa e não pode chamar ferramenta. */
+  let fechoDaDelegacao = false;
   let finishUltima: string | null = null;
   let repetiuPromessa = false;
   let repetiuRecusa = false;
@@ -2588,7 +2597,7 @@ async function executarTurnoChat(
     const principalSemOrcamento = principal && maxRodadas === 0;
     const podeExecutarFerramentas = principalSemOrcamento ? rodadas <= 1 : rodadas <= maxRodadas;
     /* v3.115: a partir da 2ª repetição da resposta vazia o subagente chama o modelo SEM ferramentas. */
-    const usaFerramentas = mesa.length > 0 && (maxRodadas > 0 || principalSemOrcamento) && (!principal || podeExecutarFerramentas) && !semFerramentasNaRodada;
+    const usaFerramentas = mesa.length > 0 && (maxRodadas > 0 || principalSemOrcamento) && (!principal || podeExecutarFerramentas) && !semFerramentasNaRodada && !fechoDaDelegacao;
     let saiuTexto = false;
     /* cada rodada coloca mais um resultado de ferramenta no payload: aperta ANTES de chamar */
     if (rodadas > 1 || (descobertaSobDemanda && !usaFerramentas)) {
@@ -2686,6 +2695,8 @@ async function executarTurnoChat(
          voltaram com texto. Repetir é honesto; pedir para a pessoa tocar não era. */
       if (e instanceof RespostaVazia) {
         finishUltima = e.finish ?? finishUltima;
+        /* v3.128.0: no fecho da delegação a resposta vazia não repete — cai na reserva */
+        if (fechoDaDelegacao) break;
         /* v3.113 (T079): a repetição vale também para o subagente que já chamou ferramenta.
            v3.115: até CINCO repetições; da 2ª em diante o subagente vai SEM ferramentas. */
         if (repetirVazia(e.finish ?? null, e.raciocinio ?? 0)) {
@@ -2721,7 +2732,7 @@ async function executarTurnoChat(
        o caminho normal (tool_calls) não muda. */
     let textoRodada = r.texto;
     let resgatou = false;
-    if (!pedidas.length && !semFerramentasNaRodada && temBloco(String(r.texto ?? ""))) {
+    if (!pedidas.length && !semFerramentasNaRodada && !fechoDaDelegacao && temBloco(String(r.texto ?? ""))) {
       const achadas = chamadasNoTexto(r.texto);
       const convertidas: ChamadaTool[] = [];
       const nomes: string[] = [];
@@ -2758,6 +2769,9 @@ async function executarTurnoChat(
         log(`resgate: chamada descartada — ${nomes.join(", ") || "bloco incompleto"}`);
       }
     }
+    /* v3.128.0 — a rodada do fecho NÃO oferece ferramentas: chamada que ainda venha (provedor
+       que insiste no tool_call) é ignorada e o que vale é o texto da rodada. */
+    if (fechoDaDelegacao && pedidas.length) pedidas = [];
     if (textoRodada) opts.progresso?.(textoRodada);
     if (!emitir && r.pensamento) {
       pensamento += r.pensamento + "\n\n";
@@ -2848,6 +2862,7 @@ async function executarTurnoChat(
       /* v3.82 (T066): resposta vazia não vira aviso na cara da pessoa antes de uma segunda
          chance. Medido em 27/11 no chat do admin: 31 tokens de saída, zero caractere,
          `finish=stop`; as 8 chamadas seguintes com o mesmo provedor voltaram com texto. */
+      if (!respostaDesteTurno && fechoDaDelegacao) { texto = ""; break; }
       if (!respostaDesteTurno && repetirVazia(finishUltima, 0)) {
         if (principal || !chamadas.length) rodadas--;
         continue;
@@ -3067,10 +3082,22 @@ async function executarTurnoChat(
       mensagens.push({ role: "tool", tool_call_id: c.id, content: aparado + lembrete });
       if (principal?.tarefa) break;
     }
-    /* v3.109 — a fila já aceitou o pedido. O principal confirma a posição e encerra o turno. */
+    /* v3.128.0 — a delegação encerra a RODADA, não o turno: a pessoa reclamou do texto fixo
+       ("Anotei. Faço assim que chegar a vez." era robótico). O modelo recebe o estado real da
+       tarefa e escreve o fecho, numa frase, na rodada seguinte — sem ferramentas. */
     if (principal?.tarefa) {
-      texto = respostaDeDelegacao(principal.tarefa);
-      break;
+      fechoDaDelegacao = true;
+      const t = principal.tarefa;
+      const junta = principal.juntaCom?.length
+        ? ` A tarefa ${principal.juntaCom[0]} vai sair no mesmo anúncio (mesmo trabalho).`
+        : "";
+      const estado = t.situacao === "rodando" ? "já está rodando agora" : `entrou na fila, posição ${t.posicao}`;
+      mensagens.push({ role: "user", content:
+        `A tarefa ${t.id}${t.nome ? ` ("${t.nome}")` : ""} ${estado}.${junta} ` +
+        "Responda à pessoa em UMA frase curta e natural, no seu tom: diga que vai cuidar disso " +
+        "(ou que já começou) e que avisa quando tiver o resultado. Pode dizer em poucas palavras " +
+        "o que vai fazer. Não invente prazo e não chame ferramenta: esta rodada é só o recado." });
+      continue;
     }
     if (encerradoPeloGuarda) {
       /* o texto de despedida do turno é escolhido ANTES das marcações: `ultimoResultadoTool`
@@ -3097,7 +3124,7 @@ async function executarTurnoChat(
     if (String((e as Error)?.message ?? e) !== "cancelado-pelo-usuario") {
       if (!principal || (!principal.tarefa && !chamadas.length)) throw e;
       log(`agente: resposta do turno ${principal.id} falhou após ferramenta: ${String(e)}`);
-      texto = principal.tarefa ? respostaDeDelegacao(principal.tarefa) : ultimoResultadoTool(mensagens);
+      texto = principal.tarefa ? fechoDeReserva(principal.tarefa) : ultimoResultadoTool(mensagens);
     } else {
       /* v3.73.2: a linha viva zera ao virar resposta, então a soma preserva o texto
          cancelado no meio de uma rodada sem duplicar caracteres. */
@@ -3111,6 +3138,9 @@ async function executarTurnoChat(
   /* v3.67: resposta VAZIA (ou só espaço/quebra de linha) não pode virar bolha em branco.
      Medido no chat do admin em 02/11: o "oi" voltou com 4 tokens de saída e zero caractere,
      e a tela ficou vazia sem explicar nada. Sem ferramenta chamada, a causa é o provedor. */
+  /* v3.128.0 — delegação sem fecho do modelo (resposta vazia) cai na frase de reserva, nunca no
+     "Na fila, id …" cru da ferramenta. */
+  if (principal?.tarefa && !String(texto ?? "").trim()) texto = fechoDeReserva(principal.tarefa);
   /* v3.118.1: o modelo às vezes abre a bolha com um "Ouvindo." solto (a tela de voz já
      mostra "Ouvindo…"; a resposta não precisa repetir — medido 23/12, msg 1306). Só a 1ª
      linha, e só quando ela é exatamente essa palavra. */
