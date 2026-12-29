@@ -3,7 +3,7 @@ import { api, ApiErro, blobUrl, get, getStream, post, postStream, qs, subirAnexo
 import { useToast } from "./Toast";
 import { mdParaHtml } from "../lib/md";
 import { TelaGerada } from "./TelaGerada";
-import { abrirConversa, type FechosDaConversa } from "../lib/conversas";
+import { abrirConversa, marcarConversaComoLida, type FechosDaConversa } from "../lib/conversas";
 import { useModoConversa } from "../hooks/useModoConversa";
 import {
   apararAteSid,
@@ -930,7 +930,7 @@ export function Chat({
       let h: ChatHistorico;
       if (conversaId) {
         try {
-          const r = await abrirConversa(conversaId, { tenant: tenantParam, limit: 200, incluirFechos: !aposFecho });
+          const r = await abrirConversa(conversaId, { tenant: tenantParam, limit: 200, incluirFechos: !aposFecho, marcarLida: true });
           if (vigente() && r.fechos) prepararFechosTexto(chave, conversaId, r.fechos);
           if (!ativa()) return;
           h = { tenant: escopo.tenant, memoria, mensagens: r.mensagens as unknown as ChatHistorico["mensagens"] };
@@ -1246,6 +1246,9 @@ export function Chat({
      tarefa na conversa certa quando a tela está noutra gaveta — o truque do vivoRef de novo. */
   const escopoRef = useRef(escopo);
   escopoRef.current = escopo;
+  /* v3.130: qual conversa está aberta na tela AGORA (o turno do fim pode ter começado noutra) */
+  const conversaIdRef = useRef(conversaId);
+  conversaIdRef.current = conversaId;
 
   /** o transporte sabe falar com o servidor; a conversa não precisa de tela aberta para existir */
   const transportar = useCallback<Transportar>(
@@ -1292,6 +1295,13 @@ export function Chat({
       if (!pedido.voz && chaveDoTurno) acompanharTurnoTexto(chaveDoTurno, d);
       /* v3.81: o turno gravou (a conversa pode ter nascido agora) — a lista lateral atualiza */
       if (d.resposta || d.conversa_id) fimRef.current();
+      /* v3.130: a resposta chegou com esta conversa aberta na tela = já li (sem isso a própria
+         conversa aberta ganharia o selo verde na lista até o próximo reload). Se o dono trocou
+         de conversa no meio do turno, NÃO marca: ali a resposta é nova de verdade. */
+      const cidTurno = Number(d.conversa_id ?? 0);
+      if (d.resposta && cidTurno && (conversaIdRef.current === cidTurno || conversaIdRef.current === null)) {
+        void marcarConversaComoLida(cidTurno, pedido.tenant).catch(() => undefined);
+      }
       const aviso = textoCompacto(d.compactacao as Compactacao | undefined);
       if (aviso) d.compacto = aviso;
       if (d.resposta) vivoRef.current();

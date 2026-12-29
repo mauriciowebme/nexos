@@ -12,6 +12,12 @@ export type ConversaMeta = {
   atualizado_em: string;
   mensagens: number;
   previa: string;
+  /** v3.130: respostas depois do "li até aqui" (selo verde da lista) */
+  novas?: number;
+  /** v3.130: "respondendo" (turno de texto) | "executando" (tarefa de fundo) | null */
+  status?: "respondendo" | "executando" | null;
+  /** v3.130: tarefas esperando a vez */
+  fila?: number;
 };
 
 export type ListaConversas = { conversas: ConversaMeta[]; contagem: { ativas: number; arquivadas: number } };
@@ -61,10 +67,19 @@ export async function criarConversa(memoria: string, tenant?: string, titulo = "
 
 export async function abrirConversa(
   id: number,
-  opts: { tenant?: string; limit?: number; incluirFechos?: boolean } = {},
+  opts: { tenant?: string; limit?: number; incluirFechos?: boolean; marcarLida?: boolean } = {},
 ): Promise<{ conversa: ConversaMeta; mensagens: MensagemServidor[]; fechos?: FechosDaConversa }> {
-  const q = qs({ tenant: opts.tenant, limit: opts.limit, fechos: opts.incluirFechos ? "1" : undefined });
+  const q = qs({
+    tenant: opts.tenant, limit: opts.limit, fechos: opts.incluirFechos ? "1" : undefined,
+    lida: opts.marcarLida ? "1" : undefined,
+  });
   return get(`/conversas/${id}${q ? "?" + q : ""}`);
+}
+
+/** v3.130: "li até aqui" — some o selo verde da conversa na lista (o servidor guarda o id
+ *  da última mensagem vista; nunca volta atrás). */
+export async function marcarConversaComoLida(id: number, tenant?: string): Promise<void> {
+  await post(`/conversas/${id}/lida${tenant ? "?" + qs({ tenant }) : ""}`, {});
 }
 
 export async function renomearConversa(id: number, titulo: string, tenant?: string): Promise<void> {

@@ -1935,6 +1935,48 @@
   .conv-item-on .conv-item-menu {
     opacity: 1;
   }
+  /* v3.130 — o estado de cada conversa na lista (anel = executando, selo verde = resposta
+     nova ainda não aberta). Nomes próprios: nada aqui reaproveita classe de outro desenho. */
+  .conv-item-nova {
+    background: color-mix(in srgb, var(--verde, #3fb950) 7%, transparent);
+  }
+  .conv-item-nova .conv-item-titulo {
+    font-weight: 700;
+    color: #fff;
+  }
+  .conv-item-nova .conv-item-previa {
+    color: var(--txt2);
+  }
+  .conv-item-nova .conv-item-meta {
+    color: var(--verde);
+    opacity: 0.9;
+  }
+  .conv-rodando {
+    @apply inline-flex items-center gap-1.5 text-[10.5px] text-azul;
+    opacity: 1;
+  }
+  .conv-anel {
+    width: 11px;
+    height: 11px;
+    border-radius: 50%;
+    border: 1.6px solid rgba(108, 182, 255, 0.28);
+    border-top-color: var(--azul, #6cb6ff);
+    flex: none;
+    animation: chat-girar 1.1s linear infinite;
+  }
+  @media (prefers-reduced-motion: reduce) {
+    .conv-anel {
+      animation: none;
+    }
+  }
+  .conv-lado {
+    @apply flex flex-none items-center gap-1 pr-1.5 pt-1.5;
+  }
+  .conv-selo {
+    @apply grid h-[18px] min-w-[18px] place-items-center rounded-full px-1 text-[11px] font-bold leading-none;
+    background: var(--verde, #3fb950);
+    color: #052008;
+  }
   .conv-menu {
     @apply absolute right-1 top-[30px] z-20 flex w-[128px] flex-col rounded-[9px] border border-borda bg-sup3 p-1 shadow-painel;
   }

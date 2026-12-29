@@ -79,6 +79,26 @@ export function Conversas({ tenant, operador, memoria, selecionada, recarga, onS
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [memoria, recarga, tenant]);
 
+  /* v3.130: o estado de cada conversa (anel de executando / selo verde de resposta nova)
+     muda sozinho — enquanto a tela está à vista, a lista se reconsulta a cada 10 s (tarefa
+     que acaba noutra conversa vira selo verde sem precisar de F5). */
+  const buscaAtual = useRef("");
+  buscaAtual.current = busca;
+  useEffect(() => {
+    const t = window.setInterval(() => {
+      if (document.visibilityState === "visible") void carregar(buscaAtual.current.trim());
+    }, 10000);
+    return () => window.clearInterval(t);
+  }, [carregar]);
+
+  /* v3.130: clicar na conversa limpa o selo na hora (o servidor marca "li até aqui" ao abrir) */
+  useEffect(() => {
+    if (selecionada === null) return;
+    setLista((l) => (l.some((x) => x.id === selecionada && Number(x.novas ?? 0) > 0)
+      ? l.map((x) => (x.id === selecionada ? { ...x, novas: 0 } : x))
+      : l));
+  }, [selecionada]);
+
   /* busca com respiro: cada letra não vira uma requisição */
   const buscar = (termo: string) => {
     setBusca(termo);
@@ -177,8 +197,15 @@ export function Conversas({ tenant, operador, memoria, selecionada, recarga, onS
         {grupos.map((g) => (
           <div key={g.rotulo} className="conv-grupo">
             <div className="conv-grupo-rotulo">{g.rotulo}</div>
-            {g.itens.map((c) => (
-              <div key={c.id} className={"conv-item" + (c.id === selecionada ? " conv-item-on" : "")}>
+            {g.itens.map((c) => {
+              /* v3.130: a lista mostra o estado da conversa — anel azul enquanto executa
+                 (respondendo… / executando tarefa… · N na fila) e selo verde com a contagem
+                 de respostas novas até o dono abrir. Na conversa aberta na tela, nunca. */
+              const novas = c.id === selecionada ? 0 : Number(c.novas ?? 0);
+              const status = c.status ?? null;
+              const fila = Number(c.fila ?? 0);
+              return (
+              <div key={c.id} className={"conv-item" + (c.id === selecionada ? " conv-item-on" : "") + (novas > 0 ? " conv-item-nova" : "")}>
                 {editando === c.id ? (
                   <input
                     className="conv-renomear"
@@ -202,12 +229,28 @@ export function Conversas({ tenant, operador, memoria, selecionada, recarga, onS
                   >
                     <span className="conv-item-titulo">{c.titulo}</span>
                     <span className="conv-item-previa">{c.previa || "—"}</span>
-                    <span className="conv-item-meta">
-                      {c.mensagens} mensagen{c.mensagens === 1 ? "" : "s"} · {quandoCurto(c.atualizado_em)}
-                      {c.compactado_ate ? " · compactada" : ""}
-                    </span>
+                    {status ? (
+                      <span className="conv-item-meta conv-rodando">
+                        <span className="conv-anel" aria-hidden="true" />
+                        {status === "respondendo" ? "respondendo…" : `executando tarefa…${fila > 0 ? ` · ${fila} na fila` : ""}`}
+                      </span>
+                    ) : novas > 0 ? (
+                      <span className="conv-item-meta">
+                        {novas} mensage{novas === 1 ? "m" : "ns"} nova{novas === 1 ? "" : "s"} · {quandoCurto(c.atualizado_em)}
+                      </span>
+                    ) : (
+                      <span className="conv-item-meta">
+                        {c.mensagens} mensagen{c.mensagens === 1 ? "" : "s"} · {quandoCurto(c.atualizado_em)}
+                        {c.compactado_ate ? " · compactada" : ""}
+                      </span>
+                    )}
                   </button>
                 )}
+                {novas > 0 && editando !== c.id ? (
+                  <div className="conv-lado">
+                    <span className="conv-selo" title={`${novas} resposta${novas === 1 ? "" : "s"} nova${novas === 1 ? "" : "s"}`}>{novas}</span>
+                  </div>
+                ) : (
                 <button
                   className="conv-item-menu"
                   aria-label={`ações de ${c.titulo}`}
@@ -216,6 +259,7 @@ export function Conversas({ tenant, operador, memoria, selecionada, recarga, onS
                 >
                   ⋯
                 </button>
+                )}
                 {menu === c.id && (
                   <div className="conv-menu" role="menu">
                     <button
@@ -234,7 +278,8 @@ export function Conversas({ tenant, operador, memoria, selecionada, recarga, onS
                   </div>
                 )}
               </div>
-            ))}
+              );
+            })}
           </div>
         ))}
       </div>

@@ -388,7 +388,7 @@ export default function App() {
           setPendenteEndereco(null);
           return;
         }
-        const ok = await abrirConversa(id, { tenant: tenantArg, limit: 1 })
+        const ok = await abrirConversa(id, { tenant: tenantArg, limit: 1, marcarLida: true })
           .then((r) => String(r.conversa.memoria ?? "") === String(t.memoria ?? ""))
           .catch(() => false);
         if (!vivo) return;
