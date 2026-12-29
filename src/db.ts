@@ -206,6 +206,11 @@ export async function initDb(dim: number): Promise<void> {
   /* v3.127 (T089): nome curto da tarefa (3–5 palavras, dado pelo modelo na mesma chamada do
      `delegar`) — é o que o cartão mostra em "Em execução · <nome>". NULL = cartão corta o pedido. */
   await q(`ALTER TABLE chat_tarefas ADD COLUMN IF NOT EXISTS nome TEXT`);
+  /* v3.129.0 — o texto do fecho mora na tarefa (e não só na mensagem publicada): o grupo de
+     anúncio segura os textos até a última tarefa terminar e publica UMA mensagem só; a voz lê
+     o texto/resumo de cada tarefa daqui, mesmo quando ela não teve mensagem própria. */
+  await q(`ALTER TABLE chat_tarefas ADD COLUMN IF NOT EXISTS texto_fecho TEXT`);
+  await q(`ALTER TABLE chat_tarefas ADD COLUMN IF NOT EXISTS resumo_voz_fecho TEXT`);
   await q(`UPDATE chat_tarefas SET terminado_em = atualizado_em
     WHERE terminado_em IS NULL AND status NOT IN ('rodando', 'na_fila')`);
 

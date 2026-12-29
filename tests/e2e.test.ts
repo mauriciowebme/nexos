@@ -11278,6 +11278,220 @@ await bloco(t, "v3.6: máquinas por usuário — hub WS, pareamento, run, escopo
     f.fechar(blocoV31210);
   });
 
+  const blocoV3129 = "v3.129.0: delegação certa (aviso de pedido repetido, nome no fecho) e grupo do anúncio no TEXTO (uma mensagem só)";
+  await bloco(t, blocoV3129, async () => {
+    const f = fiscal();
+    const container = process.env.CONTAINER ?? "";
+    const db = process.env.DBCONTAINER ?? container.replace("-api-", "-db-");
+    const porta = 9972;
+    const endereco = `http://127.0.0.1:${porta}`;
+    const conta = `chat129-${randomBytes(4).toString("hex")}`;
+    const provedor = "suite-v3129";
+    const memoria = "suite-v3129";
+    const INSTR_AMAC = "Pesquisar na internet informações confiáveis sobre o período de amaciamento do motor da moto XYZ — pesquisa demorada";
+    const INSTR_AMAC_ERRADA = "Pesquisar na internet informações confiáveis sobre o período de amaciamento do motor da Royal moto XYZ — pesquisa demorada";
+    const INSTR_ACESS = "Pesquisar na internet se os acessórios comprados para o modelo 2025 servem no modelo 2027";
+    const resumoJunto = "Juntei as duas: a pesquisa do vento e o gráfico que saiu dela.";
+    const codigo = String.raw`
+      const http = require("node:http");
+      const pedidos = [];
+      const json = (res, dado) => { res.setHeader("content-type", "application/json"); res.end(JSON.stringify(dado)); };
+      const responder = (res, content, tool_calls) => json(res, { choices: [{ message: { role: "assistant", content, tool_calls } }] });
+      const chamar = (res, args) => responder(res, "", [{ id: "c" + pedidos.length, type: "function", function: { name: "delegar", arguments: JSON.stringify(args) } }]);
+      http.createServer(async (req, res) => {
+        const url = new URL(req.url, "http://localhost");
+        if (url.pathname === "/estado") return json(res, { pedidos });
+        let corpo = "";
+        for await (const parte of req) corpo += parte;
+        const j = JSON.parse(corpo || "{}");
+        const mensagens = j.messages || [];
+        const nomes = (j.tools || []).map(t => t.function.name);
+        const sistema = String(mensagens[0] && mensagens[0].content || "");
+        const ult = String((mensagens.filter(m => m.role === "user").at(-1) || {}).content || "");
+        /* v3.129.0: a decisão da ENTRADA agora recebe também a fala da pessoa (pedido) */
+        if (sistema.startsWith("Chegou um pedido novo para você delegar")) {
+          const d = JSON.parse(ult.replace("DECISAO_GRUPO ", ""));
+          const todas = d.outras.map((_, i) => i + 1);
+          const junta = /tudo junto/i.test(String(d.pedido || "")) ? todas : /gráfico/i.test(d.nova) ? [1] : [];
+          pedidos.push({ tipo: "grupo", nova: d.nova, pedido: d.pedido || null, outras: d.outras.length, respondeu: junta });
+          return responder(res, JSON.stringify({ juntar_com: junta }));
+        }
+        if (sistema.startsWith("Você é o assistente principal")) {
+          const d = JSON.parse(ult);
+          const texto = [...d.feitos, ...d.pendentes].map(x => x.pedido).join(" | ").toLowerCase();
+          const juntar = /gráfico/.test(texto);
+          pedidos.push({ tipo: "decisao", juntou: juntar, feitos: d.feitos.length, pendentes: d.pendentes.length });
+          return responder(res, JSON.stringify(juntar ? { juntar: true, resumo: ${JSON.stringify(resumoJunto)} } : { juntar: false }));
+        }
+        if (sistema.startsWith("Dê o fecho para ser falado em voz alta")) return responder(res, "Fecho: resumo curto da entrega.");
+        if (/^A tarefa [0-9a-f-]{36}/.test(ult)) {
+          const ferramenta = [...mensagens].reverse().find(m => m.role === "tool");
+          pedidos.push({ tipo: "fecho", texto: ult, ferramenta: ferramenta ? String(ferramenta.content).slice(0, 500) : "" });
+          return responder(res, ult.includes("entrou na fila") ? ${JSON.stringify(ACK_FILA)} : ${JSON.stringify(ACK_RODANDO)});
+        }
+        if (nomes.includes("delegar")) {
+          const ferramentas = mensagens.filter(m => m.role === "tool");
+          const aviso = ferramentas.map(m => String(m.content)).find(c => c.startsWith("Já existe uma tarefa aberta"));
+          if (aviso) pedidos.push({ tipo: "guarda", aviso: aviso.slice(0, 400) });
+          if (/acessórios/i.test(ult)) {
+            /* o defeito da conversa 56: na 2ª pergunta o modelo repete o pedido ANTERIOR; a guarda
+               barra e devolve o aviso — na próxima chamada ele delega o pedido CERTO */
+            if (!aviso) return chamar(res, { instrucao: ${JSON.stringify(INSTR_AMAC_ERRADA)}, nome: "Amaciamento XYZ" });
+            return chamar(res, { instrucao: ${JSON.stringify(INSTR_ACESS)}, nome: "Acessórios 2025 x 2027" });
+          }
+          if (/amaciamento/i.test(ult)) return chamar(res, { instrucao: ${JSON.stringify(INSTR_AMAC)}, nome: "Amaciamento XYZ" });
+          if (/^Pesquisa lenta/i.test(ult)) return chamar(res, { instrucao: ult, nome: "Pesquisa de vento" });
+          if (/^Gráfico demorado/i.test(ult)) return chamar(res, { instrucao: ult, nome: "Gráfico do vento" });
+          if (/^Avulsa lenta/i.test(ult)) return chamar(res, { instrucao: ult, nome: "Assunto A" });
+          if (/^Avulsa B/i.test(ult)) return chamar(res, { instrucao: ult, nome: "Assunto B" });
+          if (/tudo junto/i.test(ult)) return chamar(res, { instrucao: "Pesquisar o preço do capacete", nome: "Preço do capacete" });
+        }
+        pedidos.push({ tipo: "subagente", pedido: ult });
+        const pausa = /lent[oa]/i.test(ult) || /demor/i.test(ult) ? 4000 : 0;
+        if (pausa) { setTimeout(() => responder(res, "Resposta completa: " + ult), pausa); return; }
+        return responder(res, "Resposta completa: " + ult);
+      }).listen(${porta}, "127.0.0.1");
+      setTimeout(() => process.exit(0), 240000);
+    `;
+    const psql = (sql: string) => execFileSync("docker", [
+      "exec", db, "sh", "-c", 'psql -v ON_ERROR_STOP=1 -U "$POSTGRES_USER" -d "$POSTGRES_DB" -tAc "$1"', "sh", sql,
+    ], { encoding: "utf8" }).trim();
+    const noFalso = (caminho: string) => JSON.parse(execFileSync("docker", [
+      "exec", container, "node", "-e",
+      "fetch(process.argv[1]).then(r=>r.text()).then(t=>process.stdout.write(t)).catch(e=>{console.error(e);process.exitCode=1;})",
+      endereco + caminho,
+    ], { encoding: "utf8", timeout: 5000 }));
+    type PedidoV3129 = { tipo: string; nova?: string; pedido?: string | null; outras?: number; respondeu?: number[]; juntou?: boolean;
+      feitos?: number; pendentes?: number; texto?: string; ferramenta?: string; aviso?: string };
+    const lerPedidos = () => noFalso("/estado").pedidos as PedidoV3129[];
+    const dormir = (ms: number) => new Promise((r) => setTimeout(r, ms));
+    const esperar = async <T>(ler: () => T, pronto: (v: T) => boolean, teto = 25_000) => {
+      const prazo = Date.now() + teto;
+      let v = ler();
+      while (!pronto(v) && Date.now() < prazo) { await dormir(150); v = ler(); }
+      return v;
+    };
+    let chave = "";
+    const enviar = (pergunta: string, conversa_id = 0) => call("POST", "/chat", {
+      key: chave, corpo: { pergunta, memoria, provedor, conversa_id },
+    });
+    type TarefaLinha = { id: string; status: string; nome: string; pergunta: string };
+    const tarefas = (id: number): TarefaLinha[] => JSON.parse(psql(`SELECT COALESCE(json_agg(row_to_json(x))::text,'[]') FROM (
+      SELECT id, status, COALESCE(nome,'') AS nome, COALESCE(pergunta,'') AS pergunta FROM chat_tarefas
+      WHERE tenant='${conta}' AND conversa_id=${id} AND tipo='subagente' ORDER BY ordem, id) x`));
+    type FechoLinha = { tarefa_subagente_id: string; texto: string };
+    const fechos = (id: number): FechoLinha[] => JSON.parse(psql(`SELECT COALESCE(json_agg(row_to_json(x))::text,'[]') FROM (
+      SELECT tarefa_subagente_id, texto FROM chat_mensagens
+      WHERE tenant='${conta}' AND conversa_id=${id} AND papel='assistant' AND tarefa_subagente_id IS NOT NULL ORDER BY id) x`));
+    const gruposConv = (id: number) => Object.fromEntries(psql(`SELECT COALESCE(string_agg(id||':'||COALESCE(grupo_fecho::text,'-'), ',' ORDER BY ordem, id), '')
+      FROM chat_tarefas WHERE tenant='${conta}' AND conversa_id=${id} AND tipo='subagente'`)
+      .split(",").filter(Boolean).map((p) => p.split(":")));
+
+    const subiu = Boolean(container && db && subirFalso(codigo, porta));
+    f.check("v3.129.0 provedor falso no ar com banco de teste configurado", subiu, { porta, container, db });
+    if (!subiu) return f.fechar(blocoV3129);
+
+    try {
+      const criada = await call("POST", "/usuarios", { key: OPKEY, corpo: { nome: conta, papel: "usuario" } });
+      chave = String(criada.json?.chave ?? "");
+      f.check("v3.129.0 conta isolada criada", criada.status === 201 && Boolean(chave), criada.status);
+      if (!chave) return f.fechar(blocoV3129);
+      psql(`INSERT INTO provider_config (escopo, base_url, modelo, max_rodadas, memoria_turnos, ferramentas_internas)
+        VALUES ('${conta}', '', '', 5, 0, true)`);
+      psql(`INSERT INTO provedores (escopo, nome, tipo, base_url, modelo, mcp_interno, ativo, contexto_tokens)
+        VALUES ('${conta}', '${provedor}', 'openai', '${endereco}/v1', 'v3129-falso', true, true, 32768)`);
+      const gaveta = await call("POST", "/gavetas", { key: chave, corpo: { memoria } });
+      f.check("v3.129.0 gaveta de teste criada", gaveta.status === 201, gaveta.texto);
+
+      /* ---- G: pedido repetido — a guarda devolve o aviso e o modelo delega o pedido CERTO ---- */
+      const g1 = await enviar("Quero saber do amaciamento do motor da moto XYZ");
+      const convG = Number(g1.json?.conversa_id);
+      const idG1 = String(g1.json?.tarefa_id ?? "");
+      const g2 = await enviar("E os acessórios de 2025 servem na 2027?", convG);
+      const idG2 = String(g2.json?.tarefa_id ?? "");
+      f.check("v3.129.0 G: o 1º pedido delegou e o 2º turno devolveu uma tarefa", Boolean(convG) && UUID.test(idG1) && UUID.test(idG2), { convG, idG1, idG2 });
+      const guarda = await esperar<PedidoV3129 | undefined>(() => lerPedidos().find((p) => p.tipo === "guarda"), (v) => Boolean(v));
+      f.check("v3.129.0 G: o delegar repetido foi barrado com o aviso (o pedido anterior já está aberto)",
+        Boolean(guarda) && /Já existe uma tarefa aberta/.test(guarda?.aviso ?? "") && (guarda?.aviso ?? "").includes(idG1), guarda);
+      const tarG = await esperar(() => tarefas(convG), (r) => r.length >= 2);
+      f.check("v3.129.0 G: a conversa tem 2 tarefas (o repetido não entrou na fila)",
+        tarG.length === 2 && tarG[0]?.pergunta === INSTR_AMAC && tarG[1]?.pergunta === INSTR_ACESS && tarG[1]?.nome === "Acessórios 2025 x 2027",
+        tarG.map((x) => `${x.nome}|${x.status}|${x.pergunta.slice(0, 60)}`));
+      const fechoNome = await esperar<PedidoV3129 | undefined>(() => lerPedidos().filter((p) => p.tipo === "fecho").find((p) => (p.texto ?? "").includes('("Acessórios 2025 x 2027")')), (v) => Boolean(v));
+      f.check("v3.129.0 G: o recado do fecho vai com o nome da tarefa e pede para dizê-lo à pessoa",
+        Boolean(fechoNome) && (fechoNome?.texto ?? "").includes("diga-o do jeito que a pessoa vê no cartão"), fechoNome?.texto?.slice(0, 240));
+
+      /* ---- T: grupo no TEXTO — as duas do mesmo trabalho saem numa mensagem só, quando a última termina ---- */
+      const t1 = await enviar("Pesquisa lenta sobre o vento");
+      const convT = Number(t1.json?.conversa_id);
+      const idT1 = String(t1.json?.tarefa_id ?? "");
+      const t2 = await enviar("Gráfico demorado da pesquisa de vento", convT);
+      const idT2 = String(t2.json?.tarefa_id ?? "");
+      const gT = await esperar(() => gruposConv(convT), (g) => Boolean(g[idT1]) && g[idT1] === g[idT2] && g[idT1] !== "-");
+      f.check("v3.129.0 T: as duas ficaram no mesmo grupo (mesmo anúncio)", Boolean(gT[idT1]) && gT[idT1] === gT[idT2] && gT[idT1] !== "-", gT);
+      await esperar(() => tarefas(convT), (r) => r.some((x) => x.id === idT1 && x.status === "terminou") && r.some((x) => x.id === idT2 && x.status === "rodando"));
+      f.check("v3.129.0 T: com o grupo ainda aberto NADA foi publicado no texto (0 mensagem de fecho)", fechos(convT).length === 0, fechos(convT));
+      await esperar(() => tarefas(convT), (r) => r.some((x) => x.id === idT2 && x.status === "terminou"));
+      const mT = fechos(convT);
+      f.check("v3.129.0 T: quando a última termina sai UMA mensagem só, com os dois resultados e os nomes",
+        mT.length === 1 && mT[0].tarefa_subagente_id === idT2 &&
+        mT[0].texto.includes("**Pesquisa de vento**") && mT[0].texto.includes("**Gráfico do vento**") &&
+        mT[0].texto.includes("Resposta completa: Pesquisa lenta sobre o vento") &&
+        mT[0].texto.includes("Resposta completa: Gráfico demorado da pesquisa de vento"), mT.map((m) => m.texto.slice(0, 300)));
+      const fT = await aguardarFecho(chave, convT);
+      f.check("v3.129.0 T: a voz continua com os dois textos (lidos da tarefa) e com o anúncio juntado",
+        fT.status === 200 && fT.json?.estado === "pronto" && fT.json?.juntou === true &&
+        Array.isArray(fT.json?.ids) && (fT.json.ids as string[]).length === 2 && fT.json?.texto === resumoJunto, fT.json);
+      const fTdep = await consultarFecho(chave, convT, idT2);
+      f.check("v3.129.0 T: depois do anúncio juntado o cursor passa pelas duas", fTdep.status === 200 && !fTdep.json?.tarefa_id, fTdep.json);
+
+      /* ---- J: "me entregue tudo junto" — a fala da pessoa vai para a decisão de entrada e agrupa todas ---- */
+      const j1 = await enviar("Avulsa lenta A");
+      const convJ = Number(j1.json?.conversa_id);
+      const idJ1 = String(j1.json?.tarefa_id ?? "");
+      const j2 = await enviar("Avulsa B demorada", convJ);
+      const idJ2 = String(j2.json?.tarefa_id ?? "");
+      const j3 = await enviar("me entregue tudo junto por favor, e veja também o preço do capacete", convJ);
+      const idJ3 = String(j3.json?.tarefa_id ?? "");
+      f.check("v3.129.0 J: as três tarefas foram criadas", UUID.test(idJ1) && UUID.test(idJ2) && UUID.test(idJ3), { idJ1, idJ2, idJ3 });
+      const gJ = await esperar(() => gruposConv(convJ), (g) => Boolean(g[idJ1] && g[idJ2] && g[idJ3] && g[idJ1] === g[idJ2] && g[idJ2] === g[idJ3] && g[idJ1] !== "-"));
+      f.check("v3.129.0 J: \"tudo junto\" agrupou as três (mesmo grupo_fecho)",
+        Boolean(gJ[idJ1]) && gJ[idJ1] === gJ[idJ2] && gJ[idJ2] === gJ[idJ3] && gJ[idJ1] !== "-", gJ);
+      const grupoJ = lerPedidos().filter((p) => p.tipo === "grupo").find((p) => (p.pedido ?? "").includes("tudo junto"));
+      f.check("v3.129.0 J: a decisão de entrada recebeu a fala da pessoa (pedido) e devolveu as duas abertas",
+        Boolean(grupoJ) && grupoJ?.outras === 2 && Array.isArray(grupoJ?.respondeu) && grupoJ?.respondeu?.join(",") === "1,2", grupoJ);
+      const fechoJ3 = await esperar(() => lerPedidos().filter((p) => p.tipo === "fecho" && (p.ferramenta ?? "").includes("mesmo anúncio")), (v) => v.length > 0);
+      f.check("v3.129.0 J: o retorno da delegação disse que vai sair no mesmo anúncio", fechoJ3.length > 0, fechoJ3.map((x) => x.ferramenta?.slice(0, 160)));
+      await esperar(() => tarefas(convJ), (r) => r.length === 3 && r.every((x) => x.status === "terminou"), 40_000);
+      const mJ = fechos(convJ);
+      f.check("v3.129.0 J: as três saíram numa mensagem só, com os três resultados e nomes",
+        mJ.length === 1 && mJ[0].tarefa_subagente_id === idJ3 && mJ[0].texto.includes("**Assunto A**") &&
+        mJ[0].texto.includes("**Assunto B**") && mJ[0].texto.includes("**Preço do capacete**") &&
+        mJ[0].texto.includes("Resposta completa: Pesquisar o preço do capacete"), mJ.map((m) => m.texto.slice(0, 300)));
+      const fJ = await consultarFecho(chave, convJ);
+      f.check("v3.129.0 J: a voz lê o texto da tarefa mesmo sem mensagem própria (não vira falha de publicação)",
+        fJ.status === 200 && fJ.json?.estado === "pronto" && fJ.json?.tarefa_id === idJ1 && fJ.json?.texto === "Fecho: resumo curto da entrega.", fJ.json);
+      const fJ2 = await consultarFecho(chave, convJ, idJ1);
+      f.check("v3.129.0 J: avança para a 2ª (também com o texto dela)",
+        fJ2.status === 200 && fJ2.json?.tarefa_id === idJ2 && fJ2.json?.texto === "Fecho: resumo curto da entrega.", fJ2.json);
+      const fJ3 = await consultarFecho(chave, convJ, idJ2);
+      f.check("v3.129.0 J: e para a 3ª",
+        fJ3.status === 200 && fJ3.json?.tarefa_id === idJ3 && fJ3.json?.texto === "Fecho: resumo curto da entrega.", fJ3.json);
+    } finally {
+      if (chave) await call("DELETE", `/usuarios/${conta}`, { key: OPKEY });
+      psql(`DELETE FROM chat_mensagens WHERE tenant='${conta}';
+        DELETE FROM chat_tarefas WHERE tenant='${conta}';
+        DELETE FROM conversas WHERE tenant='${conta}';
+        DELETE FROM gavetas WHERE tenant='${conta}';
+        DELETE FROM provider_config WHERE escopo='${conta}';
+        DELETE FROM provedores WHERE escopo='${conta}'`);
+      try {
+        execFileSync("docker", ["exec", container, "sh", "-c", pkill(porta)], { stdio: "ignore" });
+      } catch { /* falso já expirado */ }
+    }
+    f.fechar(blocoV3129);
+  });
+
   const blocoV3125 = "v3.125: descoberta de ferramentas e guarda de recusa";
   await bloco(t, blocoV3125, async () => {
     const f = fiscal();

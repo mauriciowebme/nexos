@@ -332,14 +332,40 @@ type ResultadoGestaoSubagente = { ok: boolean; texto: string };
 export async function tarefasAbertas(
   tenant: string,
   conversaId: number,
-): Promise<{ id: string; status: string; instrucao: string }[]> {
-  const { rows } = await q<{ id: string; status: string; instrucao: string }>(
-    `SELECT id, status, pergunta AS instrucao FROM chat_tarefas
+): Promise<{ id: string; status: string; instrucao: string; nome: string | null }[]> {
+  const { rows } = await q<{ id: string; status: string; instrucao: string; nome: string | null }>(
+    `SELECT id, status, pergunta AS instrucao, nome FROM chat_tarefas
      WHERE tenant = $1 AND conversa_id = $2 AND tipo = 'subagente' AND status IN ('rodando', 'na_fila')
      ORDER BY ordem, id`,
     [tenant, conversaId],
   );
   return rows;
+}
+
+/** v3.129.0 — o modelo repetiu o pedido ANTERIOR ao delegar (copiou a instrução de uma tarefa
+ *  ainda aberta) em vez do pedido novo da pessoa. Compara sem acento e sem pontuação: igual,
+ *  mesmo começo de 60 caracteres, ou 75% dos pares de letras em comum (Dice).
+ *  É só um aviso ao modelo — quem decide se a tarefa entra é a chamada seguinte dele. */
+export function instrucaoRepetida(nova: string, aberta: string): boolean {
+  const limpar = (s: string) =>
+    s.toLowerCase().normalize("NFD").replace(/[\u0300-\u036f]/g, "").replace(/[^a-z0-9]+/g, " ").trim();
+  const a = limpar(nova);
+  const b = limpar(aberta);
+  if (!a || !b) return false;
+  if (a === b) return true;
+  const menor = Math.min(a.length, b.length);
+  if (menor >= 60 && a.slice(0, 60) === b.slice(0, 60)) return true;
+  if (menor < 40) return false;
+  const pares = (s: string) => {
+    const set = new Set<string>();
+    for (let i = 0; i < s.length - 1; i++) set.add(s.slice(i, i + 2));
+    return set;
+  };
+  const pa = pares(a);
+  const pb = pares(b);
+  let comuns = 0;
+  for (const p of pa) if (pb.has(p)) comuns++;
+  return (2 * comuns) / (pa.size + pb.size) >= 0.75;
 }
 
 export function cancelarSubagente(tenant: string, conversaId: number, alvo: unknown = {}) {
@@ -648,6 +674,15 @@ function textoDoFecho(resultado: ResultadoSubagente, resumo: string): string {
   return entrega ? `${base}\n\n${entrega}` : base;
 }
 
+/** v3.129.0 — o texto de UM fecho para o grupo do anúncio: uma tarefa só devolve o texto
+ *  dela mesma; duas ou mais saem com o nome de cada uma por cima, separadas por uma linha. */
+function textoDoGrupo(membros: { nome: string | null; texto: string }[]): string {
+  if (membros.length === 1) return membros[0].texto;
+  return membros
+    .map((m, i) => `**${(m.nome ?? "").trim() || `Tarefa ${i + 1}`}**\n\n${m.texto}`)
+    .join("\n\n---\n\n");
+}
+
 async function fecharSubagente(
   tarefa: SubagenteSalva,
   resultado: ResultadoSubagente,
@@ -672,14 +707,34 @@ async function registrarFechoSubagente(
 ): Promise<boolean> {
   const detalhes = resultado.detalhes;
   const ferramentas = JSON.stringify(detalhes?.ferramentas ?? []);
-  const r = await c.query(
+  const r = await c.query<{ grupo: string | null }>(
     `UPDATE chat_tarefas SET status = $2, parcial = $3, aviso = $4, atualizado_em = now(),
-       terminado_em = clock_timestamp(), ferramentas = $8::jsonb
-     WHERE id = $1 AND tenant = $5 AND conversa_id = $6 AND tipo = 'subagente' AND status = $7`,
-    [tarefa.id, resultado.status, resultado.resposta, resultado.aviso, tarefa.tenant, tarefa.conversaId, estadoAnterior, ferramentas],
+       terminado_em = clock_timestamp(), ferramentas = $8::jsonb,
+       texto_fecho = COALESCE($9, texto_fecho), resumo_voz_fecho = COALESCE($10, resumo_voz_fecho)
+     WHERE id = $1 AND tenant = $5 AND conversa_id = $6 AND tipo = 'subagente' AND status = $7
+     RETURNING grupo_fecho::text AS grupo`,
+    [tarefa.id, resultado.status, resultado.resposta, resultado.aviso, tarefa.tenant, tarefa.conversaId, estadoAnterior, ferramentas, texto, resumoVoz],
   );
   if (!r.rowCount) return false;
   if (texto !== null) {
+    /* v3.129.0 — grupo do anúncio no TEXTO: as tarefas do mesmo `grupo_fecho` seguram a
+       mensagem até a última terminar e então sai UMA só, com o resultado de cada uma.
+       Cancelamento sai na hora (é recado de gestão, não resultado) e tarefa sem grupo é
+       como sempre foi: cada uma publica o seu texto assim que termina. */
+    const grupo = r.rows[0]?.grupo ?? null;
+    const ehResultado = resultado.status === "terminou" || resultado.status === "falhou";
+    if (grupo && ehResultado) {
+      const { rows: [aberto] } = await c.query<{ n: number }>(
+        `SELECT count(*)::int AS n FROM chat_tarefas
+         WHERE tenant = $1 AND conversa_id = $2 AND tipo = 'subagente' AND grupo_fecho = $3
+           AND status IN ('rodando', 'na_fila')`,
+        [tarefa.tenant, tarefa.conversaId, grupo],
+      );
+      if (aberto && aberto.n > 0) return true;
+      const pendente = await resultadoDoGrupo(c, tarefa, grupo);
+      if (pendente) { texto = pendente.texto; tarefa = { ...tarefa, id: pendente.id }; }
+      resumoVoz = null;
+    }
     /* v3.109 — o fecho leva os detalhes da execução para o histórico.
        v3.113 (T087) — o texto é a resposta completa; o resumo curto (voz) vai em `resumo_voz`. */
     const custo = detalhes?.custo ? JSON.stringify({ ...detalhes.custo, ms: detalhes.ms }) : null;
@@ -703,8 +758,56 @@ async function registrarFechoSubagente(
     if (mensagem.rowCount) {
       await c.query(`UPDATE conversas SET atualizado_em = now() WHERE id = $1 AND tenant = $2`, [tarefa.conversaId, tarefa.tenant]);
     }
+    /* cancelar a última tarefa aberta de um grupo: o resultado das que já terminaram
+       estava segurado — publica agora, numa mensagem só. */
+    if (grupo && !ehResultado) {
+      const pendente = await resultadoDoGrupo(c, tarefa, grupo);
+      if (pendente) {
+        await c.query(
+          `INSERT INTO chat_mensagens (
+             tenant, conversa_id, turno_id, memoria, papel, texto, tarefa_subagente_id
+           ) VALUES ($1, $2, $3, $4, 'assistant', $5, $6)
+           ON CONFLICT (tarefa_subagente_id) WHERE tarefa_subagente_id IS NOT NULL DO NOTHING`,
+          [tarefa.tenant, tarefa.conversaId, tarefa.turnoId, tarefa.memoria, pendente.texto, pendente.id],
+        );
+        await c.query(`UPDATE conversas SET atualizado_em = now() WHERE id = $1 AND tenant = $2`, [tarefa.conversaId, tarefa.tenant]);
+      }
+    }
   }
   return true;
+}
+
+/** v3.129.0 — texto único do grupo do anúncio quando ele já fechou (nenhuma tarefa aberta).
+ *  Devolve null quando ainda há tarefa aberta, quando o resultado já foi publicado ou
+ *  quando o grupo não tem resultado nenhum (só cancelamentos). */
+async function resultadoDoGrupo(
+  c: PoolClient,
+  tarefa: { tenant: string; conversaId: number | string },
+  grupo: string,
+): Promise<{ id: string; texto: string } | null> {
+  const { rows: [aberto] } = await c.query<{ n: number }>(
+    `SELECT count(*)::int AS n FROM chat_tarefas
+     WHERE tenant = $1 AND conversa_id = $2 AND tipo = 'subagente' AND grupo_fecho = $3
+       AND status IN ('rodando', 'na_fila')`,
+    [tarefa.tenant, tarefa.conversaId, grupo],
+  );
+  if (aberto && aberto.n > 0) return null;
+  const { rows: [ja] } = await c.query(
+    `SELECT 1 FROM chat_mensagens m JOIN chat_tarefas t ON t.id = m.tarefa_subagente_id
+     WHERE m.tenant = $1 AND m.conversa_id = $2 AND t.grupo_fecho = $3
+       AND t.status IN ('terminou', 'falhou')`,
+    [tarefa.tenant, tarefa.conversaId, grupo],
+  );
+  if (ja) return null;
+  const { rows: membros } = await c.query<{ id: string; nome: string | null; texto: string }>(
+    `SELECT id, nome, texto_fecho AS texto FROM chat_tarefas
+     WHERE tenant = $1 AND conversa_id = $2 AND tipo = 'subagente' AND grupo_fecho = $3
+       AND status IN ('terminou', 'falhou') AND texto_fecho IS NOT NULL
+     ORDER BY ordem, id`,
+    [tarefa.tenant, tarefa.conversaId, grupo],
+  );
+  if (!membros.length) return null;
+  return { id: membros[membros.length - 1].id, texto: textoDoGrupo(membros) };
 }
 
 export async function consultarFechoVoz(
@@ -735,7 +838,8 @@ export async function consultarFechoVoz(
        WHERE id = $3 AND tenant = $2 AND conversa_id = $1 AND tipo = 'subagente'
      )
      SELECT t.id, t.status, t.pergunta AS instrucao,
-            COALESCE(NULLIF(m.resumo_voz, ''), m.texto) AS texto, t.provedor, t.modelo,
+            COALESCE(NULLIF(t.resumo_voz_fecho, ''), NULLIF(m.resumo_voz, ''), t.texto_fecho, m.texto) AS texto,
+            t.provedor, t.modelo,
             t.grupo_fecho AS grupo
      FROM chat_tarefas t
      LEFT JOIN chat_mensagens m
