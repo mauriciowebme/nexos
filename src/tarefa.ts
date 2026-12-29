@@ -332,14 +332,43 @@ type ResultadoGestaoSubagente = { ok: boolean; texto: string };
 export async function tarefasAbertas(
   tenant: string,
   conversaId: number,
-): Promise<{ id: string; status: string; instrucao: string; nome: string | null }[]> {
-  const { rows } = await q<{ id: string; status: string; instrucao: string; nome: string | null }>(
-    `SELECT id, status, pergunta AS instrucao, nome FROM chat_tarefas
+): Promise<{ id: string; status: string; instrucao: string; nome: string | null; grupo: string | null }[]> {
+  const { rows } = await q<{ id: string; status: string; instrucao: string; nome: string | null; grupo: string | null }>(
+    `SELECT id, status, pergunta AS instrucao, nome, grupo_fecho::text AS grupo FROM chat_tarefas
      WHERE tenant = $1 AND conversa_id = $2 AND tipo = 'subagente' AND status IN ('rodando', 'na_fila')
      ORDER BY ordem, id`,
     [tenant, conversaId],
   );
   return rows;
+}
+
+/** v3.129.0 — "me entregue tudo junto": a pessoa pediu entrega junta e o turno não delegou
+ *  nada (o modelo só respondeu "combinado"). Marca no mesmo grupo do anúncio as tarefas
+ *  ainda abertas da conversa — o texto do grupo sai numa mensagem só quando a última
+ *  terminar. Mesma regra de grupo do `criarSubagente`: quem já tem grupo adota o dele.
+ *  Devolve quantas tarefas ficaram no grupo. */
+export async function agruparTarefasAbertas(tenant: string, conversaId: number, ids: string[]): Promise<number> {
+  const alvos = ids.filter((x) => /^[0-9a-f]{8}-(?:[0-9a-f]{4}-){3}[0-9a-f]{12}$/i.test(x));
+  if (alvos.length < 2) return 0;
+  return tx(async (c) => {
+    const { rows } = await c.query<{ id: string; grupo: string | null }>(
+      `SELECT id, grupo_fecho::text AS grupo FROM chat_tarefas
+       WHERE tenant = $1 AND conversa_id = $2 AND tipo = 'subagente'
+         AND status IN ('rodando', 'na_fila') AND id = ANY($3::text[])`,
+      [tenant, conversaId, alvos],
+    );
+    if (rows.length < 2) return 0;
+    const antigos = rows.map((r) => r.grupo).filter((g): g is string => Boolean(g));
+    const grupo = antigos[0] ?? rows[0].id;
+    const r = await c.query(
+      `UPDATE chat_tarefas SET grupo_fecho = $4
+       WHERE tenant = $1 AND conversa_id = $2 AND tipo = 'subagente'
+         AND status IN ('rodando', 'na_fila')
+         AND (id = ANY($3::text[]) OR grupo_fecho::text = ANY($5::text[]))`,
+      [tenant, conversaId, rows.map((r) => r.id), grupo, antigos],
+    );
+    return r.rowCount ?? 0;
+  });
 }
 
 /** v3.129.0 — o modelo repetiu o pedido ANTERIOR ao delegar (copiou a instrução de uma tarefa

@@ -11316,6 +11316,12 @@ await bloco(t, "v3.6: máquinas por usuário — hub WS, pareamento, run, escopo
           pedidos.push({ tipo: "grupo", nova: d.nova, pedido: d.pedido || null, outras: d.outras.length, respondeu: junta });
           return responder(res, JSON.stringify({ juntar_com: junta }));
         }
+        if (sistema.startsWith("Você é o assistente principal desta conversa. A pessoa mandou uma mensagem")) {
+          const d = JSON.parse(ult);
+          const juntar = /tudo junto/i.test(String(d.pedido || ""));
+          pedidos.push({ tipo: "entrega", pedido: d.pedido || null, abertas: (d.abertas || []).length, juntou: juntar });
+          return responder(res, JSON.stringify({ juntar }));
+        }
         if (sistema.startsWith("Você é o assistente principal")) {
           const d = JSON.parse(ult);
           const texto = [...d.feitos, ...d.pendentes].map(x => x.pedido).join(" | ").toLowerCase();
@@ -11344,7 +11350,8 @@ await bloco(t, "v3.6: máquinas por usuário — hub WS, pareamento, run, escopo
           if (/^Gráfico demorado/i.test(ult)) return chamar(res, { instrucao: ult, nome: "Gráfico do vento" });
           if (/^Avulsa lenta/i.test(ult)) return chamar(res, { instrucao: ult, nome: "Assunto A" });
           if (/^Avulsa B/i.test(ult)) return chamar(res, { instrucao: ult, nome: "Assunto B" });
-          if (/tudo junto/i.test(ult)) return chamar(res, { instrucao: "Pesquisar o preço do capacete", nome: "Preço do capacete" });
+          if (/tudo junto/i.test(ult) && /capacete/.test(ult)) return chamar(res, { instrucao: "Pesquisar o preço do capacete", nome: "Preço do capacete" });
+          if (/tudo junto/i.test(ult)) return responder(res, "Combinado: entrego tudo junto assim que terminarem.");
         }
         pedidos.push({ tipo: "subagente", pedido: ult });
         const pausa = /lent[oa]/i.test(ult) || /demor/i.test(ult) ? 4000 : 0;
@@ -11362,7 +11369,7 @@ await bloco(t, "v3.6: máquinas por usuário — hub WS, pareamento, run, escopo
       endereco + caminho,
     ], { encoding: "utf8", timeout: 5000 }));
     type PedidoV3129 = { tipo: string; nova?: string; pedido?: string | null; outras?: number; respondeu?: number[]; juntou?: boolean;
-      feitos?: number; pendentes?: number; texto?: string; ferramenta?: string; aviso?: string };
+      feitos?: number; pendentes?: number; texto?: string; ferramenta?: string; aviso?: string; abertas?: number };
     const lerPedidos = () => noFalso("/estado").pedidos as PedidoV3129[];
     const dormir = (ms: number) => new Promise((r) => setTimeout(r, ms));
     const esperar = async <T>(ler: () => T, pronto: (v: T) => boolean, teto = 25_000) => {
@@ -11477,6 +11484,28 @@ await bloco(t, "v3.6: máquinas por usuário — hub WS, pareamento, run, escopo
       const fJ3 = await consultarFecho(chave, convJ, idJ2);
       f.check("v3.129.0 J: e para a 3ª",
         fJ3.status === 200 && fJ3.json?.tarefa_id === idJ3 && fJ3.json?.texto === "Fecho: resumo curto da entrega.", fJ3.json);
+
+      /* ---- D: "me entregue tudo junto" SEM delegação nova — o modelo só responde "combinado";
+         a decisão do turno agrupa as abertas e o texto sai numa mensagem só ---- */
+      const d1 = await enviar("Avulsa lenta X");
+      const convD = Number(d1.json?.conversa_id);
+      const idD1 = String(d1.json?.tarefa_id ?? "");
+      const d2 = await enviar("Avulsa B altamente demorada", convD);
+      const idD2 = String(d2.json?.tarefa_id ?? "");
+      const d3 = await enviar("me entregue tudo junto por favor", convD);
+      f.check("v3.129.0 D: a mensagem \"tudo junto\" não criou tarefa nova (só respondeu combinado)",
+        UUID.test(idD1) && UUID.test(idD2) && !d3.json?.tarefa_id, { idD1, idD2, tarefa: d3.json?.tarefa_id ?? null });
+      const gD = await esperar(() => gruposConv(convD), (g) => Boolean(g[idD1] && g[idD1] === g[idD2] && g[idD1] !== "-"));
+      f.check("v3.129.0 D: \"tudo junto\" sem delegação agrupou as abertas (mesmo grupo_fecho)",
+        Boolean(gD[idD1]) && gD[idD1] === gD[idD2] && gD[idD1] !== "-", gD);
+      const decD = lerPedidos().filter((p) => p.tipo === "entrega").find((p) => (p.pedido ?? "").includes("tudo junto"));
+      f.check("v3.129.0 D: a decisão recebeu a fala da pessoa e as 2 tarefas abertas",
+        Boolean(decD) && decD?.abertas === 2 && decD?.juntou === true, decD);
+      await esperar(() => tarefas(convD), (r) => r.length === 2 && r.every((x) => x.status === "terminou"), 40_000);
+      const mD = fechos(convD);
+      f.check("v3.129.0 D: as duas saíram numa mensagem só (nome + resultado)",
+        mD.length === 1 && mD[0].texto.includes("**Assunto A**") && mD[0].texto.includes("**Assunto B**") &&
+        mD[0].texto.includes("Resposta completa: Avulsa lenta X"), mD.map((m) => m.texto.slice(0, 240)));
     } finally {
       if (chave) await call("DELETE", `/usuarios/${conta}`, { key: OPKEY });
       psql(`DELETE FROM chat_mensagens WHERE tenant='${conta}';
