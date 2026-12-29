@@ -26,6 +26,12 @@ export type Conversa = {
   atualizado_em: string;
   mensagens: number;
   previa: string;
+  /** v3.130: respostas que chegaram depois do "li até aqui" desta conta */
+  novas: number;
+  /** v3.130: "respondendo" (turno de texto) | "executando" (tarefa de fundo) | null */
+  status: "respondendo" | "executando" | null;
+  /** v3.130: tarefas esperando a vez (o "· 2 na fila" da lista) */
+  fila: number;
 };
 
 const LIMITE_TITULO = 80;
@@ -78,10 +84,25 @@ export async function conversaDoTurno(
 const SELECAO = `
   SELECT c.id, c.memoria, c.titulo, c.arquivada, c.compactado_ate, c.criado_em, c.atualizado_em,
          (SELECT count(*) FROM chat_mensagens m WHERE m.conversa_id = c.id) AS mensagens,
-         (SELECT m.texto FROM chat_mensagens m WHERE m.conversa_id = c.id ORDER BY m.id DESC LIMIT 1) AS previa
+         (SELECT m.texto FROM chat_mensagens m WHERE m.conversa_id = c.id ORDER BY m.id DESC LIMIT 1) AS previa,
+         /* v3.130: selo verde da lista — respostas depois do "li até aqui" desta conta */
+         (SELECT count(*) FROM chat_mensagens m
+           WHERE m.conversa_id = c.id AND m.papel = 'assistant'
+             AND m.id > COALESCE(c.lida_ate, 0)) AS novas,
+         /* v3.130: anel da lista — o turno de texto está escrevendo? */
+         EXISTS (SELECT 1 FROM chat_tarefas t
+                  WHERE t.conversa_id = c.id AND t.tipo = 'chat'
+                    AND t.status IN ('rodando', 'na_fila')) AS respondendo,
+         (SELECT count(*) FROM chat_tarefas t
+           WHERE t.conversa_id = c.id AND t.tipo = 'subagente'
+             AND t.status = 'rodando') AS tarefas_rodando,
+         (SELECT count(*) FROM chat_tarefas t
+           WHERE t.conversa_id = c.id AND t.status = 'na_fila') AS tarefas_na_fila
     FROM conversas c`;
 
 function linha(r: any): Conversa {
+  const rodando = Number(r.tarefas_rodando ?? 0) > 0;
+  const fila = Number(r.tarefas_na_fila ?? 0);
   return {
     id: Number(r.id),
     titulo: String(r.titulo ?? "") || "nova conversa",
@@ -92,6 +113,9 @@ function linha(r: any): Conversa {
     atualizado_em: r.atualizado_em,
     mensagens: Number(r.mensagens ?? 0),
     previa: String(r.previa ?? "").replace(/\s+/g, " ").slice(0, 160),
+    novas: Number(r.novas ?? 0),
+    status: r.respondendo ? "respondendo" : rodando || fila > 0 ? "executando" : null,
+    fila,
   };
 }
 
@@ -126,13 +150,14 @@ export async function listarConversas(
 export async function verConversa(
   user: Usuario,
   id: number,
-  opts: { limite?: number; tenant?: string | null; incluirFechos?: boolean } = {},
+  opts: { limite?: number; tenant?: string | null; incluirFechos?: boolean; marcarLida?: boolean } = {},
 ) {
   const tenant = tenantFor(user, opts.tenant ?? null);
   const limite = Math.min(Math.max(Number(opts.limite ?? 200), 1), 500);
   const c = await q(`${SELECAO} WHERE c.id = $1 AND c.tenant = $2`, [id, tenant]);
   if (!c.rows.length) throw erro404("conversa não encontrada");
   const meta = linha(c.rows[0]);
+  if (opts.marcarLida) await marcarConversaLida(user, id, opts.tenant ?? null);
   // Leia a fila antes do histórico: um fecho publicado no intervalo ainda será acompanhado.
   /* v3.113 (T077): o cursor anda pela hora de CONCLUSÃO (`terminado_em`), não pela ordem da
      fila — mover um pedido reordena a fila, mas não muda a ordem em que os fechos saíram. */
@@ -196,6 +221,23 @@ export async function arquivarConversa(user: Usuario, id: number, arquivada: boo
   );
   if (!r.rows.length) throw erro404("conversa não encontrada");
   return { ok: true, id, arquivada: Boolean(arquivada) };
+}
+
+/** v3.130: "li até aqui" — a tela marca quando a conversa é aberta (e quando a resposta
+ *  termina com ela aberta). `lida_ate` guarda o id da última mensagem vista; o selo verde
+ *  da lista é a contagem de respostas depois disso (nunca volta atrás: GREATEST). */
+export async function marcarConversaLida(user: Usuario, id: number, tenantArg?: string | null) {
+  const tenant = tenantFor(user, tenantArg ?? null);
+  const r = await q(
+    `UPDATE conversas c
+        SET lida_ate = GREATEST(COALESCE(c.lida_ate, 0),
+                                COALESCE((SELECT max(m.id) FROM chat_mensagens m WHERE m.conversa_id = c.id), 0))
+      WHERE c.id = $1 AND c.tenant = $2
+      RETURNING c.lida_ate`,
+    [id, tenant],
+  );
+  if (!r.rows.length) throw erro404("conversa não encontrada");
+  return { ok: true, id, lida_ate: Number(r.rows[0].lida_ate ?? 0) };
 }
 
 /** o turno terminou: data sobe; se a conversa ainda não tinha título, ganha o da pergunta. */

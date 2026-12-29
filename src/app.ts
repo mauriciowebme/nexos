@@ -93,6 +93,7 @@ import {
   contarConversas,
   criarConversa,
   listarConversas,
+  marcarConversaLida,
   renomearConversa,
   verConversa,
 } from "./conversas";
@@ -1765,7 +1766,17 @@ function escopo(u: Usuario, req: { query?: unknown; body?: unknown }): Usuario {
     }
     return verConversa(u, id, {
       limite: s.limit ? Number(s.limit) : 200, tenant: s.tenant ?? null, incluirFechos,
+      /* v3.130: abrir a conversa marca "li até aqui" (o selo verde da lista some) */
+      marcarLida: s.lida === "1",
     });
+  });
+
+  /* v3.130: a resposta terminou com a conversa aberta na tela — a tela avisa que leu
+     (sem isso a própria conversa aberta ganharia selo verde até o próximo reload). */
+  app.post("/conversas/:id/lida", async (req) => {
+    const u = usuario(req);
+    const s = req.query as Record<string, string>;
+    return marcarConversaLida(u, idConversa(req), s.tenant ?? null);
   });
 
   app.patch("/conversas/:id", async (req) => {

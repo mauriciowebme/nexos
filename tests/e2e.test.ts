@@ -9524,6 +9524,92 @@ await bloco(t, "v3.6: máquinas por usuário — hub WS, pareamento, run, escopo
     f.fechar("v3.106");
   });
 
+  await bloco(t, "v3.130: lista de conversas mostra o anel (respondendo / executando) e o selo verde de nova até abrir", async () => {
+    const f = fiscal();
+    const CONTAINER = process.env.CONTAINER ?? "";
+    const GAV = `suite-v3130-${randomBytes(3).toString("hex")}`;
+    const sql = (q: string) =>
+      execFileSync("docker", ["exec", process.env.DBCONTAINER ?? CONTAINER.replace("-api-", "-db-"), "sh", "-c",
+        `psql -U "$POSTGRES_USER" -d "$POSTGRES_DB" -tAc "${q}"`], { encoding: "utf8" }).trim();
+
+    const criar = await call("POST", "/conversas", { key: TESTKEY, corpo: { memoria: GAV, titulo: "prova do status" } });
+    const id = Number(criar.json?.id);
+    f.check("v3.130 conversa criada na gaveta da prova", criar.status === 201 && id > 0, criar.texto.slice(0, 160));
+    const listar = async () => {
+      const r = await call("GET", `/conversas?memoria=${GAV}`, { key: TESTKEY });
+      return ((r.json?.conversas ?? []) as any[]).find((c) => Number(c.id) === id) ?? {};
+    };
+    const mensagem = (papel: string, texto: string) =>
+      sql(`INSERT INTO chat_mensagens (tenant, conversa_id, memoria, papel, texto) VALUES ('teste', ${id}, '${GAV}', '${papel}', '${texto}')`);
+    const tarefa = (nome: string, tipo: string, status: string) =>
+      sql(`INSERT INTO chat_tarefas (id, tenant, memoria, pergunta, status, tipo, conversa_id, criado_em, atualizado_em) VALUES ('${nome}-${id}', 'teste', '${GAV}', 'prova', '${status}', '${tipo}', ${id}, now(), now())`);
+
+    const parada = await listar();
+    f.check("v3.130 conversa nova nasce parada, sem selo e sem fila",
+      parada.status === null && Number(parada.novas) === 0 && Number(parada.fila) === 0, JSON.stringify(parada));
+
+    /* o selo verde conta só RESPOSTA depois do "li até aqui" — a pergunta do turno não é novidade */
+    mensagem("user", "pergunta da prova");
+    mensagem("assistant", "primeira resposta");
+    mensagem("assistant", "segunda resposta");
+    const comResposta = await listar();
+    f.check("v3.130 duas respostas depois do li-até-aqui = selo 2 (pergunta não conta)",
+      Number(comResposta.novas) === 2, JSON.stringify(comResposta));
+    f.check("v3.130 sem tarefa rodando, status null (a linha fica como hoje)", comResposta.status === null, JSON.stringify(comResposta));
+
+    /* tarefa de chat rodando = "respondendo…" (anel) */
+    tarefa("prova-chat", "chat", "rodando");
+    const respondendo = await listar();
+    f.check("v3.130 turno de texto rodando = status respondendo (anel)",
+      respondendo.status === "respondendo", JSON.stringify(respondendo));
+
+    /* tarefa de fundo rodando = "executando tarefa…", com fila contada */
+    sql(`UPDATE chat_tarefas SET tipo = 'subagente' WHERE id = 'prova-chat-${id}'`);
+    const executando = await listar();
+    f.check("v3.130 tarefa de fundo rodando = status executando (anel)",
+      executando.status === "executando" && Number(executando.fila) === 0, JSON.stringify(executando));
+
+    tarefa("prova-fila1", "subagente", "na_fila");
+    tarefa("prova-fila2", "subagente", "na_fila");
+    const comFila = await listar();
+    f.check("v3.130 duas tarefas esperando = fila 2 (o \"· 2 na fila\" da lista)",
+      comFila.status === "executando" && Number(comFila.fila) === 2, JSON.stringify(comFila));
+
+    /* abrir a conversa (lida=1) = "li até aqui": o selo some e o status continua (a tarefa segue rodando) */
+    const aberta = await call("GET", `/conversas/${id}?lida=1`, { key: TESTKEY });
+    f.check("v3.130 abrir com lida=1 responde a conversa", aberta.status === 200 && Number(aberta.json?.conversa?.id) === id, aberta.texto.slice(0, 160));
+    const depoisAbrir = await listar();
+    f.check("v3.130 abrir marca li-até-aqui: selo some (novas 0)", Number(depoisAbrir.novas) === 0, JSON.stringify(depoisAbrir));
+    f.check("v3.130 abrir NÃO apaga o anel: a tarefa segue rodando", depoisAbrir.status === "executando", JSON.stringify(depoisAbrir));
+
+    /* resposta que chega depois de abrir volta a acender o selo */
+    mensagem("assistant", "resposta nova depois de aberta");
+    const voltou = await listar();
+    f.check("v3.130 resposta que chega depois de aberta acende o selo (novas 1)",
+      Number(voltou.novas) === 1, JSON.stringify(voltou));
+
+    /* a rota da tela marca lida (a resposta terminou com a conversa aberta) */
+    const marcada = await call("POST", `/conversas/${id}/lida`, { key: TESTKEY, corpo: {} });
+    f.check("v3.130 POST /conversas/:id/lida responde 200 com o lida_ate",
+      marcada.status === 200 && Number(marcada.json?.lida_ate) > 0, marcada.texto.slice(0, 160));
+    const depoisMarcar = await listar();
+    f.check("v3.130 depois do POST /lida o selo some (novas 0)", Number(depoisMarcar.novas) === 0, JSON.stringify(depoisMarcar));
+    const repetida = await call("POST", `/conversas/${id}/lida`, { key: TESTKEY, corpo: {} });
+    f.check("v3.130 marcar duas vezes é idempotente e nunca volta atrás (lida_ate igual)",
+      repetida.status === 200 && Number(repetida.json?.lida_ate) === Number(marcada.json?.lida_ate),
+      `${repetida.texto.slice(0, 120)} × ${marcada.texto.slice(0, 120)}`);
+
+    /* conversa que não é minha: 404, sem estragar nada */
+    const inexistente = await call("POST", "/conversas/999999999/lida", { key: TESTKEY, corpo: {} });
+    f.check("v3.130 postar lida em conversa que não existe devolve 404", inexistente.status === 404, inexistente.texto.slice(0, 140));
+
+    /* faxina: apaga o que a prova criou (tarefas, mensagens) e arquiva a conversa */
+    sql(`DELETE FROM chat_tarefas WHERE conversa_id = ${id}`);
+    sql(`DELETE FROM chat_mensagens WHERE conversa_id = ${id}`);
+    await call("DELETE", `/conversas/${id}`, { key: TESTKEY });
+    f.fechar("v3.130");
+  });
+
   const blocoUnificado = "v3.109: texto e voz — mesmo agente, subagente e fila dos dois lados";
   await bloco(t, blocoUnificado, async () => {
     const f = fiscal();

@@ -274,6 +274,19 @@ export async function initProvider(): Promise<void> {
        atualizado_em TIMESTAMPTZ NOT NULL DEFAULT now())`,
   );
   await q(`ALTER TABLE chat_mensagens ADD COLUMN IF NOT EXISTS conversa_id BIGINT`);
+  /* v3.130: "li até aqui" da conversa (selo de resposta nova na lista). A coluna nasce com
+     backfill UMA vez: o que já existe entra todo lido — senão toda conversa antiga nasceria
+     com selo verde no primeiro boot. Depois disso `lida_ate` só cresce por marcarConversaLida. */
+  const temLidaAte = await q(
+    `SELECT 1 FROM information_schema.columns WHERE table_name = 'conversas' AND column_name = 'lida_ate'`,
+  );
+  if (!temLidaAte.rows.length) {
+    await q(`ALTER TABLE conversas ADD COLUMN IF NOT EXISTS lida_ate BIGINT NOT NULL DEFAULT 0`);
+    await q(
+      `UPDATE conversas c
+          SET lida_ate = COALESCE((SELECT max(m.id) FROM chat_mensagens m WHERE m.conversa_id = c.id), 0)`,
+    );
+  }
   await q(`ALTER TABLE chat_tarefas ADD COLUMN IF NOT EXISTS conversa_id BIGINT`);
   await q(`ALTER TABLE chat_tarefas ADD COLUMN IF NOT EXISTS rastro JSONB`);
   await q(`ALTER TABLE chat_mensagens ADD COLUMN IF NOT EXISTS turno_id UUID`);
