@@ -169,6 +169,9 @@ export async function initDb(dim: number): Promise<void> {
   /* v3.46: arquivos que a pessoa anexou no turno (id/nome/bytes) — a tarefa roda
      depois do request, então isso precisa morar na linha, não na memória */
   await q(`ALTER TABLE chat_tarefas ADD COLUMN IF NOT EXISTS anexos JSONB`);
+  /* v3.137: `conversa_id` já nasce aqui (o mesmo ALTER está em provider.ts) — a retomada no
+     boot (`retomarSubagentesInterrompidos`) roda antes do initProvider e filtra por ele. */
+  await q(`ALTER TABLE chat_tarefas ADD COLUMN IF NOT EXISTS conversa_id BIGINT`);
 
   /* v3.23: telas geradas sobrevivem ao reanexar (o card volta no `fim` da tarefa) */
   await q(`ALTER TABLE chat_tarefas ADD COLUMN IF NOT EXISTS telas JSONB`);
@@ -211,6 +214,11 @@ export async function initDb(dim: number): Promise<void> {
      o texto/resumo de cada tarefa daqui, mesmo quando ela não teve mensagem própria. */
   await q(`ALTER TABLE chat_tarefas ADD COLUMN IF NOT EXISTS texto_fecho TEXT`);
   await q(`ALTER TABLE chat_tarefas ADD COLUMN IF NOT EXISTS resumo_voz_fecho TEXT`);
+  /* v3.137 — RETOMADA do subagente interrompido pelo restart: `retrato` guarda o contexto do
+     turno (mensagens + contadores) gravado a cada rodada e apagado no fecho; `retomadas` conta
+     quantas vezes o boot já devolveu esta tarefa para a fila (teto em `MAX_RETOMADAS`). */
+  await q(`ALTER TABLE chat_tarefas ADD COLUMN IF NOT EXISTS retrato JSONB`);
+  await q(`ALTER TABLE chat_tarefas ADD COLUMN IF NOT EXISTS retomadas INT NOT NULL DEFAULT 0`);
   await q(`UPDATE chat_tarefas SET terminado_em = atualizado_em
     WHERE terminado_em IS NULL AND status NOT IN ('rodando', 'na_fila')`);
 
@@ -234,11 +242,14 @@ export async function initDb(dim: number): Promise<void> {
 
 export { n };
 
-/** Boot: processo reiniciou = tarefa rodando virou falha; terminadas antigas saem. */
+/** Boot: processo reiniciou = tarefa rodando virou falha; terminadas antigas saem.
+ *  v3.137: o subagente interrompido COM retrato já voltou para a fila antes desta função
+ *  (`retomarSubagentesInterrompidos`, em tarefa.ts) — aqui o retrato é descartado. */
 export async function limparTarefas(): Promise<void> {
   await q(`UPDATE chat_tarefas SET status = 'falhou', aviso = 'processo reiniciou',
     terminado_em = clock_timestamp(),
-    atualizado_em = CASE WHEN tipo = 'subagente' THEN now() ELSE atualizado_em END
+    atualizado_em = CASE WHEN tipo = 'subagente' THEN now() ELSE atualizado_em END,
+    retrato = NULL
     WHERE status = 'rodando'`);
   await q(`DELETE FROM chat_tarefas WHERE status NOT IN ('rodando', 'na_fila')
     AND atualizado_em < now() - interval '10 minutes'`);

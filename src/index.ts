@@ -21,7 +21,7 @@ import { initMetricas } from "./dashboard";
 import { anexarHubMaquinas, initMaquinas } from "./maquinas";
 import { aquecerMetadadosCliente } from "./cliente_binario";
 import { initMcpAcesso } from "./mcp_acesso";
-import { retomarFilaSubagentes } from "./tarefa";
+import { retomarFilaSubagentes, retomarSubagentesInterrompidos } from "./tarefa";
 
 let filho: ChildProcess | null = null;
 let encerrando = false;
@@ -80,11 +80,14 @@ async function main(): Promise<void> {
     throw new Error("dimensao do embedding desconhecida (embedder fora) — abortando boot");
   }
   await initDb(embedderDim());
-  await limparTarefas(); // v3.3: rodando órfã vira falhou; terminadas antigas saem
   await initUsuarios(); // v2.7: env semeia, banco manda
   await criarTabelaEsquecimento(); // v3.5: números do esquecimento graváveis na tela
   await initProvider();
   await initProvedores(); // v3.19: provedores nomeados + colunas de escolha na tarefa
+  /* v3.137: DEPOIS do initProvider (que cria conversas/chat_mensagens e as colunas do chat):
+     o subagente COM retrato volta para a fila antes da varredura que o daria como falha. */
+  await retomarSubagentesInterrompidos();
+  await limparTarefas(); // v3.3: rodando órfã vira falhou; terminadas antigas saem
   await initFerramentas(); // v2.8: servidores MCP que dão ferramentas ao chat
   await initMetricas();
   await initMaquinas(); // v3.6: máquinas por usuário (túnel absorvido)

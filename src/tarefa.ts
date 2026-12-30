@@ -3,7 +3,7 @@
 import { randomUUID } from "node:crypto";
 import type { PoolClient } from "pg";
 import { q, tx } from "./db";
-import { responderChat, gerarTituloAutomatico, reconstruirExecucaoSubagente, linhaEntregaFecho, decidirFechosJuntos, type SegmentoRastro } from "./provider";
+import { responderChat, gerarTituloAutomatico, reconstruirExecucaoSubagente, linhaEntregaFecho, decidirFechosJuntos, type SegmentoRastro, type RetratoSubagente } from "./provider";
 import { tenantFor, type Usuario, log } from "./config";
 import { erro404, erro422 } from "./errors";
 import { mascararTexto, type ChamadaFerramenta } from "./ferramentas";
@@ -170,6 +170,8 @@ export type Subagente = {
   /** v3.127 (T089): nome curto (3–5 palavras) gerado pelo modelo no próprio `delegar`;
    *  null = o cartão cai no corte do pedido. */
   nome?: string | null;
+  /** v3.137: retrato do turno salvo antes do restart — o turno continua de onde parou */
+  retrato?: RetratoSubagente | null;
 };
 type SubagenteSalva = Subagente & { id: string };
 type ConversaSubagente = { tenant: string; conversaId: number | string };
@@ -276,7 +278,7 @@ async function reservarProximaSubagente(
      )
      RETURNING id, tenant, conversa_id AS "conversaId", turno_id AS "turnoId", memoria,
        pergunta AS instrucao, NULLIF(provedor, '') AS provedor, modelo,
-       subagente_operador AS operador, subagente_provedor_operador AS "provedorOperador", nome`,
+       subagente_operador AS operador, subagente_provedor_operador AS "provedorOperador", nome, retrato`,
     [tenant, conversaId],
   );
   if (tarefa) return { ...tarefa, conversaId: Number(tarefa.conversaId) };
@@ -647,6 +649,44 @@ export async function falarSubagente(
   return { ok: true, texto: `Fala entregue à tarefa ${tarefa.id} — o subagente lê no topo da próxima rodada.` };
 }
 
+/** v3.137 — RETOMADA no boot: o subagente que estava RODANDO quando o processo morreu (troca
+ *  de container da publicação) volta para a fila COM o retrato do turno — o turno religa do
+ *  ponto exato (ver `RetratoSubagente` em provider.ts). Chamada ANTES de `limparTarefas`
+ *  (db.ts), que daria a tarefa como falha. `retomadas` limita a MAX_RETOMADAS: se a própria
+ *  tarefa estiver derrubando o container, a vez seguinte não volta (vira falha). A conversa
+ *  recebe um aviso curto — a tarefa renasce e o dono sabe por quê. */
+export const MAX_RETOMADAS = 2;
+
+export async function retomarSubagentesInterrompidos(): Promise<number> {
+  const r = await q<{
+    id: string; tenant: string; conversa_id: string | null; turno_id: string | null;
+    memoria: string; nome: string | null; pergunta: string;
+  }>(
+    `UPDATE chat_tarefas SET status = 'na_fila', retomadas = retomadas + 1,
+       parcial = '', rastro = NULL, aviso = NULL, atualizado_em = now()
+     WHERE status = 'rodando' AND tipo = 'subagente' AND conversa_id IS NOT NULL
+       AND retrato IS NOT NULL AND retomadas < $1
+     RETURNING id, tenant, conversa_id, turno_id, memoria, nome, pergunta`,
+    [MAX_RETOMADAS],
+  );
+  for (const t of r.rows) {
+    const nome = t.nome ? `«${t.nome}»` : `"${trechoSubagente(t.pergunta, 60)}"`;
+    try {
+      await q(
+        `INSERT INTO chat_mensagens (tenant, conversa_id, turno_id, memoria, papel, texto)
+         VALUES ($1, $2, $3, $4, 'assistant', $5)`,
+        [t.tenant, t.conversa_id, t.turno_id, t.memoria,
+         `Atualizei o sistema no meio da tarefa ${nome} — retomei de onde ela parou; o resultado sai em seguida.`],
+      );
+      await q(`UPDATE conversas SET atualizado_em = now() WHERE id = $1 AND tenant = $2`, [t.conversa_id, t.tenant]);
+    } catch (e) {
+      log(`subagente ${t.id}: aviso de retomada falhou: ${String(e)}`);
+    }
+  }
+  if (r.rowCount) log(`retomada: ${r.rowCount} subagente(s) interrompido(s) de volta para a fila`);
+  return r.rowCount ?? 0;
+}
+
 export async function retomarFilaSubagentes(): Promise<void> {
   const { rows } = await q<ConversaSubagente>(
     `SELECT DISTINCT tenant, conversa_id AS "conversaId" FROM chat_tarefas
@@ -778,7 +818,8 @@ async function registrarFechoSubagente(
   const r = await c.query<{ grupo: string | null }>(
     `UPDATE chat_tarefas SET status = $2, parcial = $3, aviso = $4, atualizado_em = now(),
        terminado_em = clock_timestamp(), ferramentas = $8::jsonb,
-       texto_fecho = COALESCE($9, texto_fecho), resumo_voz_fecho = COALESCE($10, resumo_voz_fecho)
+       texto_fecho = COALESCE($9, texto_fecho), resumo_voz_fecho = COALESCE($10, resumo_voz_fecho),
+       retrato = NULL
      WHERE id = $1 AND tenant = $5 AND conversa_id = $6 AND tipo = 'subagente' AND status = $7
      RETURNING grupo_fecho::text AS grupo`,
     [tarefa.id, resultado.status, resultado.resposta, resultado.aviso, tarefa.tenant, tarefa.conversaId, estadoAnterior, ferramentas, texto, resumoVoz],

@@ -293,6 +293,10 @@ export async function initProvider(): Promise<void> {
      a lista mostra "respondendo…" enquanto now() < voz_ate — o turno já fechou, a voz não. */
   await q(`ALTER TABLE conversas ADD COLUMN IF NOT EXISTS voz_ate TIMESTAMPTZ`);
   await q(`ALTER TABLE chat_tarefas ADD COLUMN IF NOT EXISTS rastro JSONB`);
+  /* v3.137 — retomada do subagente interrompido: retrato do turno + contador de retomadas
+     (o mesmo par de db.ts; aqui para o caso de o boot rodar só esta rota) */
+  await q(`ALTER TABLE chat_tarefas ADD COLUMN IF NOT EXISTS retrato JSONB`);
+  await q(`ALTER TABLE chat_tarefas ADD COLUMN IF NOT EXISTS retomadas INT NOT NULL DEFAULT 0`);
   await q(`ALTER TABLE chat_mensagens ADD COLUMN IF NOT EXISTS turno_id UUID`);
   await q(`ALTER TABLE chat_mensagens ADD COLUMN IF NOT EXISTS tarefa_subagente_id TEXT`);
   await q(`CREATE UNIQUE INDEX IF NOT EXISTS chat_fecho_tarefa_idx ON chat_mensagens (tarefa_subagente_id) WHERE tarefa_subagente_id IS NOT NULL`);
@@ -1618,7 +1622,31 @@ type PedidoChat = {
 /** v3.109 — a tarefa de chat usa seu UUID para reencontrar a delegação ao reanexar. */
 type OpcoesTurno = { sinal?: AbortSignal; falas?: () => string[]; turnoId?: string; progresso?: (texto: string) => void;
   /** v3.119.3: a trilha em construção, avisada a cada linha (tarefa espelha no banco) */
-  aoRastro?: (rastro: SegmentoRastro[]) => void };
+  aoRastro?: (rastro: SegmentoRastro[]) => void;
+  /** v3.137: tarefa de subagente que está rodando (o retrato é gravado na linha dela a cada
+   *  rodada) e o retrato salvo antes do restart — quando vem, o turno continua de onde parou. */
+  tarefaId?: string;
+  retrato?: RetratoSubagente | null };
+
+/** v3.137 — RETRATO do turno do subagente (checkpoint): o contexto da execução gravado em
+ *  `chat_tarefas.retrato` a cada rodada e apagado no fecho. É o que permite o turno continuar
+ *  de onde parou quando o container é trocado no meio (publicação): o boot devolve a tarefa
+ *  para a fila e o turno religa a partir daqui — sem repetir as ferramentas já feitas.
+ *  Um só por tarefa (sobrescrito); o turno de chat comum não usa (dura segundos). */
+export type RetratoSubagente = {
+  v: 1;
+  mensagens: Mensagem[];
+  /** rodadas já gastas (o orçamento `max_rodadas` continua de onde estava) */
+  rodadas: number;
+  chamadas: ChamadaFerramenta[];
+  telas: Tela[];
+  anexos: AnexoMeta[];
+  /** trechos de texto já fechados quando uma fala no meio obrigou mais uma rodada */
+  partes: string[];
+  fontes: string[];
+  pensamento?: string;
+  aviso?: string | null;
+};
 type TurnoPrincipal = {
   modo: "principal";
   id: string;
@@ -2107,7 +2135,8 @@ function prepararExecucaoSubagente(
       undefined,
       /* v3.127 (T088): o mesmo canal do steering da pessoa — agora o principal também põe
          fala na tarefa rodando (`subagente_falar`); o turno drena no topo de cada rodada. */
-      { sinal, progresso: (texto) => espelharAtividadeSubagente(id, texto), falas: () => drenarFalas(id) },
+      { sinal, progresso: (texto) => espelharAtividadeSubagente(id, texto), falas: () => drenarFalas(id),
+        tarefaId: id, retrato: tarefa.retrato ?? null },
     ),
     resumir: (resultado) => resumirFecho(cfg, instrucao, resultado),
     resumoNaVoz: cfg.resumo_voz,
@@ -2659,9 +2688,52 @@ async function executarTurnoChat(
     principal.marcarGravado();
   };
 
+  /* v3.137 — GRAVA O RETRATO do turno do subagente (checkpoint) no topo de cada rodada: nesse
+     ponto o estado está estável (o resultado das ferramentas da rodada anterior já mora em
+     `mensagens`). Um só por tarefa, sobrescrito; o fecho apaga (`registrarFechoSubagente`).
+     Falha aqui não derruba o turno — é seguro, não é requisito. */
+  const gravarRetrato = async (): Promise<void> => {
+    if (!subagente || !opts.tarefaId) return;
+    const retrato: RetratoSubagente = {
+      v: 1, mensagens, rodadas, chamadas, telas, anexos, partes,
+      fontes: [...fontes], pensamento, aviso,
+    };
+    try {
+      await q(
+        `UPDATE chat_tarefas SET retrato = $1::jsonb WHERE id = $2 AND status = 'rodando'`,
+        [JSON.stringify(retrato), opts.tarefaId],
+      );
+    } catch (e) {
+      log(`subagente ${opts.tarefaId}: gravar o retrato falhou: ${String(e)}`);
+    }
+  };
+
+  /* v3.137 — RETOMADA: quando o boot devolveu a tarefa para a fila com o retrato (container
+     trocado no meio), o contexto e os contadores voltam daqui e o turno continua do ponto
+     exato — sem repetir as ferramentas já feitas. O prompt de sistema é o recém-montado
+     (pode ter mudado com o código novo); o resto é o do retrato. */
+  if (subagente && opts.retrato && Array.isArray(opts.retrato.mensagens) && opts.retrato.mensagens.length) {
+    const r = opts.retrato;
+    const sistema = mensagens.filter((m) => m.role === "system");
+    const cauda = (r.mensagens as Mensagem[]).filter((m) => m.role !== "system");
+    mensagens.length = 0;
+    mensagens.push(...sistema, ...cauda);
+    rodadas = Number.isSafeInteger(r.rodadas) ? r.rodadas : 0;
+    if (Array.isArray(r.chamadas)) chamadas.push(...r.chamadas);
+    if (Array.isArray(r.telas)) telas.push(...r.telas);
+    if (Array.isArray(r.anexos)) anexos.push(...r.anexos);
+    if (Array.isArray(r.partes)) partes.push(...r.partes);
+    if (Array.isArray(r.fontes)) for (const f of r.fontes) fontes.add(String(f));
+    if (typeof r.pensamento === "string" && r.pensamento) pensamento = r.pensamento;
+    if (r.aviso) aviso = r.aviso;
+    fatias = reparticao(mensagens);
+    compactacao.detalhe = fatias;
+  }
+
   try {
   for (;;) {
     if (opts.sinal?.aborted) throw new Error("cancelado-pelo-usuario");
+    await gravarRetrato();
     emitido = "";
     resetarNarracaoViva();
     parciais.clear(); /* v3.24: argumentos são por rodada — índice 0 de uma rodada ≠ da outra */
