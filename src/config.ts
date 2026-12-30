@@ -41,7 +41,7 @@ export const TETO_SANDBOX_SEG = int("NEXOS_SANDBOX_TETO_SEG", 120);
 export const TETO_SANDBOX_MEM_MB = int("NEXOS_SANDBOX_MEM_MB", 512);
 
 export const CONFIG = {
-  versao: "3.134.0",
+  versao: "3.135.0",
   /* Versão do CLIENTE de máquina, separada da versão do produto de caso pensado (v3.100).
    * O auto-update do cliente obedece a ESTE número, não ao `versao` acima: cada release
    * do produto entrava no exe e fazia toda máquina baixá-lo. Medido no `git log`: das 168
@@ -50,6 +50,8 @@ export const CONFIG = {
    * protocolo do túnel muda; release de painel/banco/doc deixa este número onde está. */
   versaoCliente: "1.0.4",
   model: process.env.NEXOS_MODEL ?? "nomic-ai/nomic-embed-text-v1.5",
+  /* v3.135 (dono, 30/12): fuso usado na linha "Agora: ..." do prompt do agente. */
+  fuso: process.env.NEXOS_FUSO ?? "America/Sao_Paulo",
 
   dbHost: process.env.NEXOS_DB_HOST ?? "nexos-db",
   dbPort: int("NEXOS_DB_PORT", 5432),

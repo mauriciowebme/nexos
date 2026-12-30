@@ -21,6 +21,12 @@ import test from "node:test";
 import assert from "node:assert/strict";
 import WebSocket, { WebSocketServer } from "ws";
 
+/* v3.135: o prompt do sistema termina com a linha da data
+   ("Agora: quarta-feira, 30 de dezembro de 2026 (America/Sao_Paulo, UTC-03:00).").
+   Checagens antigas comparam o prompt sem contar com ela — semData tira a linha. */
+const semData = (s: unknown) =>
+  String(s ?? "").split("\n\n").filter((p) => !p.startsWith("Agora: ")).join("\n\n");
+
 const BASE = process.env.BASE ?? "http://127.0.0.1:8002";
 /** prova de release: `/sistema` tem que anunciar a versão que este commit promete
  *  (desde a 3.76 o `/health` público só diz que o serviço está de pé — T059 b).
@@ -1809,7 +1815,7 @@ test("nexos v2 — suíte completa", async (t) => {
       "const diz=(texto)=>res.end(JSON.stringify({choices:[{message:{role:'assistant',content:texto}}]}));",
       "const pede=(id,fn,arg)=>res.end(JSON.stringify({choices:[{message:{role:'assistant',content:'PEDINDO',tool_calls:[{id:id,type:'function',function:{name:fn,arguments:arg}}]}}]}));",
       "if(nome==='eco'){const [fixo,...conta]=String(m[0]?.role==='system'?m[0].content:'').split('\\n\\n');",
-      "return diz(JSON.stringify({roles:m.map(x=>x.role),ntools:tools.length,nomes:nomesTools,fixo:fixo.includes('vai SEMPRE por delegar'),conta:conta.join('\\n\\n')}));}",
+      "return diz(JSON.stringify({roles:m.map(x=>x.role),ntools:tools.length,nomes:nomesTools,fixo:fixo.includes('vai SEMPRE por delegar'),conta:conta.filter(p=>!p.startsWith('Agora: ')).join('\\n\\n')}));}",
       "if(nome==='agente'){",
       "const t=m.filter(resultadoDaExecucao);",
       "if(tools.length&&!t.length){const descoberta=descobrirSeFaltar(nomesTools,'search','search documentos');",
@@ -2368,7 +2374,7 @@ test("nexos v2 — suíte completa", async (t) => {
       "const m=j.messages||[];",
       "const r0=JSON.stringify({n:m.length,papeis:m.map(x=>x.role).join(','),chars:m.reduce((a,x)=>a+String(x.content||'').length,0),",
       "maxlinha:(()=>{const v=m.slice(0,-1).map(x=>String(x.content||'').length);return v.length?Math.max(...v):0})(),",
-      "primeiro:String(m[0]&&m[0].content||'').split('\\n\\n').slice(1).join('\\n\\n'),ultimo:String(m[m.length-1]&&m[m.length-1].content||'').slice(0,40),",
+      "primeiro:String(m[0]&&m[0].content||'').split('\\n\\n').slice(1).filter(p=>!p.startsWith('Agora: ')).join('\\n\\n'),ultimo:String(m[m.length-1]&&m[m.length-1].content||'').slice(0,40),",
       "ferramentas:(j.tools||[]).length});",
       "res.setHeader('content-type','application/json');",
       "res.end(JSON.stringify({choices:[{message:{role:'assistant',content:r0}}]}));",
@@ -2530,7 +2536,7 @@ test("nexos v2 — suíte completa", async (t) => {
     r = await call("POST", "/chat", { key: OPKEY, corpo: { pergunta: "quinta", memoria: GAV } });
     const c = r.json?.compactacao ?? {};
     f.check("compactação agiu (resumo e/ou pares e/ou descarte contados)", (c.resumidas ?? 0) + (c.pares ?? 0) + (c.descartadas ?? 0) >= 1 && c.historico_lido > 0, c);
-    f.check("o system prompt NUNCA é comprimido (continua integral no payload)", e.p.primeiro === "PROMPT-DE-INSTRUCAO" &&
+    f.check("o system prompt NUNCA é comprimido (continua integral no payload)", semData(e.p.primeiro) === "PROMPT-DE-INSTRUCAO" &&
       e.p.papeis.startsWith("system,user"), e.p);
     f.check("números batem: o que saiu do payload foi contado", (c.resumidas ?? 0) + (c.pares ?? 0) + (c.descartadas ?? 0) >= 1 && c.janela === janelaCompactacao && c.origem_janela === "configurada", c);
     f.check("histórico gravado na tela permanece íntegro (compactação não reescreve o banco)", (antes.json?.mensagens ?? []).length >= 6, (antes.json?.mensagens ?? []).length);
@@ -10103,6 +10109,87 @@ await bloco(t, "v3.6: máquinas por usuário — hub WS, pareamento, run, escopo
     f.fechar(blocoV3133);
   });
 
+  /* v3.135 (dono, 30/12): o agente não tinha como saber que dia é hoje — nenhuma ferramenta de
+     data/hora e nada no prompt. Igual ao Hermes: a DATA vai no prompt do sistema (data só, com o
+     fuso, para o prompt ficar igual o dia inteiro e não estragar o cache do prefixo); hora exata
+     é coisa de ferramenta. */
+  const blocoV3135 = "v3.135: a data de hoje (fuso do Brasil) vai no prompt do sistema";
+  await bloco(t, blocoV3135, async () => {
+    const f = fiscal();
+    const container = process.env.CONTAINER ?? "";
+    const db = process.env.DBCONTAINER ?? container.replace("-api-", "-db-");
+    const porta = 9975;
+    const endereco = `http://127.0.0.1:${porta}`;
+    const conta = `chat135-${randomBytes(4).toString("hex")}`;
+    const provedor = "suite-v3135";
+    const memoria = "suite-v3135";
+    const codigo = String.raw`
+      const http = require("node:http");
+      const sistemas = [];
+      http.createServer(async (req, res) => {
+        if (req.url === "/estado") { res.setHeader("content-type", "application/json"); return res.end(JSON.stringify({ sistemas })); }
+        let corpo = "";
+        for await (const parte of req) corpo += parte;
+        const j = JSON.parse(corpo || "{}");
+        const m = j.messages || [];
+        sistemas.push(String((m[0] && m[0].content) || ""));
+        res.setHeader("content-type", "application/json");
+        res.end(JSON.stringify({ choices: [{ message: { role: "assistant", content: "Combinado." } }] }));
+      }).listen(${porta}, "127.0.0.1");
+      setTimeout(() => process.exit(0), 120000);
+    `;
+    const psql = (sql: string) => execFileSync("docker", [
+      "exec", db, "sh", "-c", 'psql -v ON_ERROR_STOP=1 -U "$POSTGRES_USER" -d "$POSTGRES_DB" -tAc "$1"', "sh", sql,
+    ], { encoding: "utf8" }).trim();
+    const noFalso = (caminho: string) => JSON.parse(execFileSync("docker", [
+      "exec", container, "node", "-e",
+      "fetch(process.argv[1]).then(r=>r.text()).then(t=>process.stdout.write(t)).catch(e=>{console.error(e);process.exitCode=1;})",
+      endereco + caminho,
+    ], { encoding: "utf8", timeout: 5000 }));
+    let chave = "";
+    const subiu = Boolean(container && db && subirFalso(codigo, porta));
+    f.check("v3.135 provedor falso no ar com banco de teste configurado", subiu, { porta, container, db });
+    if (!subiu) return f.fechar(blocoV3135);
+    try {
+      const criada = await call("POST", "/usuarios", { key: OPKEY, corpo: { nome: conta, papel: "usuario" } });
+      chave = String(criada.json?.chave ?? "");
+      psql(`INSERT INTO provider_config (escopo, base_url, modelo, max_rodadas, memoria_turnos, ferramentas_internas)
+        VALUES ('${conta}', '', '', 5, 0, true)`);
+      psql(`INSERT INTO provedores (escopo, nome, tipo, base_url, modelo, mcp_interno, ativo, contexto_tokens)
+        VALUES ('${conta}', '${provedor}', 'openai', '${endereco}/v1', 'v3135-falso', true, true, 32768)`);
+      await call("POST", "/gavetas", { key: chave, corpo: { memoria } });
+      const r = await call("POST", "/chat", { key: chave, corpo: { pergunta: "que dia é hoje?", memoria, provedor, conversa_id: 0 } });
+      f.check("v3.135 o chat respondeu 200 pelo provedor falso", r.status === 200, r.texto.slice(0, 160));
+      let sistemas: string[] = [];
+      for (let i = 0; i < 60; i++) {
+        sistemas = ((noFalso("/estado") as { sistemas?: string[] }).sistemas ?? []);
+        if (sistemas.length) break;
+        await dormir(250);
+      }
+      const sistema = sistemas[0] ?? "";
+      const hoje = new Intl.DateTimeFormat("pt-BR", { timeZone: "America/Sao_Paulo", dateStyle: "full" }).format(new Date());
+      f.check("v3.135 o prompt do sistema traz a data de hoje com o fuso do Brasil",
+        sistema.includes(`Agora: ${hoje} (America/Sao_Paulo, UTC-03:00).`), sistema.slice(-200));
+      f.check("v3.135 a linha da data é um bloco próprio no fim do prompt", sistema.split("\n\n").at(-1)?.startsWith("Agora: ") === true, JSON.stringify(sistema.slice(-140)));
+      f.check("v3.135 a linha manda confiar nesta data em vez do que foi dito em dias anteriores",
+        sistema.includes("Vale esta data, mesmo que mensagens anteriores falem de outro dia."), sistema.slice(-160));
+      f.check("v3.135 a linha da data não é a única coisa do prompt (o texto do agente continua lá)",
+        sistema.startsWith("Responda com frases curtas e naturais.") && sistema.includes("Agora: "), sistema.slice(0, 120));
+    } finally {
+      if (chave) await call("DELETE", `/usuarios/${conta}`, { key: OPKEY });
+      psql(`DELETE FROM chat_mensagens WHERE tenant='${conta}';
+        DELETE FROM chat_tarefas WHERE tenant='${conta}';
+        DELETE FROM conversas WHERE tenant='${conta}';
+        DELETE FROM gavetas WHERE tenant='${conta}';
+        DELETE FROM provider_config WHERE escopo='${conta}';
+        DELETE FROM provedores WHERE escopo='${conta}';`);
+      try {
+        execFileSync("docker", ["exec", container, "sh", "-c", pkill(porta)], { stdio: "ignore" });
+      } catch { /* falso já expirado */ }
+      f.fechar(blocoV3135);
+    }
+  });
+
   const blocoUnificado = "v3.109: texto e voz — mesmo agente, subagente e fila dos dois lados";
   await bloco(t, blocoUnificado, async () => {
     const f = fiscal();
@@ -10256,7 +10343,7 @@ await bloco(t, "v3.6: máquinas por usuário — hub WS, pareamento, run, escopo
       f.check("principal de texto recebe uma só chamada com o pacote do agente", chamadasTexto.length === 1 &&
         pacotePrincipal(chamadasTexto[0]?.nomes), chamadasTexto.map(p => p.nomes));
       f.check("prompt fixo de delegação vem antes do prompt da conta", system.includes("vai SEMPRE por delegar") &&
-        system.endsWith("\n\n" + promptConta), system.slice(-180));
+        semData(system).endsWith("\n\n" + promptConta), system.slice(-180));
 
       const rodando = await historico(idConversa);
       f.check("reabrir com fechos=1 mostra o UUID em andamento e cursor inicial nulo", rodando.status === 200 &&

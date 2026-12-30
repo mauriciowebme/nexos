@@ -12,6 +12,7 @@
 import { randomUUID } from "node:crypto";
 import { CONFIG, Usuario, log, tenantFor } from "./config";
 import { REGRAS_CASA } from "./regras";
+import { linhaAgora } from "./agora";
 import { erro409, erro422, HttpError } from "./errors";
 import { q, tx } from "./db";
 import { apertarRodada, CHARS_POR_TOKEN, custoDoPayload, type MsgChat, montarPayload, OPCOES_PADRAO, type Opcoes } from "./compactar";
@@ -2358,7 +2359,9 @@ async function executarTurnoChat(
   /* O índice das habilidades entra no prompt de quem pode chamar `ler_habilidade`. */
   const indiceHabs = principal ? "" : await indiceHabilidades(tenant);
   const plano = montarPayload({
-    system: systemPrompt + indiceHabs + (subagente ? SUFIXO_SUBAGENTE(descobertaSobDemanda) : ""),
+    /* v3.135: a data de hoje no fim do prompt (data só, sem hora — o prompt fica igual o dia
+       inteiro e o cache do prefixo não é estragado; hora exata é coisa de ferramenta). */
+    system: systemPrompt + indiceHabs + (subagente ? SUFIXO_SUBAGENTE(descobertaSobDemanda) : "") + "\n\n" + linhaAgora(),
     historico,
     pergunta,
     toolsTokens,
