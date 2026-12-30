@@ -543,7 +543,7 @@ export function Explorador({ escopo }: { escopo: Escopo }) {
               >
                 Mover para…
               </button>
-              <button className="btn btn-sutil" onClick={() => void excluir([...sel], false)} disabled={!sel.size}>
+              <button className="btn btn-aviso" onClick={() => void excluir([...sel], false)} disabled={!sel.size}>
                 Excluir
               </button>
             </>
@@ -809,7 +809,7 @@ export function Explorador({ escopo }: { escopo: Escopo }) {
                   Propriedades
                 </button>
                 <hr />
-                <button className="perigo" onClick={() => void excluir([menu.arq!.id], false)}>
+                <button className="aviso" onClick={() => void excluir([menu.arq!.id], false)}>
                   Excluir
                 </button>
                 <p className="dica-menu">vai para a lixeira, volta depois</p>

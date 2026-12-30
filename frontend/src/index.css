@@ -107,6 +107,11 @@
     @apply border-[rgba(248,81,73,.35)] bg-[color:var(--vermelho-suave)] text-vermelho
       hover:border-vermelho hover:bg-[rgba(248,81,73,.2)];
   }
+  /* desligar/pausar/arquivar: reversível, mas tira do ar — âmbar, não vermelho (v3.136) */
+  .btn-aviso {
+    @apply border-[rgba(210,153,34,.38)] bg-[rgba(210,153,34,.1)] text-amarelo
+      hover:border-amarelo hover:bg-[rgba(210,153,34,.16)];
+  }
   .btn-mini {
     @apply h-7 rounded-lg px-2.5 text-[13px];
   }
@@ -2151,6 +2156,9 @@
   }
   .explorador .menu-contexto button.perigo {
     @apply text-vermelho hover:bg-vermelho/10;
+  }
+  .explorador .menu-contexto button.aviso {
+    @apply text-amarelo hover:bg-amarelo/10;
   }
   .explorador .menu-contexto button:disabled {
     @apply cursor-not-allowed opacity-40;

@@ -362,7 +362,7 @@ export function Gavetas({ operador, tenant, usuario, onAbrirUsuario, onVoltar, o
           </button>
           <button
             id="btnDecay"
-            className="btn"
+            className="btn btn-aviso"
             title="arquiva (sem apagar) os documentos sem uso; padrão 6 meses, ajustável em Configurações → Esquecimento"
             onClick={() => void arquivarEsquecidos()}
           >
@@ -634,7 +634,7 @@ export function Gavetas({ operador, tenant, usuario, onAbrirUsuario, onVoltar, o
         </button>
         <button
           id="btnDecay"
-          className="btn"
+          className="btn btn-aviso"
           title="arquiva (sem apagar) os documentos sem uso; padrão 6 meses, ajustável em Configurações → Esquecimento"
           onClick={() => void arquivarEsquecidos()}
         >

@@ -107,7 +107,7 @@ export function Mcp({ versao }: { versao?: string }) {
         <div className="mt-1 text-[12.8px] text-txt3">conectar seu agente ao nexos e escolher o que ele pode fazer</div>
       </div>
       <div className="cartao">
-        <h2 className="mb-1 text-[13px] font-semibold text-txt2">Usar o nexos como servidor MCP</h2>
+        <h2 className="mb-1 text-[15px] font-semibold text-txt">Usar o nexos como servidor MCP</h2>
         <p className="dica mt-0 mb-3">
           Seu agente (Hermes, Claude, Cursor, um script) pode conversar com o nexos por MCP: buscar, guardar,
           editar documentos e usar as ferramentas liberadas abaixo. A credencial é a <b>chave da sua conta</b> — a
@@ -151,7 +151,7 @@ export function Mcp({ versao }: { versao?: string }) {
 
       <div className="cartao">
         <div className="mb-2 flex flex-wrap items-baseline justify-between gap-2">
-          <h2 className="mb-0 text-[13px] font-semibold text-txt2">Ferramentas desta conta</h2>
+          <h2 className="mb-0 text-[15px] font-semibold text-txt">Ferramentas desta conta</h2>
           <span className="dica" id="mcpContador">
             {liberadas} de {total} liberadas
           </span>

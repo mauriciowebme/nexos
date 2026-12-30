@@ -159,7 +159,7 @@ export function Jobs({ tenant, nome, operador }: { tenant: string; nome: string;
                 <td className="acoes">
                   <span className="acoes-linha">
                     {job.status === "na_fila" && (
-                      <button className="btn btn-sutil btn-mini" onClick={() => void cancelar(job)}>
+                      <button className="btn btn-perigo btn-mini" onClick={() => void cancelar(job)}>
                         cancelar
                       </button>
                     )}

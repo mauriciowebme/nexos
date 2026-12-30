@@ -291,7 +291,7 @@ function Provider({ operador, tenant }: { operador: boolean; tenant: string }) {
     <div className="flex flex-col gap-3" id="telaProviders">
       {/* v3.117 — "quem atende o quê": o principal conversa/delega e o subagente executa */}
       <div className="cartao" id="quemAtende">
-        <h2 className="mb-1 text-[13px] font-semibold text-txt2">
+        <h2 className="mb-1 text-[15px] font-semibold text-txt">
           Quem atende o quê
           <span className="sub2 block font-normal">
             o <b>principal</b> conversa com você, delega e cuida da fila; o <b>subagente</b> faz o trabalho (ferramentas, arquivos, máquinas)
@@ -299,7 +299,7 @@ function Provider({ operador, tenant }: { operador: boolean; tenant: string }) {
         </h2>
         <div className="grade-2 !gap-3 mt-3">
           <div className="rounded-xl border border-borda p-3 flex flex-col gap-2">
-            <div className="rotulo m-0 text-[13px] font-semibold text-txt2">Principal</div>
+            <div className="rotulo m-0 text-[15px] font-semibold text-txt">Principal</div>
             <label className="rotulo m-0">provedor
               <select
                 id="papelProvedorPrincipal"
@@ -330,7 +330,7 @@ function Provider({ operador, tenant }: { operador: boolean; tenant: string }) {
             </label>
           </div>
           <div className="rounded-xl border border-borda p-3 flex flex-col gap-2">
-            <div className="rotulo m-0 text-[13px] font-semibold text-txt2">Subagente</div>
+            <div className="rotulo m-0 text-[15px] font-semibold text-txt">Subagente</div>
             <label className="rotulo m-0">provedor
               <select
                 id="papelProvedorSubagente"
@@ -362,7 +362,7 @@ function Provider({ operador, tenant }: { operador: boolean; tenant: string }) {
           </div>
         </div>
         {operador && (
-          <button id="btnSalvarPapeis" className="btn mt-3 self-start" disabled={slvPapeis} onClick={() => void salvarPapeis()}>
+          <button id="btnSalvarPapeis" className="btn btn-primario mt-3 self-start" disabled={slvPapeis} onClick={() => void salvarPapeis()}>
             {slvPapeis ? "salvando…" : "salvar quem atende"}
           </button>
         )}
@@ -370,7 +370,7 @@ function Provider({ operador, tenant }: { operador: boolean; tenant: string }) {
 
       {/* lista de provedores em cartões */}
       <div className="cartao">
-        <h2 className="mb-1 text-[13px] font-semibold text-txt2">
+        <h2 className="mb-1 text-[15px] font-semibold text-txt">
           Providers
           <span className="sub2 block font-normal">
             os serviços de modelo (URL, chave, modelo preferido, público/padrão). Descubra a lista de modelos de cada serviço pelo botão <b>modelos</b>.
@@ -386,27 +386,22 @@ function Provider({ operador, tenant }: { operador: boolean; tenant: string }) {
                 <div className="min-w-0 flex-1">
                   <div className="flex flex-wrap items-center gap-2">
                     <b className="mono">{pr.nome}</b>
-                    {pr.padrao ? (
-                      <span className="chip chip-verde">padrão</span>
-                    ) : pr.ativo ? (
-                      <span className="chip chip-verde">ativo</span>
-                    ) : (
-                      <span className="chip">inativo</span>
-                    )}
+                    <span className={"chip " + (pr.ativo ? "chip-verde" : "")}>{pr.ativo ? "ativo" : "inativo"}</span>
+                    {pr.padrao ? <span className="chip chip-azul">★ padrão</span> : null}
                     <span className="chip">{pr.publico ? "público" : "privado"}</span>
                     {pr.chave_mascarada ? <span className="chip">{pr.chave_mascarada}</span> : null}
                   </div>
                   <div className="sub2 mt-1">
-                    {pr.publico ? "todo mundo vê" : "só esta conta vê"} · {pr.escopo === "*" ? "conta do administrador" : `escopo: ${pr.escopo}`}
+                    {pr.publico ? "todo mundo vê" : "só esta conta vê"} · escopo: {pr.escopo === "*" ? "administrador" : pr.escopo}
                   </div>
-                  <div className="sub2 mono break-all mt-1">{pr.tipo === "ollama" ? "ollama" : "openai"} · {pr.base_url}</div>
+                  <div className="sub2 mono break-all mt-1">endereço: {pr.tipo === "ollama" ? "ollama" : "openai"} · {pr.base_url}</div>
                   <div className="sub2 mono break-all mt-1" data-rot="modelos">
-                    {(pr.modelos.length ? pr.modelos : pr.modelo ? [pr.modelo] : []).join(" · ") || "—"}
-                    {pr.modelos.length && pr.modelos_em ? ` (descobertos em ${pr.modelos_em.slice(0, 10)})` : ""}
+                    modelo: {(pr.modelos.length ? pr.modelos : pr.modelo ? [pr.modelo] : []).join(" · ") || "—"}
+                    {pr.modelos.length && pr.modelos_em ? ` (lista descoberta em ${pr.modelos_em.slice(0, 10)})` : ""}
                   </div>
                   <div className="sub2 mono mt-1" id={"provNumeros-" + pr.nome}>
-                    temperatura {pr.temperatura} · janela {pr.contexto_tokens ? pr.contexto_tokens.toLocaleString("pt-BR") : "automática"} · reserva{" "}
-                    {pr.reserva_tokens.toLocaleString("pt-BR")} · espera {pr.silencio_s || "padrão"}
+                    temperatura {pr.temperatura} · janela {pr.contexto_tokens ? pr.contexto_tokens.toLocaleString("pt-BR") + " tokens" : "automática"} · reserva{" "}
+                    {pr.reserva_tokens.toLocaleString("pt-BR")} tokens · espera {pr.silencio_s ? `${pr.silencio_s} s` : "padrão"}
                   </div>
                 </div>
                 {operador && (
@@ -427,13 +422,17 @@ function Provider({ operador, tenant }: { operador: boolean; tenant: string }) {
                     >
                       {pr.publico ? "tornar privado" : "tornar público"}
                     </button>
-                    <button className="btn btn-mini" disabled={rodando === pr.nome} onClick={() => void alternar(pr)}>
+                    <button
+                      className={"btn btn-mini " + (pr.ativo ? "btn-aviso" : "btn-reviver")}
+                      disabled={rodando === pr.nome}
+                      onClick={() => void alternar(pr)}
+                    >
                       {pr.ativo ? "desligar" : "ligar"}
                     </button>
                     <button className="btn btn-mini" disabled={rodando === pr.nome} onClick={() => preencherNomeado(pr)}>
                       {editando === pr.nome && formNomeadoAberto ? "editando…" : "editar"}
                     </button>
-                    <button className="btn btn-mini" disabled={rodando === pr.nome} onClick={() => void apagarNomeado(pr)}>
+                    <button className="btn btn-mini btn-perigo" disabled={rodando === pr.nome} onClick={() => void apagarNomeado(pr)}>
                       apagar
                     </button>
                   </div>
@@ -446,7 +445,7 @@ function Provider({ operador, tenant }: { operador: boolean; tenant: string }) {
         {operador && !formNomeadoAberto && (
           <button
             id="btnNovoProvedor"
-            className="btn mt-3 self-start"
+            className="btn btn-primario mt-3 self-start"
             onClick={() => {
               setEditando(null);
               setModeloLivre(false);
@@ -461,7 +460,7 @@ function Provider({ operador, tenant }: { operador: boolean; tenant: string }) {
       {/* form de criação/edição dos providers nomeados */}
       {formNomeadoAberto && operador && (
         <div className="cartao" id="formNovoProvedor">
-          <h2 className="mb-1 text-[13px] font-semibold text-txt2">
+          <h2 className="mb-1 text-[15px] font-semibold text-txt">
             {editando ? `editar ${editando}` : "novo provider"}
           </h2>
           <div className="mt-3 grid max-w-[560px] gap-3">
@@ -559,10 +558,10 @@ function Provider({ operador, tenant }: { operador: boolean; tenant: string }) {
               </label>
             </div>
             <div>
-              <button id="btnSalvarProvedor" className="btn" disabled={rodando === "form"} onClick={() => void salvarNomeado()}>
+              <button id="btnSalvarProvedor" className="btn btn-primario" disabled={rodando === "form"} onClick={() => void salvarNomeado()}>
                 {editando ? "salvar mudanças" : "cadastrar"}
               </button>
-              <button className="btn btn-mini ml-2" onClick={() => { setFormNomeadoAberto(false); setEditando(null); setModeloLivre(false); setNovo({ nome: "", tipo: "openai", base_url: "", chave: "", modelo: "", paraTodos: true, publico: true, padrao: false, escopoOrig: "global", temperatura: "", janela: "", reserva: "", espera: "" }); }}>
+              <button className="btn btn-sutil btn-mini ml-2" onClick={() => { setFormNomeadoAberto(false); setEditando(null); setModeloLivre(false); setNovo({ nome: "", tipo: "openai", base_url: "", chave: "", modelo: "", paraTodos: true, publico: true, padrao: false, escopoOrig: "global", temperatura: "", janela: "", reserva: "", espera: "" }); }}>
                 fechar
               </button>
             </div>
@@ -676,7 +675,7 @@ function Comportamento({ operador, tenant }: { operador: boolean; tenant: string
 
   return (
     <div className="cartao">
-      <h2 className="mb-1 text-[13px] font-semibold text-txt2">
+      <h2 className="mb-1 text-[15px] font-semibold text-txt">
         Comportamento do agente
         <span className="sub2 block font-normal">
           o que a conta MANDA no modelo — vale para <b>todos</b> os providers; o chat obedece estes números, não a linha do provedor
@@ -865,13 +864,13 @@ function Comportamento({ operador, tenant }: { operador: boolean; tenant: string
         </div>
         {operador ? (
           <div className="mt-2 flex flex-wrap gap-2">
-            <button type="button" className="btn btn-mini" id="provPromptSalvar" onClick={() => void salvarInstrucoes(prompt)} disabled={ocupado}>
+            <button type="button" className="btn btn-mini btn-primario" id="provPromptSalvar" onClick={() => void salvarInstrucoes(prompt)} disabled={ocupado}>
               {ocupado ? "salvando…" : "salvar"}
             </button>
             {p?.regras_padrao && prompt.trim() !== p.regras_padrao.trim() ? (
               <button
                 type="button"
-                className="btn btn-mini"
+                className="btn btn-mini btn-sutil"
                 id="provPromptPadrao"
                 onClick={() => {
                   setPrompt(p.regras_padrao ?? "");
@@ -1031,7 +1030,7 @@ function Ferramentas({ operador, tenant, onControleMaquinas }: { operador: boole
   return (
     <div className="flex flex-col gap-3">
       <div className="cartao">
-        <h2 className="mb-1 text-[13px] font-semibold text-txt2">MCP do próprio nexos</h2>
+        <h2 className="mb-1 text-[15px] font-semibold text-txt">MCP do próprio nexos</h2>
         <p className="dica mt-0 mb-3">
           ligado, o chat pode chamar as ferramentas deste servidor (buscar, listar, criar gaveta, ver documentos…).
           As ferramentas <b>executam direto</b>, sem pedir confirmação — o que foi chamado fica registrado embaixo da resposta.
@@ -1050,7 +1049,7 @@ function Ferramentas({ operador, tenant, onControleMaquinas }: { operador: boole
       </div>
 
       <div className="cartao">
-        <h2 className="mb-1 text-[13px] font-semibold text-txt2">Controle das máquinas</h2>
+        <h2 className="mb-1 text-[15px] font-semibold text-txt">Controle das máquinas</h2>
         <p className="dica mt-0 mb-3">
           ligado, o chat e as ferramentas MCP podem executar comandos nas máquinas cadastradas (aba Máquinas). Desligado,{' '}
           <b>ninguém executa</b>: chat, servidores MCP externos e a rota REST são barrados — as máquinas continuam online,
@@ -1077,7 +1076,7 @@ function Ferramentas({ operador, tenant, onControleMaquinas }: { operador: boole
       {/* v3.36 — o dono decide se as contas comuns podem usar o nexos como SERVIDOR MCP
           (aba MCP do menu). Ligado por padrão para não calar os agentes que já conversam. */}
       <div className="cartao">
-        <h2 className="mb-1 text-[13px] font-semibold text-txt2">Usar o nexos como servidor MCP</h2>
+        <h2 className="mb-1 text-[15px] font-semibold text-txt">Usar o nexos como servidor MCP</h2>
         <p className="dica mt-0 mb-3">
           ligado, cada conta pode apontar o agente dela para o endereço MCP do nexos (aba <b>MCP</b> do menu) e
           escolher, na tela, quais ferramentas quer liberar. As ferramentas de administrador continuam só do administrador, e
@@ -1101,7 +1100,7 @@ function Ferramentas({ operador, tenant, onControleMaquinas }: { operador: boole
       </div>
 
       <div className="cartao">
-        <h2 className="mb-1 text-[13px] font-semibold text-txt2">Servidores MCP externos</h2>
+        <h2 className="mb-1 text-[15px] font-semibold text-txt">Servidores MCP externos</h2>
         <p className="dica mt-0 mb-3">
           conectar um servidor MCP é informar o endereço HTTP (e o acesso) de um servidor que <b>já existe</b> — ele empresta as
           ferramentas dele ao chat. A conexão é testada antes de salvar: se o servidor recusar, nada fica cadastrado. O
@@ -1158,10 +1157,10 @@ function Ferramentas({ operador, tenant, onControleMaquinas }: { operador: boole
                       <button className="btn btn-mini" disabled={rodando === s.nome} onClick={() => void testar(s.nome)}>
                         atualizar ferramentas
                       </button>
-                      <button className="btn btn-mini ml-1" disabled={rodando === s.nome} onClick={() => void alternar(s)}>
+                      <button className={"btn btn-mini ml-1 " + (s.ativo ? "btn-aviso" : "btn-reviver")} disabled={rodando === s.nome} onClick={() => void alternar(s)}>
                         {s.ativo ? "desligar" : "ligar"}
                       </button>
-                      <button className="btn btn-mini ml-1" disabled={rodando === s.nome} onClick={() => void apagar(s)}>
+                      <button className="btn btn-mini btn-perigo ml-1" disabled={rodando === s.nome} onClick={() => void apagar(s)}>
                         apagar
                       </button>
                     </span>
@@ -1181,7 +1180,7 @@ function Ferramentas({ operador, tenant, onControleMaquinas }: { operador: boole
         )}
 
         {operador && !mostrarNovo && (
-          <button id="btnNovoMcp" className="btn mt-3 self-start" onClick={() => setMostrarNovo(true)}>
+          <button id="btnNovoMcp" className="btn btn-primario mt-3 self-start" onClick={() => setMostrarNovo(true)}>
             + conectar servidor MCP
           </button>
         )}
@@ -1246,7 +1245,7 @@ function Conta({ nome, operador, onChaveNova }: { nome: string; operador: boolea
 
   return (
     <div className="cartao">
-      <h2 className="mb-3 text-[13px] font-semibold text-txt2">Conta e chave</h2>
+      <h2 className="mb-3 text-[15px] font-semibold text-txt">Conta e chave</h2>
       <div className="flex max-w-[520px] flex-col gap-3">
         <div className="it-linha">
           <span className="sub2">usuário</span>
@@ -1261,7 +1260,7 @@ function Conta({ nome, operador, onChaveNova }: { nome: string; operador: boolea
           <span className="mono">•••••••• (guardada com hash — não é possível mostrar)</span>
         </div>
         <div className="flex gap-2 border-t border-borda pt-3">
-          <button id="btnNovaChave" className="btn" disabled={ocupado} onClick={() => void gerar()}>
+          <button id="btnNovaChave" className="btn btn-primario" disabled={ocupado} onClick={() => void gerar()}>
             gerar chave nova
           </button>
         </div>
@@ -1303,7 +1302,7 @@ function Limites() {
   const l = c.limites;
   return (
     <div className="cartao">
-      <h2 className="mb-3 text-[13px] font-semibold text-txt2">Limites em vigor</h2>
+      <h2 className="mb-3 text-[15px] font-semibold text-txt">Limites em vigor</h2>
       <table className="tabela">
         <tbody>
           {/* v3.71: rótulo por célula (`data-rot`) para o celular — sem ele a lista de limites
@@ -1403,7 +1402,7 @@ function Esquecimento() {
   );
   return (
     <div className="cartao">
-      <h2 className="mb-3 text-[13px] font-semibold text-txt2">Esquecimento</h2>
+      <h2 className="mb-3 text-[15px] font-semibold text-txt">Esquecimento</h2>
       <div className="flex max-w-[560px] flex-col gap-3">
         <div className="it-linha"><span className="sub2">situação</span><b>{e.ativo ? "ligado" : "desligado"}</b></div>
         {campo("dias_arquivar", "dias sem uso até ARQUIVAR", "documento esquecido sai da busca mas revive ao ser usado (padrão 180 = 6 meses)")}
@@ -1417,7 +1416,7 @@ function Esquecimento() {
           <button id="btnSalvarEsquecimento" className="btn btn-primario self-start" disabled={salvando} onClick={() => void salvar()}>
             {salvando ? "salvando…" : "salvar"}
           </button>
-          <button id="btnRodarDecay" className="btn self-start" disabled={rodando} onClick={() => void rodar()}>
+          <button id="btnRodarDecay" className="btn btn-aviso self-start" disabled={rodando} onClick={() => void rodar()}>
             rodar agora (arquiva + faxina)
           </button>
         </div>
@@ -1446,7 +1445,7 @@ function Sistema() {
 
   return (
     <div className="cartao">
-      <h2 className="mb-3 text-[13px] font-semibold text-txt2">Sistema</h2>
+      <h2 className="mb-3 text-[15px] font-semibold text-txt">Sistema</h2>
       <div className="saude max-w-[520px]">
         <div className="it"><span className={"dot" + (h?.embedder === "ok" ? "" : " ruim")} /> motor de busca<span className="v">{h?.embedder ?? "?"}</span></div>
         <div className="it"><span className="dot" /> versão<span className="v mono">{h?.versao ?? c?.versao ?? "?"}</span></div>

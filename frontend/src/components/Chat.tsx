@@ -1727,7 +1727,7 @@ export function Chat({
           <span>Chat desligado: nenhum provedor disponível para esta conta. A Busca continua funcionando.</span>
           {/* v3.4: provider é decisão de admin — o comum não tem Configurações na tela */}
           {operador ? (
-            <button className="btn btn-mini ml-auto" onClick={onIrConfig}>
+            <button className="btn btn-mini btn-primario ml-auto" onClick={onIrConfig}>
               configurar agora
             </button>
           ) : (
@@ -1911,7 +1911,7 @@ export function Chat({
                   )}
                   {m.texto}
                   {m.naFila && (
-                    <button className="btn btn-mini ml-2" title="tirar da fila" onClick={() => tirarDaFila(m.id)}>
+                    <button className="btn btn-mini btn-perigo ml-2" title="tirar da fila" onClick={() => tirarDaFila(m.id)}>
                       ✕ na fila
                     </button>
                   )}

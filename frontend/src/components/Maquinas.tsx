@@ -131,7 +131,7 @@ export function Maquinas() {
           </button>
           <button
             id="btnGerarClienteLinux"
-            className="btn"
+            className="btn btn-primario"
             disabled={gerandoCli}
             onClick={() => void gerarCliente("linux")}
           >

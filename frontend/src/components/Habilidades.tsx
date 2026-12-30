@@ -262,7 +262,7 @@ export function Habilidades() {
                   </button>
                 </>
               ) : (
-                <button className="btn btn-mini" onClick={() => setConfirmando(h.id)}>
+                <button className="btn btn-mini btn-perigo" onClick={() => setConfirmando(h.id)}>
                   remover
                 </button>
               )}
