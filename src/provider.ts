@@ -1657,6 +1657,8 @@ const PROMPT_AGENTE =
   "subagente_cancelar para cancelar a tarefa em andamento, subagente_remover para tirar um pedido que ainda não começou " +
   "e subagente_mover para mudar a ordem da fila (informe a origem, id ou posição, e a posição `para`: o pedido vai para lá e os outros andam uma casa; a tarefa que já está rodando não se move). " +
   "Use essas ferramentas para pedidos como \"o que você está fazendo?\", \"cancela isso\" e \"tira o segundo da fila\". " +
+  /* v3.133 — dizer \"parado\" sem cancelar foi medido na conversa 66 (29/12): a tarefa seguiu e entregou arquivo. */
+  "Quando a pessoa pedir para parar, cancelar ou interromper, CHAME subagente_cancelar na mesma resposta; nunca responda \"parado\" ou \"cancelei\" sem ter chamado a ferramenta. " +
   /* v3.127 (T088): corrigir o rumo do subagente no meio do trabalho sem cancelar e recomeçar. */
   "Se notar, enquanto a tarefa roda, que o pedido ficou errado ou falta algo (pedido errado da pessoa, dado a corrigir, acréscimo), use subagente_falar para ajustar o rumo: o subagente lê no topo da próxima rodada. Só cancele quando for recomeçar do zero. " +
   /* v3.127 (T089): o cartão da tarefa mostra um nome curto, não a frase inteira. */
@@ -1738,6 +1740,10 @@ const RECUSA_VOZ = /\b(?:n[aã]o\s+(?:consigo|tenho\s+(?:acesso|como|ferramentas
 /* v3.127 (T090): promete usar depois a ferramenta que a descoberta JÁ pôs na mesa
    ("na próxima rodada eu chamo", "já está disponível para uso na próxima rodada"). */
 const PROMESSA_MESA = /\b(?:pr[oó]xima\s+(?:rodada|mensagem|resposta|vez)|j[aá]\s+(?:est[aá]\s+)?dispon[ií]vel\b|(?:vou|irei)\s+(?:chamar|usar|consultar|listar|executar)\b)/i;
+/* v3.133 — afirmação de que parou/cancelou (só primeira pessoa ou particípio: "cancele",
+   "quer que eu pare?" e "a tarefa vai parar" ficam de fora) e a negativa que a desmente. */
+const AFIRMA_PARADA = /\b(?:parei|parado|parada|cancelei|cancelado|cancelada|interrompi|interrompido|interrompida|abortei|abortado|abortada|encerrei|encerrado|encerrada)\b/i;
+const PARADA_NEGADA = /\b(?:n[aã]o|nunca|nem)\s+(?:vou\s+|posso\s+|consigo\s+|dei\s+|tinha\s+|estou\s+)?(?:parar\b|parei\b|cancelar\b|cancelei\b|interromper\b|interrompi\b|abortar\b|abortei\b|encerrar\b|encerrei\b)/i;
 
 const ALVO_SUBAGENTE = {
   type: "object",
@@ -2506,6 +2512,7 @@ async function executarTurnoChat(
   let finishUltima: string | null = null;
   let repetiuPromessa = false;
   let repetiuRecusa = false;
+  let repetiuParada = false;
   /* v3.127 (T090): ferramentas que a descoberta pôs na mesa NESTA rodada e a guarda de
      promessa pós-descoberta (o modelo ganhou a ferramenta e fechou dizendo "na próxima rodada"). */
   const carregouNaRodada: string[] = [];
@@ -2888,6 +2895,40 @@ async function executarTurnoChat(
           "Para gerenciar o subagente, use a ferramenta de gestão apropriada. Se já tem o resultado, responda direto." });
         if (!chamadas.length) rodadas--;
         continue;
+      }
+      /* v3.133 — disse que parou/cancelou SEM chamar subagente_cancelar: a tarefa continua
+         rodando e a pessoa acredita que parou (medido 29/12, conversa 66: "Parado. Nada foi
+         criado." e "Já cancelei o ..." com a tarefa rodando e o arquivo entregue 1 min depois).
+         Repete uma vez mandando chamar a ferramenta; se insistir no texto, cancela daqui. */
+      if (principal && !principal.tarefa && !chamadas.some((c) => c.nome === "subagente_cancelar" || c.nome === "subagente_remover")
+          && AFIRMA_PARADA.test(textoRodada) && !PARADA_NEGADA.test(textoRodada)) {
+        const aberta = await estadoSubagentes(tenant, conversaId).catch(() => null);
+        if (aberta && (aberta.rodando || aberta.fila.length)) {
+          if (narraViva) emitir?.({ tipo: "fala_fim" });
+          resetarNarracaoViva();
+          if (!repetiuParada) {
+            repetiuParada = true;
+            anotar({ tipo: "aviso", texto: "disse que parou sem chamar subagente_cancelar — repeti uma vez", em: decorrido() });
+            mensagens.push({ role: "user", content:
+              "Você disse que parou ou cancelou, mas NÃO chamou subagente_cancelar e a tarefa continua aberta nesta conversa. " +
+              "Chame subagente_cancelar agora (sem argumentos cancela a tarefa em andamento) e só depois diga que cancelou." });
+            if (!chamadas.length) rodadas--;
+            continue;
+          }
+          /* Na teimosia a pessoa já acredita que parou: cancela aqui e conta a verdade. */
+          let verdade: string;
+          try {
+            const r = await cancelarSubagente(tenant, conversaId, {});
+            verdade = r.ok
+              ? "Cancelei a tarefa agora. Ela continuava rodando quando eu disse que estava parada."
+              : `Não consegui cancelar a tarefa: ${r.texto}`;
+          } catch {
+            verdade = "Não consegui cancelar a tarefa agora.";
+          }
+          anotar({ tipo: "aviso", texto: `disse que parou duas vezes sem chamar a ferramenta — cancelei daqui: ${verdade}`, em: decorrido() });
+          texto = verdade;
+          break;
+        }
       }
       /* v3.127 (T090): a ferramenta que a descoberta acabou de pôr na mesa já vale nesta
          rodada. Fechar o turno dizendo "na próxima rodada eu chamo" (medido em 28/12 numa
