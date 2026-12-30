@@ -4000,7 +4000,7 @@ await bloco(t, "v3.6: máquinas por usuário — hub WS, pareamento, run, escopo
       "const m=j.messages||[];",
       "const sys=(m[0]&&m[0].role==='system')?String(m[0].content):'';",
       "res.setHeader('content-type','application/json');",
-      "res.end(JSON.stringify({choices:[{message:{role:'assistant',content:'sonda:'+String(j.model||'?')+'|q'+m.length+'|sys:'+sys.split('\\n\\n').at(-1).slice(0,40)}}]}));",
+      "res.end(JSON.stringify({choices:[{message:{role:'assistant',content:'sonda:'+String(j.model||'?')+'|q'+m.length+'|sys:'+sys.split('\\n\\n').filter(p=>!p.startsWith('Agora: ')).at(-1).slice(0,40)}}]}));",
       "});});",
       `s.listen(${PORTA},'127.0.0.1');setTimeout(()=>process.exit(0),200000);`,
     ].join("");
