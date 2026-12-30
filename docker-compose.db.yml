@@ -1,7 +1,13 @@
 # nexos — banco (Postgres + pgvector). Um só, serve produção e dev.
 #
-# Volume com nome FIXO de propósito: é o mesmo dado que o serviço atual usa
-# (`nexos_data`). Não renomeie — renomear aqui = subir banco vazio.
+# Volume: o dado REAL de produção mora no volume que o compose antigo criou,
+# `nexos-jidbmc_nexos_data` (prefixo = appName antigo). Ele entra por `external`
+# com o nome exato — criar volume novo aqui = banco vazio silencioso.
+#
+# Redes:
+#   dokploy-network — overlay onde roda o Application do app (Swarm) e o Traefik;
+#                     o app alcança o banco pelo nome do serviço `nexos-db`.
+#   minirag-rede    — bridge para o app de DEV local (`docker-compose.app-dev.yml`).
 services:
   nexos-db:
     image: pgvector/pgvector:pg17
@@ -19,13 +25,17 @@ services:
       retries: 10
       start_period: 25s
     networks:
+      - dokploy-network
       - minirag-rede
 
 volumes:
   nexos_data:
-    name: nexos_data
+    external: true
+    name: nexos-jidbmc_nexos_data
 
 networks:
+  dokploy-network:
+    external: true
   minirag-rede:
     name: minirag-rede
     driver: bridge
