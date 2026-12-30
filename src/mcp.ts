@@ -18,6 +18,7 @@ import {
 } from "./service";
 import { enqueueIngest } from "./ingest";
 import { abrirAnexo, criarAnexo, lerAnexo, listarAnexos } from "./anexos";
+import { criarPasta, editarArquivo, listarArquivos, listarPastas, resolverPasta } from "./arquivos";
 import { extrairTexto, infoArquivo } from "./conversor";
 import fsp from "node:fs/promises";
 import { CONFIG } from "./config";
@@ -305,6 +306,50 @@ export const TOOLS: Tool[] = [
     },
   },
   {
+    /* v3.134 — o espaço de pastas do USUÁRIO (tela Arquivos do painel), que antes nenhuma
+       ferramenta alcançava: o agente só sabia entregar na raiz e, pedido "salva nas minhas
+       pastas", foi parar na pasta do servidor e na máquina (conversa 68, 30/12). */
+    name: "listar_pastas",
+    description:
+      "Lista as pastas da conta na tela Arquivos do Nexos (id, nome, pasta-mãe, quantos arquivos) e quantos arquivos estão na raiz. " +
+      "É o espaço de arquivos do chamador (a mesma aba Arquivos do painel) — NÃO é o disco do servidor nem a pasta de uma máquina. " +
+      "Chame antes de salvar um arquivo numa pasta, para usar um nome que existe (ou criar com criar_pasta).",
+    inputSchema: {
+      type: "object",
+      properties: {
+        lixeira: { type: "boolean", description: "true = listar as pastas na lixeira" },
+      },
+    },
+  },
+  {
+    name: "criar_pasta",
+    description:
+      "Cria uma pasta na tela Arquivos do chamador (árvore de pastas da conta). " +
+      "Nome repetido na mesma pasta-mãe devolve 409. pasta_pai aceita nome ou id (vazio = raiz).",
+    inputSchema: {
+      type: "object",
+      properties: {
+        nome: { type: "string", description: "nome da pasta (ex: Manuais)" },
+        pasta_pai: { type: "string", description: "pasta-mãe: nome ou id (vazio = raiz da conta)" },
+      },
+      required: ["nome"],
+    },
+  },
+  {
+    name: "mover_arquivo",
+    description:
+      "Move um ou mais arquivos do chamador para uma pasta da tela Arquivos (ids vindos de list_anexos, upload_file ou nexos.anexar). " +
+      "pasta aceita nome ou id; vazio ou \"raiz\" devolve para a raiz. Muda só o registro (não copia nem apaga bytes).",
+    inputSchema: {
+      type: "object",
+      properties: {
+        ids: { type: "array", items: { type: "string" }, description: "ids dos arquivos (anexos) a mover" },
+        pasta: { type: "string", description: "pasta de destino: nome ou id (vazio/\"raiz\" = raiz da conta)" },
+      },
+      required: ["ids", "pasta"],
+    },
+  },
+  {
     /* v3.113 (T085): anexo do usuario lido no servidor — CSV/PDF/TXT/XLSX sem precisar de
        maquina online (antes so por enviar_para_maquina + ler_arquivo). */
     name: "ler_anexo",
@@ -350,6 +395,7 @@ export const TOOLS: Tool[] = [
         memoria: { type: "string", description: "gaveta dentro do login (default '')" },
         doc_id: { type: "string", description: "id do doc; vazio = derivado do nome do arquivo" },
         title: { type: "string" },
+        pasta: { type: "string", description: "v3.134: pasta da tela Arquivos (nome ou id) onde o anexo deste arquivo fica guardado; vazio = raiz da conta (use listar_pastas/criar_pasta)" },
         tenant: { type: "string", description: "alvo do administrador; ignorado para login comum" },
       },
       required: ["nome", "conteudo_base64"],
@@ -1298,6 +1344,33 @@ async function executarTool(
       );
     case "list_anexos":
       return listarAnexos(user, { q: String(args.q ?? ""), limit: Number(args.limit ?? 50) });
+    case "listar_pastas": {
+      const pastas = await listarPastas(user, { lixeira: args.lixeira === true });
+      const raiz = await listarArquivos(user, { pasta: "", limit: 1 });
+      return {
+        pastas: pastas.map((p) => ({ id: p.id, nome: p.nome, pasta_pai: p.pai_id, arquivos: p.arquivos })),
+        raiz: { arquivos: raiz.total, bytes: raiz.bytes },
+      };
+    }
+    case "criar_pasta": {
+      const nome = String(args.nome ?? "").trim();
+      if (!nome) throw erro422("criar_pasta: informe nome (ex: Manuais)");
+      const pai = await resolverPasta(user, args.pasta_pai);
+      const p = await criarPasta(user, { nome, pai_id: pai });
+      return { id: p.id, nome: p.nome, pasta_pai: p.pai_id };
+    }
+    case "mover_arquivo": {
+      const ids = (Array.isArray(args.ids) ? args.ids : [args.ids])
+        .map((x) => String(x ?? "").trim()).filter(Boolean).slice(0, 100);
+      if (!ids.length) throw erro422("mover_arquivo: informe ids (lista com os ids dos arquivos, de list_anexos)");
+      const pasta = await resolverPasta(user, args.pasta);
+      const movidos: Array<{ id: string; nome: string }> = [];
+      for (const id of ids) {
+        const r = await editarArquivo(user, id, { pasta_id: pasta });
+        movidos.push({ id: r.id, nome: r.nome });
+      }
+      return { movidos, pasta: pasta === null ? "raiz" : pasta };
+    }
     case "ler_anexo":
       return lerAnexoConteudo(args, user);
     case "delete_doc":
@@ -1310,6 +1383,14 @@ async function executarTool(
       if (!/^[A-Za-z0-9+/=\s]+$/.test(b64)) throw new Error("conteudo_base64 invalido");
       const buf = Buffer.from(b64, "base64");
       if (!buf.length) throw new Error("conteudo_base64 vazio");
+      /* v3.134: a pasta é conferida ANTES de gravar — pasta inexistente não deixa arquivo órfão na raiz.
+         E a pasta é SEMPRE da conta de quem chama: o `tenant` do administrador grava o documento
+         na conta alvo, mas não abre as pastas dela (o explorador é privado por conta desde a v3.85). */
+      const comPasta = args.pasta !== undefined && args.pasta !== null && args.pasta !== "";
+      if (comPasta && tenantFor(user, typeof args.tenant === "string" ? args.tenant : null) !== user.tenant) {
+        throw erro422("pasta é das pastas da sua conta de login — o documento de outra conta fica na raiz dela");
+      }
+      const pastaAlvo = comPasta ? await resolverPasta(user, args.pasta) : null;
       const enviado = await uploadArquivo(
         {
           nome: args.nome,
@@ -1329,6 +1410,8 @@ async function executarTool(
         mime: args.mime ? String(args.mime) : undefined,
         tenant: enviado.tenant,
       });
+      /* v3.134: com `pasta`, o anexo já nasce dentro da pasta da tela Arquivos. */
+      if (pastaAlvo !== null) await editarArquivo(user, anexo.id, { pasta_id: pastaAlvo });
       return { ...enviado, anexo_id: anexo.id, anexo };
     }
     case "get_file": {

@@ -89,6 +89,25 @@ function pastaAlvo(valor: unknown): number | null {
   return n;
 }
 
+/** v3.134 — pasta por NOME ou id, para as ferramentas MCP: o agente lê nomes na conversa,
+ *  a tela usa id. Vazio/"raiz" = raiz da conta (NULL). Nome inexistente devolve 404 com a
+ *  lista das pastas que existem (é o que o agente precisa para não inventar destino). */
+export async function resolverPasta(u: Usuario, valor: unknown): Promise<number | null> {
+  const cru = String(valor ?? "").trim();
+  if (!cru || /^(raiz|0)$/i.test(cru)) return null;
+  if (/^\d+$/.test(cru)) return Number(cru);
+  const todas = await listarPastas(u);
+  const achadas = todas.filter((p) => p.nome.toLowerCase() === cru.toLowerCase());
+  if (!achadas.length) {
+    throw erro404(
+      `não existe pasta "${cru}" na conta` +
+      (todas.length ? ` — pastas: ${todas.map((p) => p.nome).join(", ")}` : " (nenhuma ainda: crie com criar_pasta)"),
+    );
+  }
+  if (achadas.length > 1) throw erro422(`há ${achadas.length} pastas "${cru}" (ids ${achadas.map((p) => p.id).join(", ")}) — informe o id`);
+  return achadas[0].id;
+}
+
 /** a pasta existe, é desta conta e está viva? */
 async function pastaViva(u: Usuario, id: number): Promise<Pasta> {
   const r = await q<{ id: string; nome: string; pai_id: string | null }>(

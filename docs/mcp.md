@@ -73,15 +73,17 @@ curl -X POST https://nexos.techupsistemas.com/mcp \
 
 ## 3. As ferramentas — e o que cada conta recebe
 
-Na v3.126.0, com o controle de máquinas ligado e as permissões padrão, o `tools/list`
-oferece **67 ferramentas** para a conta de operador (conferido no `/mcp` do ar em 28/12) e **61**
-para a conta comum (medido no ambiente de teste na 3.125.0).
+Na v3.134.0, com o controle de máquinas ligado e as permissões padrão, o `tools/list`
+oferece **70 ferramentas** para a conta de operador e **64** para a conta comum (as duas
+contagens medidas no `/mcp` do ambiente de teste em 30/12; três a mais que a 3.132.0 por causa
+das ferramentas de pasta da tela Arquivos).
 
 | Grupo | Quantas | Ferramentas |
 |---|---|---|
 | Operação e assistente | 17 | `rodar_python`, `health`, `analisar_imagem`, `buscar_conversas`, `ler_conversa`, `gerir_habilidades`, `ler_habilidade`, `list_anexos`, `ler_anexo`, `mostrar_tela`, `web_search`, `web_open`, `chat`, `config_provider`, `list_jobs`, `maquinas_online`, `descobrir_ferramentas` |
 | Documentos | 10 | `search`, `ingest`, `ingest_status`, `list_docs`, `delete_doc`, `upload_file`, `get_file`, `edit_doc`, `rename_doc`, `archive_doc` |
 | Gavetas | 3 | `list_gavetas`, `create_gaveta`, `delete_gaveta` |
+| Arquivos (v3.134.0) | 3 | `listar_pastas`, `criar_pasta`, `mover_arquivo` — as pastas da tela Arquivos; `upload_file` aceita `pasta` e o anexo já nasce nela |
 | Usuários e MCP | 6 | `listar_usuarios`, `criar_usuario`, `apagar_usuario`, `esquecimento`, `listar_mcp`, `gerir_mcp` |
 | Pareamento | 1 | `gerar_pareamento` |
 | Máquinas (túnel) | 30 | só existem com o **controle de máquinas** ligado pelo operador |
@@ -182,6 +184,10 @@ ferramentas de documentos para agir na conta de outro; para usuário comum esse 
 **Máquinas são exceção (v3.79): privadas do dono, admin incluído** — as ferramentas de máquina não
 têm `tenant` e o `?tenant=` das rotas é ignorado; dar suporte na máquina de alguém exige a chave
 daquela conta.
+**Arquivos e pastas seguem a mesma regra (v3.134.0):** `listar_pastas`, `criar_pasta` e
+`mover_arquivo` não aceitam `tenant` e só enxergam as pastas da conta que chamou (pasta de outra
+conta dá 404); `upload_file` com o `tenant` de outra conta grava o documento na raiz dela e recusa
+`pasta` (422) — a pasta da tela Arquivos é sempre da conta do login.
 
 ---
 

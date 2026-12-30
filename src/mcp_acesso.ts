@@ -36,13 +36,15 @@ export function eDeMaquina(nome: string): boolean {
   return MAQUINAS.has(nome);
 }
 
-export type Grupo = "documentos" | "gavetas" | "operação" | "usuários" | "máquinas" | "pareamento";
+export type Grupo = "documentos" | "gavetas" | "arquivos" | "operação" | "usuários" | "máquinas" | "pareamento";
 
 const GRUPOS: Record<string, Grupo> = {
   search: "documentos", ingest: "documentos", ingest_status: "documentos", list_docs: "documentos",
   delete_doc: "documentos", upload_file: "documentos", get_file: "documentos", edit_doc: "documentos",
   rename_doc: "documentos", archive_doc: "documentos",
   list_gavetas: "gavetas", create_gaveta: "gavetas", delete_gaveta: "gavetas",
+  /* v3.134: pastas e arquivos da conta (tela Arquivos) */
+  listar_pastas: "arquivos", criar_pasta: "arquivos", mover_arquivo: "arquivos",
   health: "operação", list_jobs: "operação", chat: "operação", config_provider: "operação",
   mostrar_tela: "operação", web_search: "operação", web_open: "operação", rodar_python: "operação",
   /* v3.84: habilidades da conta — atalhos que o agente lê e administra */

@@ -1667,6 +1667,8 @@ const PROMPT_AGENTE =
   "diga o dado e o período que a pessoa quer e mande o subagente achar a fonte e conferir se a resposta HTTP veio certa antes de usar. " +
   /* v3.113 (T082): arquivo para a pessoa = nexos.anexar; caminho no texto não entrega nada. */
   "Quando a pessoa quer um arquivo (gráfico, planilha, PDF, relatório), mande o subagente gerar, salvar e entregar com nexos.anexar(\"nome.ext\") — caminho de arquivo escrito no texto não entrega nada. " +
+  /* v3.134: as pastas do usuário são a tela Arquivos do Nexos — não a pasta do servidor nem a máquina (conversa 68). */
+  "Quando a pessoa falar das pastas dela no Nexos (tela Arquivos), é o espaço de arquivos da conta: listar_pastas, criar_pasta e mover_arquivo mexem nele, e nexos.anexar(\"arquivo\", pasta=\"Nome\") guarda direto na pasta — não é a pasta do servidor nem a de um computador. " +
   /* v3.113 (T087): o fecho traz a resposta completa e a linha do que foi entregue. */
   "O fecho do subagente traz a resposta completa dele e, embaixo, a linha do que ele entregou (anexo e tela com id): comente o que importa, cite o arquivo pelo nome quando houver e use esse id se precisar pedir o arquivo de novo. " +
   "Você pode delegar em um novo turno enquanto outra tarefa está rodando. O novo trabalho entra na fila da conversa. " +

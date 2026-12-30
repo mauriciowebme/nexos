@@ -155,11 +155,13 @@ def _chamar(_tool, **args):
     return r.get("resultado")
 
 
-def anexar(caminho):
+def anexar(caminho, pasta=None):
     """Entrega ao usuario um arquivo que o script criou (ex: "scripts/saida/planilha.xlsx").
     O arquivo aparece na conversa como anexo baixavel; use depois enviar_para_maquina se
-    a pessoa pedir para mandar para uma maquina. Devolve {"id","nome","bytes"}."""
-    return _chamar("__anexar", caminho=str(caminho))
+    a pessoa pedir para mandar para uma maquina. Devolve {"id","nome","bytes"}.
+    pasta: nome (ou id) de uma pasta da tela Arquivos do Nexos — com isso o anexo ja fica
+    guardado nela (use nexos.listar_pastas()/nexos.criar_pasta(...) antes)."""
+    return _chamar("__anexar", caminho=str(caminho), **(  {"pasta": str(pasta)} if pasta else {}  ))
 
 
 def ferramentas():
@@ -538,7 +540,7 @@ async function garantirDependencias(base: string, venv: string, pedidos: string[
  * é resolvido e conferido contra a raiz ANTES de qualquer leitura, e o realpath pega o caso do
  * symlink que aponta para fora. Sem isso um script poderia anexar /etc/shadow ao chat.
  */
-async function anexarDoScript(caminhoBruto: string, base: string, user: Usuario): Promise<AnexoMeta> {
+async function anexarDoScript(caminhoBruto: string, base: string, user: Usuario, pastaBruta?: unknown): Promise<AnexoMeta> {
   const rel = String(caminhoBruto ?? "").trim();
   if (!rel) throw new Error("anexar: informe o caminho do arquivo (ex: scripts/saida/planilha.xlsx)");
   if (rel.includes("\0")) throw new Error("anexar: caminho invalido");
@@ -561,7 +563,19 @@ async function anexarDoScript(caminhoBruto: string, base: string, user: Usuario)
       `anexar: arquivo de ${(st.size / 1048576).toFixed(1)} MB passa do teto de ${TETO_ANEXO_PY / 1048576} MB para anexo no chat — use enviar_para_maquina`,
     );
   const dados = await readFile(real);
-  return criarAnexo(user, dados, { nome: path.basename(real), host: "servidor" });
+  /* v3.134: `nexos.anexar(caminho, pasta="Manuais")` — a pasta é conferida ANTES
+     de gravar, senão pasta errada deixava o anexo órfão na raiz. */
+  let pastaAlvo: number | null = null;
+  if (pastaBruta !== undefined && pastaBruta !== null && String(pastaBruta).trim() !== "") {
+    const { resolverPasta } = await import("./arquivos");
+    pastaAlvo = await resolverPasta(user, pastaBruta);
+  }
+  const anexo = await criarAnexo(user, dados, { nome: path.basename(real), host: "servidor" });
+  if (pastaAlvo !== null) {
+    const { editarArquivo } = await import("./arquivos");
+    await editarArquivo(user, anexo.id, { pasta_id: pastaAlvo });
+  }
+  return anexo;
 }
 
 /**
@@ -712,7 +726,7 @@ export async function rodarPython(
         const rotulo = nome === "__anexar" ? "anexar" : nome;
         const r =
           nome === "__anexar"
-            ? await anexarDoScript(String(args.caminho ?? ""), base, user)
+            ? await anexarDoScript(String(args.caminho ?? ""), base, user, args.pasta)
             : await chamarToolInterna(nome, args, user);
         if (nome === "__anexar") anexosSaida.push(r as AnexoMeta);
         chamadas.push({ ferramenta: rotulo, ok: true, ms: Date.now() - t0 });

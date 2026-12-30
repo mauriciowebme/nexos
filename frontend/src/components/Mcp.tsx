@@ -20,7 +20,7 @@ const ROTULO_MOTIVO: Record<string, string> = {
   servidor_desligado: "MCP desligado pelo administrador",
 };
 
-const ORDEM_GRUPOS = ["documentos", "gavetas", "operação", "usuários", "máquinas", "pareamento"];
+const ORDEM_GRUPOS = ["documentos", "gavetas", "arquivos", "operação", "usuários", "máquinas", "pareamento"];
 
 export function Mcp({ versao }: { versao?: string }) {
   const { toast } = useToast();
