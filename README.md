@@ -912,18 +912,36 @@ O nexos roda em qualquer ambiente com Docker. Segue um exemplo prático
      navegador; em uso servidor-para-servidor (o padrão) pode ficar vazio
 3. Suba os dois containers pelo painel (Dokploy) ou `docker compose up -d` e exponha a porta via seu proxy.
 
-> **Nota:** a porta 8000 fica exposta só no host (`127.0.0.1:8000`) e na
-> tailnet (`100.64.0.5:8000`); a publicação pra internet é pelo Traefik com o
-> domínio — **nunca `0.0.0.0`** (a API só tem chave, sem login).
-> Cuidado medido no boot de 18/10: o dockerd tentou abrir `100.64.0.5:8000` 6s
-> antes de a interface `tailscale0` existir e falhou com *cannot assign requested
-> address* — publicar porta num IP de VPN depende da VPN já estar de pé.
+> **Nota:** no modelo Application (produção desde 30/12) a porta 8000 **não** é
+> publicada no host — o acesso externo é só pelo Traefik, com o domínio
+> `https://nexos.techupsistemas.com` (a API só tem chave, sem login; nunca
+> publicar em `0.0.0.0`).
 >
-> **Produção atual:** Dokploy do Contabo, serviço `nexos` (fonte github,
-> branch `main`, **autoDeploy ligado** — todo push em `main` reimplanta),
-> domínio `https://nexos.techupsistemas.com`. O `docker-compose.yml` é a
-> receita; as chaves (`NEXOS_USERS`) ficam na aba Environment do painel.
-
+> **Produção atual (30/12 — modelo do PrimeClick):**
+>
+> - **App = card Application `nexos`** no Dokploy do Contabo (appName
+>   `nexos-k6vhx9`, fonte github `mauriciowebme/nexos`, branch `main`,
+>   **autoDeploy ligado** — todo push em `main` reimplanta). Build pelo
+>   `Dockerfile` (build path `/`), healthcheck `/health` e `update order =
+>   start-first` no Swarm → **deploy sem queda** (sobe o novo ao lado, espera
+>   healthy e troca o tráfego). Env no card (aba Environment); volume
+>   `nexos-jidbmc_nexos_arquivos` montado em `/app/dados` (aba Storage).
+> - **Banco = Compose `NexosDb`** (`composePath: ./docker-compose.db.yml`,
+>   mesma branch, **autoDeploy desligado** — deploy manual só quando o YAML do
+>   banco mudar). Volume `nexos-jidbmc_nexos_data` entra por `external: true`
+>   (nome exato — volume novo = banco vazio). Fica na rede `dokploy-network`
+>   (o app alcança pelo nome `nexos-db`) e também na bridge `minirag-rede`
+>   (dev local).
+> - **O compose antigo `nexos`** (app + banco no mesmo YAML, appName
+>   `nexos-jidbmc`) ficou **parado/idle** no painel, com autoDeploy desligado,
+>   só como referência/rollback — **não apertar Deploy nele** (os dois bancos
+>   disputariam o mesmo volume). Papel do banco já é do `NexosDb`.
+> - O `docker-compose.yml` (app+db) e o `docker-compose.app.yml` continuam no
+>   repo como receita de `docker compose up` local; em produção valem o card
+>   Application + o `docker-compose.db.yml`.
+> - Fluxo de branches: `feature/*` → `develop` → `main` (ver "Fluxo de branches"
+>   acima).
+>
 > **Persistência:** o Postgres guarda os dados num volume nomeado
 > (`minirag_data`). O volume sobrevive a reinícios e redeploys; pra zerar
 > tudo (banco + memórias), use `docker-compose down -v`.
@@ -943,6 +961,16 @@ O nexos roda em qualquer ambiente com Docker. Segue um exemplo prático
 > primeiro build volta a baixar torch + modelo, ~500 MB).
 
 ---
+
+## Fluxo de branches
+
+| Branch | Uso |
+|---|---|
+| `main` | **Produção** — push dispara o autodeploy do Application no Dokploy (`https://nexos.techupsistemas.com`). Só release entra aqui. |
+| `develop` | **Trabalho** — toda mudança entra aqui primeiro (criada 30/12). |
+| `feature/*` | Mudanças grandes, tiradas de `develop`. |
+
+Fluxo: `feature/*` → `develop` → revisão → `main`.
 
 ## Variáveis de ambiente
 
