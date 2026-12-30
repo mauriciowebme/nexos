@@ -517,7 +517,11 @@ export default function App() {
            flutuante da 3.93 resolvia o recorte, mas ficou feio e fora do padrão: agora o
            grupo abre embaixo do pai, com filete-guia, animação de altura e a seção atual
            marcada. Fechado na gaveta? Não: no celular o pai só abre o grupo. */
-        const subAberto = cfgAberto && railAberto;
+        /* v3.133: o submenu segue a barra VISÍVEL — na gaveta do celular a barra é sempre
+           aberta (`lateralDe(true, false)`) e o `railAberto` é o estado do computador
+           (localStorage), que nascia falso: o clique em Configurações ligava o grupo mas
+           ele ficava com altura 0 e nada aparecia. */
+        const subAberto = cfgAberto && expandido;
         return (
           <div key="config-grupo" className="rail-grupo">
             {botao}
