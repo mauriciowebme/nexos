@@ -944,6 +944,16 @@ O nexos roda em qualquer ambiente com Docker. Segue um exemplo prático
 
 ---
 
+## Fluxo de branches
+
+| Branch | Uso |
+|---|---|
+| `main` | **Produção** — push dispara o autodeploy no Dokploy (`https://nexos.techupsistemas.com`). Só release entra aqui. |
+| `develop` | **Trabalho** — toda mudança entra aqui primeiro (criada 30/12). |
+| `feature/*` | Mudanças grandes, tiradas de `develop`. |
+
+Fluxo: `feature/*` → `develop` → revisão → `main`.
+
 ## Variáveis de ambiente
 
 > **Nome novo e nome antigo valem.** O app lê `NEXOS_*` e, no boot, copia qualquer
