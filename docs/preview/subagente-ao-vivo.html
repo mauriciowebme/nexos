@@ -1,0 +1,137 @@
+<!doctype html>
+<html lang="pt-BR">
+<head>
+<meta charset="utf-8">
+<title>Nexos · subagente ao vivo</title>
+<style>
+  :root{
+    --bg:#0b0e13; --sup:#11151c; --sup2:#161c25; --sup3:#1c2330;
+    --borda:#232b38; --bordaforte:#313b4b; --txt:#e7edf6; --txt2:#bfc9d6; --txt3:#9aa7b7;
+    --verde:#3fb950; --vermelho:#f85149; --azul:#6cb6ff;
+  }
+  *{box-sizing:border-box}
+  body{margin:0;background:var(--bg);color:var(--txt);
+    font-family:-apple-system,BlinkMacSystemFont,"Segoe UI",Roboto,"Helvetica Neue",Arial,sans-serif;
+    font-size:14px;line-height:1.55;-webkit-font-smoothing:antialiased}
+  .pagina{width:1000px;padding:28px 34px 34px}
+  h1{font-size:21px;font-weight:600;margin:0 0 4px;letter-spacing:-.3px}
+  .sub-cab{color:var(--txt3);font-size:13px;margin:0 0 24px}
+  .faixa{font-size:11.5px;text-transform:uppercase;letter-spacing:.9px;color:var(--txt3);
+    margin:0 0 8px;display:flex;align-items:center;gap:8px}
+  .faixa b{font-weight:600}
+  .faixa.hoje b{color:var(--txt2)}
+  .faixa.novo b{color:var(--azul)}
+  .faixa:after{content:"";flex:1;height:1px;background:var(--borda)}
+
+  /* conversa (tema real: .chat-caixa / .chat-coluna / .msg) */
+  .caixa{width:100%;border:1px solid var(--borda);border-radius:16px;background:#0f1319;overflow:hidden}
+  .coluna{max-width:780px;margin:0 auto;padding:20px 22px 18px}
+  .msg{margin-bottom:10px;white-space:pre-wrap;font-size:14.5px;line-height:1.6}
+  .msg-eu{margin-left:auto;max-width:min(560px,88%);width:fit-content;border:1px solid var(--borda);
+    background:var(--sup2);border-radius:16px;border-bottom-right-radius:6px;padding:10px 14px;margin-bottom:14px}
+  .msg-ia{max-width:none;color:var(--txt)}
+  .msgs{display:flex;flex-direction:column}
+
+  /* anotação do preview (fora do app) */
+  .nota{font-size:12.5px;color:#6d7686;margin:9px 2px 0;font-style:italic}
+
+  /* cartão proposto — tokens da casa (.codigo-vivo / .chat-painel) */
+  .sub{margin-top:6px;border:1px solid var(--borda);border-radius:10px;background:var(--sup);overflow:hidden}
+  .sub.vivo{border-color:var(--bordaforte)}
+  .sub-topo{display:flex;align-items:center;gap:8px;padding:7px 10px 7px 11px;background:var(--sup2);
+    border-bottom:1px solid var(--borda);font-size:12px;color:var(--txt2)}
+  .sub-ponto{width:7px;height:7px;border-radius:50%;background:var(--verde);flex:none;
+    box-shadow:0 0 0 3px rgba(63,185,80,.16)}
+  .sub-rotulo{font-weight:500}
+  .sub-conta{margin-left:auto;font-size:11px;color:var(--txt3);font-variant-numeric:tabular-nums}
+  .btn{border:1px solid var(--borda);background:transparent;color:var(--txt2);font-size:13px;font-weight:500;
+    border-radius:8px;height:28px;padding:0 10px;display:inline-flex;align-items:center;cursor:pointer}
+  .btn-perigo{border-color:rgba(248,81,73,.35);background:rgba(248,81,73,.12);color:var(--vermelho)}
+  .sub-ferr{display:flex;align-items:center;gap:7px;padding:6px 12px;font-size:12.5px;color:var(--txt2)}
+  .sub-ferr + .sub-ferr{border-top:1px solid rgba(35,43,56,.6)}
+  .sub-sinal{width:12px;text-align:center;flex:none;font-size:11px}
+  .sub-sinal.ok{color:var(--verde)}
+  .anel{width:10px;height:10px;border-radius:50%;flex:none;
+    border:1.6px solid var(--sup3);border-top-color:var(--azul)}
+  .sub-ferr-nome{color:var(--txt);font-weight:500}
+  .sub-arg{color:var(--txt3);min-width:0;flex:1;white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
+  .sub-t{color:var(--txt3);font-size:11px;font-variant-numeric:tabular-nums;flex:none}
+  .sub-texto{padding:9px 12px 11px;border-top:1px solid var(--borda);background:#0d1117;
+    font-size:13.5px;line-height:1.55;color:var(--txt2);min-height:44px}
+  .sub-texto .fraco{color:var(--txt3)}
+  .cursor{display:inline-block;width:6px;height:12px;background:var(--azul);vertical-align:-1px;margin-left:2px}
+
+  .momento{font-size:11.5px;color:var(--txt3);margin:14px 0 6px;letter-spacing:.2px}
+  .momento b{color:var(--txt2);font-weight:500}
+  .bloco{margin-bottom:26px}
+  .pe{margin-top:22px;font-size:11.5px;color:#6d7686;text-align:center}
+</style>
+</head>
+<body>
+<div class="pagina">
+  <h1>Ver o subagente trabalhando na conversa</h1>
+  <p class="sub-cab">Mock estático com o tema do Nexos (mesmas cores, fonte e medidas da tela de chat). O texto e os números são exemplo.</p>
+
+  <p class="faixa hoje"><b>Hoje</b> — a conversa fica em silêncio até o fim</p>
+  <div class="caixa bloco">
+    <div class="coluna msgs">
+      <div class="msg msg-eu">quanto tá a Yamaha Fazer 250 usada aí em SP?</div>
+      <div class="msg msg-ia">Já estou vendo o preço da Fazer 250 usada — te aviso assim que sair.</div>
+    </div>
+  </div>
+  <p class="nota">Anotação: daí em diante a tela não mostra mais nada. O subagente trabalha fora da conversa por 2, 3 minutos e só no fim o resultado entra como mensagem.</p>
+
+  <p class="faixa novo" style="margin-top:34px"><b>Proposto</b> — o mesmo cartão, vivo, enquanto ele trabalha</p>
+
+  <div class="caixa bloco">
+    <div class="coluna msgs">
+      <div class="msg msg-eu">quanto tá a Yamaha Fazer 250 usada aí em SP?</div>
+      <div class="msg msg-ia" style="margin-bottom:0">Já estou vendo o preço da Fazer 250 usada — te aviso assim que sair.</div>
+
+      <div class="momento"><b>depois de 3 s</b> — ele abre o trabalho</div>
+      <div class="sub vivo">
+        <div class="sub-topo">
+          <span class="sub-ponto"></span>
+          <span class="sub-rotulo">Subagente · Pesquisa preço da moto</span>
+          <span class="sub-conta">0:03</span>
+          <button class="btn btn-perigo">Cancelar</button>
+        </div>
+        <div class="sub-texto"><span class="fraco">pensando…</span><span class="cursor"></span></div>
+      </div>
+
+      <div class="momento"><b>depois de 22 s</b> — ferramentas e texto aparecem ao vivo, linha por linha</div>
+      <div class="sub vivo">
+        <div class="sub-topo">
+          <span class="sub-ponto"></span>
+          <span class="sub-rotulo">Subagente · Pesquisa preço da moto</span>
+          <span class="sub-conta">0:22</span>
+          <button class="btn btn-perigo">Cancelar</button>
+        </div>
+        <div class="sub-ferr"><span class="sub-sinal ok">✓</span><span class="sub-ferr-nome">web_search</span><span class="sub-arg">Yamaha Fazer 250 usada São Paulo</span><span class="sub-t">1,9 s</span></div>
+        <div class="sub-ferr"><span class="sub-sinal ok">✓</span><span class="sub-ferr-nome">web_search</span><span class="sub-arg">Fazer 250 2020 preço usado</span><span class="sub-t">1,4 s</span></div>
+        <div class="sub-ferr"><span class="anel"></span><span class="sub-ferr-nome">web_search</span><span class="sub-arg">Fazer 250 2021 usada</span></div>
+        <div class="sub-texto">Achei 6 anúncios em SP: a 2020 aparece entre R$ 19.900 e R$ 22.000<span class="cursor"></span></div>
+      </div>
+
+      <div class="momento"><b>depois de 41 s</b> — o texto continua correndo; o botão para a tarefa de verdade</div>
+      <div class="sub vivo">
+        <div class="sub-topo">
+          <span class="sub-ponto"></span>
+          <span class="sub-rotulo">Subagente · Pesquisa preço da moto</span>
+          <span class="sub-conta">0:41</span>
+          <button class="btn btn-perigo">Cancelar</button>
+        </div>
+        <div class="sub-ferr"><span class="sub-sinal ok">✓</span><span class="sub-ferr-nome">web_search</span><span class="sub-arg">Yamaha Fazer 250 usada São Paulo</span><span class="sub-t">1,9 s</span></div>
+        <div class="sub-ferr"><span class="sub-sinal ok">✓</span><span class="sub-ferr-nome">web_search</span><span class="sub-arg">Fazer 250 2020 preço usado</span><span class="sub-t">1,4 s</span></div>
+        <div class="sub-ferr"><span class="sub-sinal ok">✓</span><span class="sub-ferr-nome">web_search</span><span class="sub-arg">Fazer 250 2021 usada</span><span class="sub-t">2,1 s</span></div>
+        <div class="sub-ferr"><span class="anel"></span><span class="sub-ferr-nome">ler_página</span><span class="sub-arg">mercadolivre.com.br/…/fazer-250-2020</span></div>
+        <div class="sub-texto">Achei 6 anúncios em SP: a 2020 aparece entre R$ 19.900 e R$ 22.000 e a 2021 entre R$ 23.500 e R$ 25.900. Vou conferir a média das três primeiras<span class="cursor"></span></div>
+      </div>
+    </div>
+  </div>
+  <p class="nota">Anotação: acabou? o cartão some e o resultado entra como mensagem normal, igual hoje. Com <b style="color:#9aa7b7;font-style:normal;font-weight:500">Cancelar</b> ele para no meio.</p>
+
+  <p class="pe">preview Nexos · subagente ao vivo · números e textos de exemplo</p>
+</div>
+</body>
+</html>

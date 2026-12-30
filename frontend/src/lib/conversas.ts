@@ -22,7 +22,13 @@ export type ConversaMeta = {
 
 export type ListaConversas = { conversas: ConversaMeta[]; contagem: { ativas: number; arquivadas: number } };
 
-export type FechosDaConversa = { depois_de: string | null; pendentes: string[] };
+/** v3.133: `pendentes_detalhe` traz id + nome + pergunta das tarefas rodando/na fila — é o que
+ *  o cartão do rodapé mostra depois de recarregar ("Em execução · Nome curto"). */
+export type FechosDaConversa = {
+  depois_de: string | null;
+  pendentes: string[];
+  pendentes_detalhe?: { id: string; nome?: string | null; pergunta?: string | null }[];
+};
 
 export type MensagemServidor = {
   id: number;

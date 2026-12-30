@@ -165,12 +165,13 @@ export async function verConversa(
   /* v3.113 (T077): o cursor anda pela hora de CONCLUSÃO (`terminado_em`), não pela ordem da
      fila — mover um pedido reordena a fila, mas não muda a ordem em que os fechos saíram. */
   const fechos = opts.incluirFechos
-    ? (await q<{ depois_de: string | null; pendentes: string[] }>(
+    ? (await q<{ depois_de: string | null; pendentes: string[]; pendentes_detalhe: unknown[] }>(
         `WITH pendentes AS (
-           SELECT id FROM chat_tarefas
+           SELECT id, nome, pergunta FROM chat_tarefas
            WHERE tenant = $1 AND conversa_id = $2 AND tipo = 'subagente' AND status IN ('rodando', 'na_fila')
          )
-         SELECT ARRAY(SELECT id FROM pendentes) AS pendentes, (
+         SELECT ARRAY(SELECT id FROM pendentes) AS pendentes,
+           COALESCE((SELECT json_agg(json_build_object('id', id, 'nome', nome, 'pergunta', pergunta) ORDER BY id) FROM pendentes), '[]'::json) AS pendentes_detalhe, (
            SELECT t.id FROM chat_tarefas t
            WHERE t.tenant = $1 AND t.conversa_id = $2 AND t.tipo = 'subagente' AND t.terminado_em IS NOT NULL
            ORDER BY t.terminado_em DESC, t.id DESC LIMIT 1

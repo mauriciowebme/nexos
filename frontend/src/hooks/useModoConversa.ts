@@ -761,9 +761,26 @@ export function useModoConversa({ conversaId, escopo, chave, conta, tenant, envi
             atual.cursor = null;
             atual.relerCursor = false;
           }
-          if (escutando || vozAtiva) {
-            for (const tarefaId of fechos?.pendentes ?? []) {
-              if (!atual.tarefas.has(tarefaId)) atual.tarefas.set(tarefaId, { id: tarefaId, estado: "pendente", ate: 0 });
+          /* v3.133: tarefa rodando no servidor entra na lista SEM depender de voz — é o que
+             mostra o chip "1 tarefa" ao abrir/recarregar a conversa com o subagente rodando.
+             (`fechos.pendentes` já vem só com status rodando/na_fila; o fantasma é limpo pelo
+             `tarefasQueSumiram` quando o fecho responde sem nada pendente.) */
+          const detalhe = new Map((fechos?.pendentes_detalhe ?? []).map((t) => [t.id, t]));
+          for (const tarefaId of fechos?.pendentes ?? []) {
+            const existente = atual.tarefas.get(tarefaId);
+            if (!existente) {
+              const d = detalhe.get(tarefaId);
+              atual.tarefas.set(tarefaId, {
+                /* v3.134: `ate` é o prazo de 1,5 s de consulta (ver o finally do consultarFecho).
+                   Com 0 a tarefa restaurada nascia "fora do prazo" e a consulta caía direto no
+                   intervalo de 10 s — o cartão ficava até 10 s na tela depois do fim. */
+                id: tarefaId, estado: "pendente", ate: Date.now() + LIMITE_FECHO,
+                nome: d?.nome?.trim() || undefined, pedido: d?.pergunta?.trim() || undefined,
+              });
+            } else if (!existente.nome || !existente.pedido) {
+              const d = detalhe.get(tarefaId);
+              existente.nome = existente.nome || d?.nome?.trim() || undefined;
+              existente.pedido = existente.pedido || d?.pergunta?.trim() || undefined;
             }
           }
         }
@@ -845,8 +862,13 @@ export function useModoConversa({ conversaId, escopo, chave, conta, tenant, envi
         }
       } finally {
         window.clearTimeout(prazo);
-        if (vigente()) {
-          pedidoFecho = undefined;
+        /* v3.134: a trava `pedidoFecho` saía presa quando a consulta perdia a vigência no meio
+           (a conversa trocava por `definirId` no meio do turno, sem `cancelarConsultaFecho`).
+           Com ela presa, todo `agendarFecho` seguinte voltava na primeira linha e a consulta
+           morria de vez — o cartão da tarefa ficava na tela para sempre. Agora sempre solta. */
+        const aindaVigente = vigente();
+        if (pedidoFecho === pedido) pedidoFecho = undefined;
+        if (aindaVigente) {
           publicarTarefas();
           anunciarResultado();
           if (relerConversa) agendarFecho(true);
@@ -854,6 +876,9 @@ export function useModoConversa({ conversaId, escopo, chave, conta, tenant, envi
             const emPrazo = Array.from(atual.tarefas.values()).some((t) => ehPendente(t) && Date.now() < t.ate);
             agendarFecho(false, atraso && !emPrazo ? 10_000 : atraso);
           }
+        } else if (relerConversa) {
+          /* a conversa da vez já pediu releitura — segue nela */
+          agendarFecho(true);
         }
       }
     }
@@ -921,7 +946,10 @@ export function useModoConversa({ conversaId, escopo, chave, conta, tenant, envi
        falado ao terminar — o transporte avisa o fim do turno pelo mesmo callback da voz. */
     function registrarFinal(pedido: string) {
       return (dados: Record<string, unknown> | null, erro?: string) => {
-        if (!vozAtiva || encerrado) return;
+        /* v3.133: sem `Falar`, o turno digitado também registra a tarefa delegada — é o que
+           alimenta o chip "1 tarefa" e o Cancelar no rodapé. Falar/ouvir segue gateado por
+           `vozAtiva` dentro de `absorverFinal`. */
+        if (encerrado) return;
         absorverFinal(dados, erro, pedido, false, true);
       };
     }
@@ -1216,7 +1244,9 @@ export function useModoConversa({ conversaId, escopo, chave, conta, tenant, envi
       chaveAtual = novaChave;
       publicarTarefas();
       if (escutando && !adotouRascunho) iniciarMicrofone();
-      if (!adotouRascunho && (escutando || vozAtiva || (id !== null && temTarefaPendente(registro(id))))) agendarFecho(true);
+      /* v3.133: com ou sem voz, abrir a conversa consulta os fechos — é por aqui que a
+         tarefa rodando no servidor entra na lista (chip "1 tarefa") depois de recarregar. */
+      if (!adotouRascunho && id !== null) agendarFecho(true);
     }
 
     /* v3.118.0: ao ocultar, descarte a captura local e preserve apenas o resultado de
