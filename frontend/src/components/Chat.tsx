@@ -1424,9 +1424,19 @@ export function Chat({
       else sessionStorage.removeItem(chavePainelTarefas);
     } catch { /* armazenamento indisponível: o painel só não lembra */ }
   }, [verTarefas, chavePainelTarefas]);
+  /* v3.140: só fecha sozinho depois de ter mostrado algo — no primeiro desenho da página a
+     contagem ainda é zero (o servidor não respondeu) e fechar ali apagava a lista que o F5
+     devia manter aberta. */
+  const teveTarefaNaTela = useRef(false);
   useEffect(() => {
-    /* fecha só quando não há nada mesmo — nem tarefa, nem fila, nem turno rodando */
-    if (itensFila === 0 && !snap.rodando) setVerTarefas(false);
+    if (itensFila > 0) {
+      teveTarefaNaTela.current = true;
+      return;
+    }
+    if (teveTarefaNaTela.current && !snap.rodando) {
+      teveTarefaNaTela.current = false;
+      setVerTarefas(false);
+    }
   }, [itensFila, snap.rodando]);
 
   /* v3.120.0: autofalante por resposta — guarda qual balão está falando para o botão
