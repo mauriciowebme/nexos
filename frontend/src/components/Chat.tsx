@@ -147,7 +147,7 @@ function MedidorContextoDetalhe({ ctx }: { ctx: RetratoContexto }) {
 }
 
 /** linha de status da tarefa viva (GET /chat/tarefas e GET /chat/tarefa/:id) */
-type TarefaStatus = { id: string; pergunta?: string; status: string; parcial: string; ferramentas?: unknown[]; telas?: unknown[]; aviso?: string | null; conversa_id?: number | null; tarefa_id?: string | null };
+type TarefaStatus = { id: string; pergunta?: string; status: string; parcial: string; ferramentas?: unknown[]; telas?: unknown[]; aviso?: string | null; conversa_id?: number | null; tarefa_id?: string | null; tarefa_ids?: string[] };
 
 type FechoTexto = { estado: "aguardando" | "pronto" | "erro"; tarefa_id: string | null };
 /* v3.118.0: os estados do pedido falado continuam visíveis enquanto o servidor trabalha. */
@@ -215,7 +215,7 @@ async function bombearTarefa(
       if (t && t.status !== "rodando") {
         if (t.status === "terminou") return {
           resposta: t.parcial, ferramentas: t.ferramentas ?? [], telas: t.telas ?? [], aviso: t.aviso ?? null,
-          conversa_id: t.conversa_id, tarefa_id: t.tarefa_id,
+          conversa_id: t.conversa_id, tarefa_id: t.tarefa_id, tarefa_ids: t.tarefa_ids,
         };
         throw new ApiErro(0, t.aviso || "a tarefa falhou");
       }
@@ -865,11 +865,15 @@ export function Chat({
   }, []);
 
   const acompanharTurnoTexto = useCallback((origem: string, dados: Record<string, unknown> | null) => {
-    if (typeof dados?.conversa_id !== "number" || typeof dados.tarefa_id !== "string" ||
-      !Array.isArray(dados.ferramentas)) return;
+    if (typeof dados?.conversa_id !== "number" || !Array.isArray(dados.ferramentas)) return;
+    /* v3.138 — o turno pode delegar mais de uma tarefa: entram todas na fila de fechos. */
+    const ids = Array.isArray(dados.tarefa_ids)
+      ? (dados.tarefa_ids as unknown[]).filter((x): x is string => typeof x === "string")
+      : typeof dados.tarefa_id === "string" ? [dados.tarefa_id] : [];
+    if (!ids.length) return;
     const delegacoes = dados.ferramentas.filter(ehDelegacao);
     if (delegacoes.some((f) => f.ok === false) || !delegacoes.some((f) => f.ok === true)) return;
-    prepararFechosTexto(origem, dados.conversa_id, { depois_de: null, pendentes: [dados.tarefa_id] });
+    prepararFechosTexto(origem, dados.conversa_id, { depois_de: null, pendentes: ids });
   }, [prepararFechosTexto]);
 
   useEffect(() => {
@@ -1674,9 +1678,9 @@ export function Chat({
           <span className="chat-ctx-rot">modelo</span> {provider?.modelo ?? "—"}
         </span>
         <span className="flex-1" />
-        {/* v3.105 (dono, 20/12): no celular a coluna de conversas está na gaveta, então
-            "nova conversa" fica na linha do topo, fora dela. No desktop a coluna está
-            à vista e este botão some (CSS .chat-nova), para não haver dois iguais. */}
+        {/* T093 (dono, 30/12): o "+" de "nova conversa" fica aqui em TODAS as larguras —
+            no computador ele substitui o botão largo da coluna de conversas (que não existe
+            mais lá); no celular é o que já existia, com a gaveta mantendo o botão largo. */}
         <button
           id="chatNovaConversa"
           className="chat-nova"
@@ -2339,10 +2343,12 @@ export function Chat({
                         </div>
                         {tarefa.nome && tarefa.pedido && <div className="chat-painel-ped">{tarefa.pedido}</div>}
                       </div>
-                      {tarefa.estado === "rodando" && (
+                      {(tarefa.estado === "rodando" || tarefa.estado === "na_fila") && (
                         <button type="button" className="btn btn-mini btn-perigo" disabled={tarefa.cancelando || tarefa.cancelamentoAceito}
                           onClick={() => modoConversa.cancelarTarefa(tarefa.id)}>
-                          {tarefa.cancelando || tarefa.cancelamentoAceito ? "Cancelando…" : "Cancelar"}
+                          {tarefa.estado === "na_fila"
+                            ? tarefa.cancelando || tarefa.cancelamentoAceito ? "Removendo…" : "Remover"
+                            : tarefa.cancelando || tarefa.cancelamentoAceito ? "Cancelando…" : "Cancelar"}
                         </button>
                       )}
                     </div>

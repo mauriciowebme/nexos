@@ -789,6 +789,10 @@ export function useModoConversa({ conversaId, escopo, chave, conta, tenant, envi
           conversa_id: id, depois_de: atual.cursor, tenant,
         }), { signal: pedido.signal });
         if (!vigente()) return;
+        /* v3.138 — tarefa que nasceu fora deste turno (outra aba, outro aparelho) só chega
+           como id em `pendentes`: sem isto o cartão dela não aparecia até recarregar. Pede a
+           releitura da conversa, que traz nome e pergunta de cada uma. */
+        if ((fecho.pendentes ?? []).some((pendente) => !atual.tarefas.has(pendente))) relerConversa = true;
         if (!fecho.tarefa_id) {
           /* v3.122.1: o servidor não tem nada a entregar. Tarefa local ainda aberta que ele não
              lista como pendente é fantasma (linha limpa no boot, id velho restaurado da aba) —
@@ -909,16 +913,21 @@ export function useModoConversa({ conversaId, escopo, chave, conta, tenant, envi
       if (idAtual === null) return;
       const id = idAtual;
       const tarefa = registro(id).tarefas.get(tarefaId);
-      if (tarefa?.estado !== "rodando" || tarefa.cancelando || tarefa.cancelamentoAceito) return;
+      /* v3.138 — a linha "Na fila" também tem ação: Remover (mesma rota do
+         `subagente_remover`). O rodando continua com Cancelar. */
+      if (!tarefa || (tarefa.estado !== "rodando" && tarefa.estado !== "na_fila") ||
+        tarefa.cancelando || tarefa.cancelamentoAceito) return;
+      const removendo = tarefa.estado === "na_fila";
       tarefa.cancelando = true;
       publicarTarefas();
       try {
-        const r = await api<{ vivia: boolean }>(`/chat/tarefa/${encodeURIComponent(tarefaId)}/cancelar?` + qs({ tenant }), {
-          method: "POST", body: "{}",
-          signal: AbortSignal.timeout(PRAZO_CONSULTA),
-        });
-        tarefa.cancelamentoAceito = r.vivia;
-        if (!encerrado && idAtual === id && !r.vivia) setErroChat("O servidor não encontrou uma execução que pudesse cancelar.");
+        const r = await api<{ vivia: boolean }>(
+          `/chat/tarefa/${encodeURIComponent(tarefaId)}/${removendo ? "remover" : "cancelar"}?` + qs({ tenant }), {
+            method: "POST", body: "{}",
+            signal: AbortSignal.timeout(PRAZO_CONSULTA),
+          });
+        tarefa.cancelamentoAceito = removendo ? true : r.vivia;
+        if (!encerrado && idAtual === id && !removendo && !r.vivia) setErroChat("O servidor não encontrou uma execução que pudesse cancelar.");
       } catch (erro) {
         if (!encerrado && idAtual === id) setErroChat(erro instanceof Error ? erro.message : "Não foi possível cancelar a tarefa.");
       } finally {
@@ -970,16 +979,31 @@ export function useModoConversa({ conversaId, escopo, chave, conta, tenant, envi
       const delegacoes = Array.isArray(dados.ferramentas)
         ? dados.ferramentas.filter((f) => f?.servidor === "agente" && f.nome === "delegar") : [];
       const delegacao = delegacoes.find((f) => f.ok === true);
-      if (typeof dados.tarefa_id === "string" && (!delegacoes.length || delegacao)) {
+      /* v3.138 — o turno pode devolver VÁRIAS tarefas (`tarefas`), cada uma com o nome e a
+         própria pergunta. O subtítulo do cartão é a pergunta da tarefa, não o texto do chat. */
+      type TarefaDelegada = { id: string; nome?: string | null; pergunta?: string | null; situacao?: string };
+      const declaradas: TarefaDelegada[] = Array.isArray(dados.tarefas)
+        ? (dados.tarefas as TarefaDelegada[]).filter((t) => typeof t?.id === "string") : [];
+      const recebidas: TarefaDelegada[] = declaradas.length ? declaradas
+        : typeof dados.tarefa_id === "string"
+          ? [{ id: dados.tarefa_id, nome: typeof dados.tarefa_nome === "string" ? dados.tarefa_nome : null }]
+          : [];
+      if (recebidas.length && (!delegacoes.length || delegacao)) {
         const saida = String(delegacao?.saida ?? "");
-        const estado = saida.startsWith("Na fila, id ") ? "na_fila" : saida.startsWith("Rodando, id ") ? "rodando" : "pendente";
-        const tarefa = atual.tarefas.get(dados.tarefa_id) ?? {
-          id: dados.tarefa_id, pedido, estado, ate: Date.now() + LIMITE_FECHO,
-        };
-        const nome = typeof dados.tarefa_nome === "string" ? dados.tarefa_nome.trim() : "";
-        if (nome) tarefa.nome = nome;
-        tarefa.guardarNaAba = true;
-        atual.tarefas.set(tarefa.id, tarefa);
+        const estadoDaSaida = saida.startsWith("Na fila, id ") ? "na_fila" : saida.startsWith("Rodando, id ") ? "rodando" : "pendente";
+        for (const recebida of recebidas) {
+          const pergunta = typeof recebida.pergunta === "string" ? recebida.pergunta.trim() : "";
+          const estado = recebida.situacao === "rodando" ? "rodando"
+            : recebida.situacao === "na_fila" ? "na_fila" : estadoDaSaida;
+          const tarefa = atual.tarefas.get(recebida.id) ?? {
+            id: recebida.id, pedido: pergunta || pedido, estado, ate: Date.now() + LIMITE_FECHO,
+          };
+          if (pergunta) tarefa.pedido = pergunta;
+          const nome = typeof recebida.nome === "string" ? recebida.nome.trim() : "";
+          if (nome) tarefa.nome = nome;
+          tarefa.guardarNaAba = true;
+          atual.tarefas.set(tarefa.id, tarefa);
+        }
         guardarIds(atual);
         atual.relerCursor = true;
       }
