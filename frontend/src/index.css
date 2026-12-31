@@ -1174,11 +1174,21 @@
   /* T093 (dono, 30/12): o "+" do topo vale em TODAS as larguras — no computador ele
      substitui o botão largo "＋ nova conversa" da coluna (que some abaixo; senão são dois
      iguais). No celular a gaveta continua com o botão largo, onde cabe a palavra. */
+  /* v3.138.1 (dono, 31/12): no computador o botão traz a palavra "nova conversa" ao lado
+     do "+" (largura pelo texto); no celular fica só o "+", como já era. */
   .chat-nova {
-    @apply inline-flex h-9 w-9 cursor-pointer items-center justify-center rounded-[11px] px-0
-      text-verde transition-colors;
+    @apply inline-flex h-9 w-auto cursor-pointer items-center justify-center gap-1.5
+      rounded-[11px] px-3 text-[13px] font-[550] text-verde transition-colors;
     background: color-mix(in srgb, var(--verde, #4ccd60) 12%, transparent);
     border: 1px solid color-mix(in srgb, var(--verde, #4ccd60) 35%, transparent);
+  }
+  @media (max-width: 1023px) {
+    .chat-nova {
+      @apply w-9 px-0;
+    }
+    .chat-nova-txt {
+      display: none;
+    }
   }
   .chat-nova:hover {
     background: color-mix(in srgb, var(--verde, #4ccd60) 20%, transparent);
