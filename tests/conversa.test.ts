@@ -14,7 +14,7 @@ import {
   chaveConversa, definirConversa, definirModeloDoChat, enviar, estado, pedirParada, reativar, registrarTarefa, repetirUltima, semear, tarefaViva,
   capturaNaJanela, estadoFechoVoz, falaExpirada, JANELA_VOZ_MS, JUNTA_FALA_MS,
   nomeDoCartao, podeContinuarFala, retirarVozDaFila, tarefasQueSumiram, textoFechoVoz, VALIDADE_FALA_MS, type Transportar,
-  rotuloDasTarefas,
+  rotuloDasTarefas, saudacao, quandoCurto,
 } from "../frontend/src/lib/conversa";
 import type { EventoTransporte, SegmentoRastro } from "../frontend/src/lib/conversa";
 import { enderecoDe, lerEndereco } from "../frontend/src/lib/rota";
@@ -414,4 +414,22 @@ test("v3.140.2 — o rótulo do chip conta só tarefas (áudio não entra na con
   assert.equal(rotuloDasTarefas(1), "1 tarefa");
   assert.equal(rotuloDasTarefas(3), "3 tarefas");
   assert.equal(rotuloDasTarefas(0), "0 tarefas");
+});
+
+/* v3.142 — a tela de nova conversa cumprimenta pela hora e mostra quando foi cada conversa. */
+test("v3.142 — saudação segue a hora do relógio", () => {
+  assert.equal(saudacao(0), "Bom dia");
+  assert.equal(saudacao(11), "Bom dia");
+  assert.equal(saudacao(12), "Boa tarde");
+  assert.equal(saudacao(17), "Boa tarde");
+  assert.equal(saudacao(18), "Boa noite");
+  assert.equal(saudacao(23), "Boa noite");
+});
+
+test("v3.142 — quandoCurto: hoje com hora, ontem com hora, dia/mês no resto", () => {
+  const agora = new Date(2026, 11, 31, 20, 30);
+  assert.equal(quandoCurto(new Date(2026, 11, 31, 9, 5).toISOString(), agora), "hoje 09:05");
+  assert.equal(quandoCurto(new Date(2026, 11, 30, 14, 2).toISOString(), agora), "ontem 14:02");
+  assert.equal(quandoCurto(new Date(2026, 11, 27, 10, 0).toISOString(), agora), "27/12");
+  assert.equal(quandoCurto("nao-e-data", agora), "");
 });

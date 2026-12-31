@@ -3,7 +3,7 @@ import { api, ApiErro, blobUrl, get, getStream, post, postStream, qs, subirAnexo
 import { useToast } from "./Toast";
 import { mdParaHtml } from "../lib/md";
 import { TelaGerada } from "./TelaGerada";
-import { abrirConversa, marcarConversaComoLida, type FechosDaConversa } from "../lib/conversas";
+import { abrirConversa, listarConversas, marcarConversaComoLida, type ConversaMeta, type FechosDaConversa } from "../lib/conversas";
 import { useModoConversa } from "../hooks/useModoConversa";
 import {
   apararAteSid,
@@ -29,7 +29,7 @@ import {
   type Linha,
   type SegmentoRastro,
   type Transportar, tarefaViva, falarNoTurno, type AnexoEnviado, type RetratoContexto, velocidadeDoCusto,
-  nomeDoCartao, type EstadoTarefaVoz, rotuloDasTarefas } from "../lib/conversa";
+  nomeDoCartao, type EstadoTarefaVoz, rotuloDasTarefas, saudacao, quandoCurto } from "../lib/conversa";
 import type { ChatHistorico, Compactacao, Provedor, ProviderResp } from "../types";
 
 /** v3.73: número no jeito brasileiro (18.400), porque o do medidor é lido por gente. */
@@ -650,6 +650,8 @@ function AnexoBolha({ a }: { a: AnexoArquivo }) {
 
 export function Chat({
   escopo,
+  nome = "",
+  onAbrirConversa,
   operador,
   provider,
   onProviderConfirmado,
@@ -688,6 +690,10 @@ export function Chat({
   onNova: () => void;
   /** v3.127.2: no computador a coluna de conversas está recolhida (o topo ganha "conversas") */
   conversasRecolhidas?: boolean;
+  /** v3.142: o nome de quem está falando — o cumprimento da tela de nova conversa */
+  nome?: string;
+  /** v3.142: clicar num resumo abre aquela conversa */
+  onAbrirConversa?: (id: number) => void;
 }) {
   const { toast } = useToast();
   const [memoria, setMemoria] = useState(escopo.memoria);
@@ -721,6 +727,20 @@ export function Chat({
   /* v3.84: os cartões da tela inicial vêm das HABILIDADES favoritas da conta; sem nenhuma,
      fica o conjunto padrão do código (a home nunca abre vazia). */
   const [cartoes, setCartoes] = useState<ExemploCartao[]>(EXEMPLOS_VAZIO);
+  /* v3.142 (dono, 31/12): a tela de nova conversa abre com os resumos das últimas 5 conversas
+     (título + última resposta + quando). Lê da lista que já existe — sem chamar o modelo. */
+  const [resumos, setResumos] = useState<ConversaMeta[]>([]);
+  useEffect(() => {
+    if (conversaId !== null) return;
+    let vivo = true;
+    listarConversas({ memoria: escopo.memoria, tenant: escopo.tenant, limit: 5 })
+      .then((r) => {
+        if (!vivo) return;
+        setResumos((r.conversas ?? []).filter((c) => Number(c.mensagens ?? 0) > 0).slice(0, 5));
+      })
+      .catch(() => { /* sem lista: a tela fica como era */ });
+    return () => { vivo = false; };
+  }, [conversaId, escopo.memoria, escopo.tenant, resetSinal]);
   const ajustesRef = useRef<HTMLDivElement | null>(null);
   useEffect(() => {
     if (!ajustesAberto) return;
@@ -1885,7 +1905,34 @@ export function Chat({
               /* v3.22 (preview aprovado): estado vazio — boas-vindas + 4 exemplos clicáveis.
                  O clique cai o texto no campo e foca. Textos literais da maquete aprovada. */
               <div className="chat-vazio" id="chatVazio">
-                <p className="chat-vazio-titulo">Boa. Sua memória está aqui.</p>
+                {/* v3.142 (dono, 31/12): "Bom dia/Boa tarde/Boa noite, Nome." + os resumos das
+                    últimas 5 conversas — tudo cabendo na tela, sem rolagem. */}
+                <p className="chat-vazio-titulo">
+                  {saudacao(new Date().getHours())}{nome ? `, ${nome.split(" ")[0]}` : ""}.
+                </p>
+                {resumos.length > 0 ? (
+                  <>
+                    <p className="chat-vazio-sub">Estes são seus resumos das últimas conversas:</p>
+                    <div className="chat-resumos" data-testid="chatResumos">
+                      {resumos.map((c) => (
+                        <button
+                          key={c.id}
+                          type="button"
+                          className="chat-resumo"
+                          onClick={() => onAbrirConversa?.(c.id)}
+                          title={c.titulo}
+                        >
+                          <span className="chat-resumo-topo">
+                            <span className="chat-resumo-tit">{c.titulo || "nova conversa"}</span>
+                            <span className="chat-resumo-quando">{quandoCurto(c.atualizado_em)}</span>
+                          </span>
+                          {c.previa && <span className="chat-resumo-previa">{c.previa}</span>}
+                        </button>
+                      ))}
+                    </div>
+                  </>
+                ) : (
+                <>
                 <p className="chat-vazio-sub">Pergunte com suas palavras, ou comece por uma destas:</p>
                 <div className="chat-chips">
                   {cartoes.map((ex) => (
@@ -1912,6 +1959,8 @@ export function Chat({
                     </button>
                   ))}
                 </div>
+                </>
+                )}
               </div>
             )
           )}
