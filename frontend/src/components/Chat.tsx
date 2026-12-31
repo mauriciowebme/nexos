@@ -29,7 +29,7 @@ import {
   type Linha,
   type SegmentoRastro,
   type Transportar, tarefaViva, falarNoTurno, type AnexoEnviado, type RetratoContexto, velocidadeDoCusto,
-  nomeDoCartao, type EstadoTarefaVoz, contagemDaFila } from "../lib/conversa";
+  nomeDoCartao, type EstadoTarefaVoz, rotuloDasTarefas } from "../lib/conversa";
 import type { ChatHistorico, Compactacao, Provedor, ProviderResp } from "../types";
 
 /** v3.73: número no jeito brasileiro (18.400), porque o do medidor é lido por gente. */
@@ -1390,24 +1390,25 @@ export function Chat({
   const vozNaFila = snap.fila.filter((turno) => turno.opcoes?.voz);
 
   /* v3.120.1: a linha de estado da voz (Preparando/Falando/Escutando) mora junto com o
-     "Parar fala" na MESMA linha — antes o botão caía numa linha separada. */
-  const linhaVoz = modoConversa.ouvindo
-    ? [vozEmExecucao && "Pensando…", modoConversa.audioEstado, modoConversa.estadoEscuta].filter(Boolean).join(" · ")
-    : modoConversa.audioEstado;
+     "Parar fala" na MESMA linha — antes o botão caía numa linha separada.
+     v3.141: a fila de ÁUDIO tem a sua linha (contagem própria) — nada de áudio no chip nem no
+     painel das tarefas. */
+  const audioNaFila = vozNaFila.length + modoConversa.fila.length;
+  const linhaVoz = [
+    modoConversa.ouvindo ? vozEmExecucao && "Pensando…" : "",
+    modoConversa.audioEstado,
+    modoConversa.ouvindo ? modoConversa.estadoEscuta : "",
+    audioNaFila ? `${audioNaFila} áudio${audioNaFila > 1 ? "s" : ""} na fila` : "",
+  ].filter(Boolean).join(" · ");
 
-  /* v3.123 — rodapé enxuto: o que está vivo (tarefas em andamento e filas) entra no chip e
-     no painel; a linha de estado só mostra o chip, a voz e o %. Clicar abre/fecha. */
+  /* v3.123 — rodapé enxuto: o que está vivo entra no chip e no painel; a linha de estado só
+     mostra o chip, a voz e o %. Clicar abre/fecha.
+     v3.141 (dono, 31/12): chip e painel são SÓ da fila de execução (tarefas delegadas). */
   const tarefasVivas = modoConversa.tarefas.filter(
     (t) => t.estado === "pendente" || t.estado === "na_fila" || t.estado === "rodando",
   );
-  /* v3.140: o turno de voz em execução também é trabalho pendente — na janela entre o áudio
-     sair da fila e a tarefa delegada aparecer, a conta caía a zero e o chip E A LISTA
-     sumiam da tela. */
-  const { itens: itensFila, rotulo: rotuloTarefas } = contagemDaFila({
-    tarefas: tarefasVivas.length,
-    naFila: vozNaFila.length + modoConversa.fila.length,
-    turnoVoz: !!vozEmExecucao,
-  });
+  const itensFila = tarefasVivas.length;
+  const rotuloTarefas = rotuloDasTarefas(itensFila);
   /* v3.140: a lista aberta sobrevive ao F5 — atualizar a página não pode "sumir" com ela. */
   const chavePainelTarefas = `nexos.tarefas.abertas.${escopo.tenant}`;
   const [verTarefas, setVerTarefas] = useState(() => {
@@ -2487,35 +2488,6 @@ export function Chat({
                     </div>
                     );
                   })}
-                  {vozEmExecucao && (
-                    <div className="chat-painel-linha">
-                      <div className="chat-painel-txt">
-                        <div className="chat-painel-est viva">Processando…</div>
-                        <div className="chat-painel-ped corta" title={vozEmExecucao.texto}>{vozEmExecucao.texto}</div>
-                      </div>
-                    </div>
-                  )}
-                  {vozNaFila.map((turno) => (
-                    <div key={turno.id} className="chat-painel-linha">
-                      <div className="chat-painel-txt">
-                        <div className="chat-painel-est">Na fila</div>
-                        <div className="chat-painel-ped">{turno.texto}</div>
-                      </div>
-                    </div>
-                  ))}
-                  {modoConversa.fila.map((fala) => (
-                    <div key={fala.ordem} className="chat-painel-linha">
-                      <div className="chat-painel-txt">
-                        <div className="chat-painel-est">Na fila</div>
-                        <div className="chat-painel-ped">{fala.texto}</div>
-                      </div>
-                    </div>
-                  ))}
-                  {modoConversa.avisoFila && <p className="chat-painel-nota">{modoConversa.avisoFila}</p>}
-                  {modoConversa.semSintese && (modoConversa.ouvindo || modoConversa.falando) && (
-                    <p className="chat-painel-nota">A síntese de voz está indisponível.</p>
-                  )}
-                  {modoConversa.semStt && <p className="chat-painel-nota">A transcrição do servidor está indisponível.</p>}
                 </div>
               )}
               <div className="chat-estado">
@@ -2549,8 +2521,17 @@ export function Chat({
                   <MedidorContexto ctx={snap.contexto} aberto={contextoAberto} onToggle={() => setContextoAberto((v) => !v)} />
                 )}
               </div>
+              {/* v3.141: avisos da VOZ moram aqui, junto da linha da voz — não no painel das tarefas */}
+              {(modoConversa.avisoFila || (modoConversa.semSintese && (modoConversa.ouvindo || modoConversa.falando))) && (
+                <p className="chat-painel-nota px-1">
+                  {[modoConversa.avisoFila,
+                    modoConversa.semSintese && (modoConversa.ouvindo || modoConversa.falando) ? "A síntese de voz está indisponível." : ""]
+                    .filter(Boolean).join(" ")}
+                </p>
+              )}
               {(modoConversa.podeRetomar || modoConversa.tentarMicrofone || modoConversa.semStt) && (
                 <div className="flex flex-wrap gap-2 px-1 pt-1">
+                  {modoConversa.semStt && <p className="chat-painel-nota">A transcrição do servidor está indisponível.</p>}
                   {modoConversa.podeRetomar && (
                     <button type="button" className="btn btn-mini" onClick={modoConversa.retomar}>Retomar</button>
                   )}
