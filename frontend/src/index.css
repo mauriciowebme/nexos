@@ -1171,22 +1171,17 @@
   }
   /* v3.81.1: o "nova conversa" da linha do campo saiu — o botão vive na coluna de
      conversas (.conv-nova). */
-  /* v3.105: no celular a coluna de conversas vive na gaveta, então "nova conversa"
-     fica fora dela também — mesmo verde do .conv-nova, só que compacto na linha do topo.
-     Vale enquanto a coluna estiver escondida (abaixo de lg, onde ela é hidden lg:block). */
+  /* T093 (dono, 30/12): o "+" do topo vale em TODAS as larguras — no computador ele
+     substitui o botão largo "＋ nova conversa" da coluna (que some abaixo; senão são dois
+     iguais). No celular a gaveta continua com o botão largo, onde cabe a palavra. */
   .chat-nova {
-    @apply hidden h-9 w-9 cursor-pointer items-center justify-center rounded-[11px] px-0
+    @apply inline-flex h-9 w-9 cursor-pointer items-center justify-center rounded-[11px] px-0
       text-verde transition-colors;
     background: color-mix(in srgb, var(--verde, #4ccd60) 12%, transparent);
     border: 1px solid color-mix(in srgb, var(--verde, #4ccd60) 35%, transparent);
   }
   .chat-nova:hover {
     background: color-mix(in srgb, var(--verde, #4ccd60) 20%, transparent);
-  }
-  @media (max-width: 1023px) {
-    .chat-nova {
-      display: inline-flex;
-    }
   }
   .chat-acao {
     @apply inline-flex h-9 cursor-pointer items-center gap-1.5 rounded-[11px] border
@@ -1888,10 +1883,12 @@
     @apply flex h-full min-h-0 w-[300px] flex-none flex-col border-r border-borda bg-sup;
   }
   .conv-painel-topo {
-    @apply flex items-center gap-1.5 px-2.5 pb-1.5 pt-3;
+    /* T093: o campo de busca mora nesta linha no computador (ao lado dos botões) e desce
+       para a linha de baixo no celular, onde o botão largo "＋ nova conversa" ocupa o lugar. */
+    @apply flex flex-wrap items-center gap-1.5 px-2.5 pb-1.5 pt-3;
   }
   .conv-nova {
-    @apply flex flex-1 items-center justify-center gap-1.5 rounded-[10px] px-3 py-[9px] text-[13px] font-[550] text-verde transition-colors;
+    @apply hidden flex-1 items-center justify-center gap-1.5 rounded-[10px] px-3 py-[9px] text-[13px] font-[550] text-verde transition-colors;
     background: color-mix(in srgb, var(--verde, #4ccd60) 12%, transparent);
     border: 1px solid color-mix(in srgb, var(--verde, #4ccd60) 35%, transparent);
   }
@@ -1902,7 +1899,17 @@
     @apply grid h-[34px] w-[34px] place-items-center rounded-[9px] text-txt3 hover:bg-sup2 hover:text-txt;
   }
   .conv-busca {
-    @apply mx-2.5 mb-2 rounded-[9px] border border-borda bg-bg px-2.5 py-[7px] text-[12.5px] text-txt outline-none placeholder:text-txt3 focus:border-bordaforte;
+    @apply min-w-0 flex-1 rounded-[9px] border border-borda bg-bg px-2.5 py-[7px] text-[12.5px] text-txt outline-none placeholder:text-txt3 focus:border-bordaforte;
+    order: -1; /* computador: a busca é o começo da linha, antes dos botões */
+  }
+  @media (max-width: 1023px) {
+    .conv-nova {
+      display: flex;
+    }
+    .conv-busca {
+      order: 0;
+      flex: 1 0 100%; /* celular: a busca desce para a linha de baixo */
+    }
   }
   .conv-lista {
     @apply min-h-0 flex-1 overflow-y-auto px-1.5 pb-2;

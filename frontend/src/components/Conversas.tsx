@@ -178,16 +178,18 @@ export function Conversas({ tenant, operador, memoria, selecionada, recarga, onS
             </svg>
           </button>
         )}
+        {/* T093 (dono, 30/12): no computador o "＋ nova conversa" sai daqui (o "+" do topo
+            do chat faz o serviço) e o campo de busca sobe para esta linha; no celular o
+            botão largo fica e a busca desce (CSS .conv-nova/.conv-busca). */}
+        <input
+          className="conv-busca"
+          type="search"
+          value={busca}
+          placeholder="buscar nas conversas…"
+          aria-label="buscar nas conversas"
+          onChange={(e) => buscar(e.target.value)}
+        />
       </div>
-
-      <input
-        className="conv-busca"
-        type="search"
-        value={busca}
-        placeholder="buscar nas conversas…"
-        aria-label="buscar nas conversas"
-        onChange={(e) => buscar(e.target.value)}
-      />
 
       <div className="conv-lista">
         {carregando && !lista.length && <p className="conv-vazio">carregando…</p>}
