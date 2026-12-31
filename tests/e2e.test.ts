@@ -3514,6 +3514,96 @@ await bloco(t, "v3.6: máquinas por usuário — hub WS, pareamento, run, escopo
     f.fechar("v3.9 painel");
   });
 
+  /* v3.138 (dono, 31/12): "cliente anda ficando travado" = fechar a janela e a máquina seguir
+     online. A janela é um navegador à parte (`--app`): o X só derruba a página. Agora a página
+     (SSE /evento) é a testemunha — sem nenhuma aberta por 8 s o cliente encerra — e o painel
+     ganhou botão Sair (POST /api/sair?tela=1). Em --sem-janela (teste, sem tela) nada disso vale. */
+  await bloco(t, "v3.138b: cliente encerra pelo botão Sair e quando a janela fecha", async () => {
+    const f = fiscal();
+    const CONTAINER = process.env.CONTAINER ?? "";
+    const execD = (sh: string) => execFileSync("docker", ["exec", CONTAINER, "sh", "-c", sh], { encoding: "utf8" });
+    const fonte = readFileSync(join(process.cwd(), "agente", "cliente.js"));
+    execFileSync("docker", ["exec", "-i", CONTAINER, "sh", "-c", "cat > /tmp/cliente-saida.js"], { input: fonte });
+    const ate = async (cond: () => Promise<boolean>, tetoMs = 15000) => {
+      const fim = Date.now() + tetoMs;
+      for (;;) {
+        if (await cond()) return true;
+        if (Date.now() > fim) return false;
+        await dormir(300);
+      }
+    };
+    /* kill -0 mente no container: o processo que sai fica ZUMBI (o PID 1 não colhe) e segue
+       respondendo a kill -0. O estado mora no 3º campo de /proc/<pid>/stat. */
+    const vivo = (pid: number) => {
+      try {
+        const st = execD(`cat /proc/${pid}/stat 2>/dev/null`).trim();
+        const i = st.lastIndexOf(")");
+        if (i < 0) return false;
+        return st.slice(i + 2, i + 3) !== "Z";
+      } catch { return false; }
+    };
+    const rPar = await call("POST", "/maquinas", { key: TESTKEY, corpo: { nome: "saida-s138" } });
+    const token138 = String(rPar.json?.token ?? "");
+    f.check("v3.138b pareamento da sonda criado", rPar.status === 201 && token138.length === 40, rPar.status);
+    const subir = (host: string, extra = "") => {
+      execD("rm -f /tmp/nexos-cliente.log");
+      const pid = execD(`nohup env MINIRAG_MAQUINA_CONF=/tmp/conf-${host}.json node /tmp/cliente-saida.js --token ${token138} --url ${BASE} --host ${host} ${extra} >/tmp/c-${host}.out 2>&1 & echo $!`).trim();
+      return Number(pid.split(/\s+/).pop());
+    };
+    const achaPorta = async () => {
+      let p = 0;
+      await ate(async () => {
+        const bruto = (() => { try { return execD("grep -oE 'painel local em http://127.0.0.1:[0-9]+/' /tmp/nexos-cliente.log 2>/dev/null | tail -1"); } catch { return ""; } })();
+        const m = bruto.match(/:([0-9]+)\//);
+        if (m) { p = Number(m[1]); return true; }
+        return false;
+      }, 10000);
+      return p;
+    };
+    const abrirEFechar = (porta: number) =>
+      execD(`node -e "const c=new AbortController();setTimeout(()=>c.abort(),400);fetch('http://127.0.0.1:${porta}/evento',{signal:c.signal}).then(async r=>{const rd=r.body.getReader();await rd.read();}).catch(()=>{})"; sleep 1`);
+
+    /* 1) a página tem o botão e, sem página nenhuma por 8 s, o cliente encerra */
+    const pidA = subir("maq-s138a");
+    const portaA = await achaPorta();
+    const htmlA = portaA
+      ? execD(`node -e "fetch('http://127.0.0.1:${portaA}/').then(r=>r.text()).then(t=>console.log(t.includes('id=sair')?'tem':'falta'))"`).trim()
+      : "sem porta";
+    f.check("v3.138b painel do cliente tem o botão Sair", htmlA === "tem", htmlA);
+    if (portaA) abrirEFechar(portaA);
+    const saiuA = await ate(async () => !vivo(pidA), 16000);
+    const logA = (() => { try { return execD("cat /tmp/nexos-cliente.log"); } catch { return ""; } })();
+    f.check("v3.138b fechou a janela: o cliente encerra sozinho (~8 s)", saiuA, "pid ainda vivo");
+    f.check("v3.138b o log diz que a janela fechou", logA.includes("a janela do painel foi fechada"), logA.split("\n").slice(-2).join(" | ").slice(0, 160));
+
+    /* 2) botão Sair (POST /api/sair?tela=1) encerra na hora, com a página ainda aberta */
+    const pidB = subir("maq-s138b");
+    const portaB = await achaPorta();
+    const pidSse = portaB
+      ? Number(execD(`nohup node -e "fetch('http://127.0.0.1:${portaB}/evento').then(async r=>{const rd=r.body.getReader();for(;;){const a=await rd.read();if(a.done)break;}}).catch(()=>{})" >/dev/null 2>&1 & echo $!`).trim().split(/\s+/).pop())
+      : 0;
+    await dormir(600);
+    const respSair = portaB
+      ? execD(`node -e "fetch('http://127.0.0.1:${portaB}/api/sair?tela=1',{method:'POST'}).then(r=>r.json()).then(j=>console.log(JSON.stringify(j))).catch(()=>console.log('erro'))"`).trim()
+      : "sem porta";
+    const saiuB = await ate(async () => !vivo(pidB), 6000);
+    const logB = (() => { try { return execD("cat /tmp/nexos-cliente.log"); } catch { return ""; } })();
+    f.check("v3.138b botão Sair encerra o cliente na hora", respSair.includes("saindo") && saiuB, respSair + " saiu=" + saiuB);
+    f.check("v3.138b o log registra o sair pedido no painel", logB.includes("sair pedido no botão do painel"), logB.split("\n").slice(-2).join(" | ").slice(0, 160));
+    if (pidSse) { try { execD(`kill ${pidSse} 2>/dev/null; echo ok`); } catch { /* já morreu */ } }
+
+    /* 3) --sem-janela (teste, servidor sem tela) NÃO pode sair quando a página some */
+    const pidC = subir("maq-s138c", "--sem-janela");
+    const portaC = await achaPorta();
+    if (portaC) abrirEFechar(portaC);
+    await dormir(9500);
+    f.check("v3.138b em --sem-janela o cliente NÃO sai quando a página some", vivo(pidC), "pid " + pidC);
+    try { execD(`kill ${pidC} 2>/dev/null; echo ok`); } catch { /* já morreu */ }
+    execD("rm -f /tmp/conf-maq-s138a.json /tmp/conf-maq-s138b.json /tmp/conf-maq-s138c.json");
+    await call("DELETE", `/maquinas/chave/${String(rPar.json?.id ?? "nao")}`, { key: TESTKEY });
+    f.fechar("v3.138b sair do cliente");
+  });
+
   await bloco(t, "v3.13.1: o cliente atravessa o deploy (soquete pendurado, zumbi na porta)", async () => {
     const f = fiscal();
     const CONTAINER = process.env.CONTAINER ?? "";
@@ -10187,6 +10277,183 @@ await bloco(t, "v3.6: máquinas por usuário — hub WS, pareamento, run, escopo
         execFileSync("docker", ["exec", container, "sh", "-c", pkill(porta)], { stdio: "ignore" });
       } catch { /* falso já expirado */ }
       f.fechar(blocoV3135);
+    }
+  });
+
+  /* v3.138 (dono, 31/12): "era pra mostrar a fila quando tem 1 ou mais… só mostrava um".
+     O turno aceitava UMA delegação só (o `break` depois do 1º sucesso largava a 2ª chamada e a
+     trava "Este turno já delegou" recusava). Aqui o falso chama delegar 2× na MESMA rodada: as
+     duas entram na fila da conversa, a resposta traz as duas (nome + pergunta) e a que está na
+     fila tem Remover (rota /chat/tarefa/:id/remover). */
+  const blocoV3138 = "v3.138: uma mensagem delega DUAS tarefas — as duas na fila, com nome e pergunta, e a da fila tem Remover";
+  await bloco(t, blocoV3138, async () => {
+    const f = fiscal();
+    const container = process.env.CONTAINER ?? "";
+    const db = process.env.DBCONTAINER ?? container.replace("-api-", "-db-");
+    const porta = 9976;
+    const endereco = `http://127.0.0.1:${porta}`;
+    const conta = `chat138-${randomBytes(4).toString("hex")}`;
+    const provedor = "suite-v3138";
+    const memoria = "suite-v3138";
+    const pedido = "faça as duas listas: a A e a B";
+    const nomes = ["Lista A", "Lista B"];
+    const instrucoes = [
+      "Liste dez cidades do Paraná, uma por linha.",
+      "Liste cinco rios do Brasil, um por linha.",
+    ];
+    /* 2ª volta, pelo caminho async (/chat/tarefa) — instruções diferentes para não bater
+       na guarda de pedido repetido nem na retenção do falso pela mesma instrução. */
+    const pedidoB = "reanexar: faça as outras duas listas";
+    const nomesB = ["Lista C", "Lista D"];
+    const instrucoesB = [
+      "Liste quatro estados do Sul do Brasil, um por linha.",
+      "Liste três montanhas de Minas Gerais, uma por linha.",
+    ];
+    const codigo = String.raw`
+      const http = require("node:http");
+      const pedidos = [];
+      const retidas = new Map();
+      const liberadas = new Set();
+      const json = (res, dado) => { res.setHeader("content-type", "application/json"); res.end(JSON.stringify(dado)); };
+      const reter = (alvo, res, concluir) => {
+        if (liberadas.has(alvo)) return concluir();
+        retidas.set(alvo, concluir);
+        res.once("close", () => retidas.delete(alvo));
+      };
+      const tool = (id, name, args) => ({ id, type: "function", function: { name, arguments: JSON.stringify(args) } });
+      const nomes = ${JSON.stringify(nomes)};
+      const instrucoes = ${JSON.stringify(instrucoes)};
+      const nomesB = ${JSON.stringify(nomesB)};
+      const instrucoesB = ${JSON.stringify(instrucoesB)};
+      http.createServer(async (req, res) => {
+        const url = new URL(req.url, "http://localhost");
+        if (url.pathname === "/estado") return json(res, { pedidos, retidas: [...retidas.keys()] });
+        let corpo = "";
+        for await (const parte of req) corpo += parte;
+        const j = JSON.parse(corpo || "{}");
+        const mensagens = j.messages || [];
+        const nomesTools = (j.tools || []).map(t => t.function.name);
+        const principal = nomesTools.includes("delegar");
+        const sistema = String((mensagens[0] && mensagens[0].content) || "");
+        const pergunta = String((mensagens.filter(m => m.role === "user").at(-1) || {}).content || "");
+        const responder = (content, tool_calls) => json(res, { choices: [{ message: { role: "assistant", content, tool_calls } }] });
+        if (sistema.startsWith("Você é o assistente principal") && !principal) return responder(JSON.stringify({ juntar: false }));
+        if (sistema.startsWith("Chegou um pedido novo")) return responder(JSON.stringify({ juntar_com: [] }));
+        if (sistema.startsWith("Dê o fecho")) return responder("Fecho falado da tarefa.");
+        if (sistema.startsWith("Fale à pessoa como se você mesmo")) return responder("Resumo falado da resposta.");
+        if (/^A tarefa [0-9a-f-]{36}/.test(pergunta)) return responder(pergunta.includes("entrou na fila") ? ${JSON.stringify(ACK_FILA)} : ${JSON.stringify(ACK_RODANDO)});
+        if (!principal) {
+          pedidos.push({ pergunta, subagente: true });
+          return reter(pergunta, res, () => responder("Resposta completa: " + pergunta));
+        }
+        pedidos.push({ pergunta, subagente: false });
+        const jaDelegou = mensagens.some(m => m.role === "tool");
+        const segundas = pergunta === ${JSON.stringify(pedidoB)};
+        if (!jaDelegou && (pergunta === ${JSON.stringify(pedido)} || segundas)) {
+          const ns = segundas ? nomesB : nomes;
+          const ins = segundas ? instrucoesB : instrucoes;
+          return responder("", [tool("d1", "delegar", { nome: ns[0], instrucao: ins[0] }),
+                                tool("d2", "delegar", { nome: ns[1], instrucao: ins[1] })]);
+        }
+        return responder("Deleguei as duas: uma começou e a outra ficou na fila.");
+      }).listen(${porta}, "127.0.0.1");
+      setTimeout(() => process.exit(0), 240000);
+    `;
+    const psql = (sql: string) => execFileSync("docker", [
+      "exec", db, "sh", "-c", 'psql -v ON_ERROR_STOP=1 -U "$POSTGRES_USER" -d "$POSTGRES_DB" -tAc "$1"', "sh", sql,
+    ], { encoding: "utf8" }).trim();
+    const noFalso = (caminho: string) => JSON.parse(execFileSync("docker", [
+      "exec", container, "node", "-e",
+      "fetch(process.argv[1]).then(r=>r.text()).then(t=>process.stdout.write(t)).catch(e=>{console.error(e);process.exitCode=1;})",
+      endereco + caminho,
+    ], { encoding: "utf8", timeout: 5000 }));
+    const lerFalso = () => noFalso("/estado") as { pedidos: unknown[]; retidas: string[] };
+    const esperar = async (ler: () => { retidas: string[] }, pronto: (valor: { retidas: string[] }) => boolean, teto = 20_000) => {
+      const prazo = Date.now() + teto;
+      let valor = ler();
+      while (!pronto(valor) && Date.now() < prazo) {
+        await dormir(150);
+        valor = ler();
+      }
+      return valor;
+    };
+    const statusDa = (id: string) => psql(`SELECT COALESCE(status,'<nulo>') FROM chat_tarefas WHERE id='${id}'`);
+    let chave = "";
+    const subiu = Boolean(container && db && subirFalso(codigo, porta));
+    f.check("v3.138 provedor falso no ar com banco de teste configurado", subiu, { porta, container, db });
+    if (!subiu) return f.fechar(blocoV3138);
+    try {
+      const criada = await call("POST", "/usuarios", { key: OPKEY, corpo: { nome: conta, papel: "usuario" } });
+      chave = String(criada.json?.chave ?? "");
+      f.check("v3.138 conta isolada criada", criada.status === 201 && Boolean(chave), criada.status);
+      if (!chave) return f.fechar(blocoV3138);
+      psql(`INSERT INTO provider_config (escopo, base_url, modelo, max_rodadas, memoria_turnos, ferramentas_internas)
+        VALUES ('${conta}', '', '', 5, 0, true)`);
+      psql(`INSERT INTO provedores (escopo, nome, tipo, base_url, modelo, mcp_interno, ativo, contexto_tokens)
+        VALUES ('${conta}', '${provedor}', 'openai', '${endereco}/v1', 'v3138-falso', true, true, 32768)`);
+      await call("POST", "/gavetas", { key: chave, corpo: { memoria } });
+
+      const r1 = await call("POST", "/chat", { key: chave, corpo: { pergunta: pedido, memoria, provedor, conversa_id: 0 } });
+      const conv = Number(r1.json?.conversa_id);
+      const ids = Array.isArray(r1.json?.tarefa_ids) ? (r1.json.tarefa_ids as string[]) : [];
+      const declaradas = Array.isArray(r1.json?.tarefas)
+        ? (r1.json.tarefas as Array<{ id: string; nome?: string; pergunta?: string; situacao?: string; posicao?: number }>) : [];
+      f.check("v3.138 as DUAS delegações da mesma rodada foram aceitas",
+        r1.status === 200 && ids.length === 2 && ids.every((x) => UUID.test(x)), [r1.status, ids]);
+      f.check("v3.138 a resposta traz o nome e a pergunta de cada tarefa (não o texto do chat)",
+        declaradas.length === 2 && declaradas[0]?.nome === nomes[0] && declaradas[0]?.pergunta === instrucoes[0] &&
+        declaradas[1]?.nome === nomes[1] && declaradas[1]?.pergunta === instrucoes[1],
+        declaradas.map((d) => [d.nome, d.pergunta]));
+      f.check("v3.138 a 1ª ficou rodando e a 2ª na fila, posição 1",
+        declaradas[0]?.situacao === "rodando" && declaradas[1]?.situacao === "na_fila" && declaradas[1]?.posicao === 1,
+        declaradas.map((d) => [d.nome, d.situacao, d.posicao]));
+      f.check("v3.138 tarefa_id continua sendo a 1ª (cliente velho)",
+        r1.json?.tarefa_id === ids[0], [r1.json?.tarefa_id, ids[0]]);
+      f.check("v3.138 o recado do fecho é o do modelo com as duas tarefas",
+        r1.json?.resposta === ACK_FILA, r1.json?.resposta);
+      f.check("v3.138 banco: duas linhas de subagente na conversa, uma rodando e uma na_fila",
+        psql(`SELECT string_agg(status, ',' ORDER BY ordem) FROM chat_tarefas
+          WHERE tenant='${conta}' AND conversa_id=${conv} AND tipo='subagente'`) === "rodando,na_fila",
+        psql(`SELECT string_agg(status, ',' ORDER BY ordem) FROM chat_tarefas WHERE tenant='${conta}' AND conversa_id=${conv} AND tipo='subagente'`));
+      f.check("v3.138 as duas nasceram no mesmo turno",
+        psql(`SELECT count(DISTINCT turno_id)::text FROM chat_tarefas
+          WHERE tenant='${conta}' AND conversa_id=${conv} AND tipo='subagente'`) === "1", "turnos distintos");
+      const segurou = await esperar(lerFalso, (e) => e.retidas.length >= 1);
+      f.check("v3.138 o subagente da 1ª está rodando (seguro no falso)", segurou.retidas.length >= 1, segurou.retidas);
+      /* reanexar: o turno pelo caminho async (/chat/tarefa) — a linha `chat` existe e o
+         GET /chat/tarefa/:id devolve `tarefa_ids` com as duas tarefas abertas. */
+      const async1 = await call("POST", "/chat/tarefa", { key: chave, corpo: { pergunta: pedidoB, memoria, provedor, conversa_id: 0 } });
+      const idTurno = String(async1.json?.id ?? "");
+      let ver: { json?: { status?: string; tarefa_id?: string; tarefa_ids?: string[] } } | null = null;
+      for (let i = 0; i < 120 && idTurno; i++) {
+        const rr = await call("GET", `/chat/tarefa/${idTurno}`, { key: chave });
+        if (rr.json?.status === "terminou") { ver = rr; break; }
+        await dormir(250);
+      }
+      f.check("v3.138 o reanexar devolve as duas em tarefa_ids",
+        Array.isArray(ver?.json?.tarefa_ids) && (ver?.json?.tarefa_ids ?? []).length === 2 &&
+        ver?.json?.tarefa_id === ver?.json?.tarefa_ids?.[0], ver?.json?.tarefa_ids);
+
+      const removida = await call("POST", `/chat/tarefa/${ids[1]}/remover`, { key: chave, corpo: {} });
+      f.check("v3.138 Remover da linha Na fila responde 200",
+        removida.status === 200 && removida.json?.ok === true, [removida.status, removida.texto.slice(0, 120)]);
+      f.check("v3.138 a tarefa removida vira cancelada no banco", statusDa(ids[1]) === "cancelado", statusDa(ids[1]));
+      f.check("v3.138 a que está rodando continua rodando", statusDa(ids[0]) === "rodando", statusDa(ids[0]));
+      const deNovo = await call("POST", `/chat/tarefa/${ids[1]}/remover`, { key: chave, corpo: {} });
+      f.check("v3.138 remover de novo dá 409 (não está mais na fila)", deNovo.status === 409, deNovo.status);
+    } finally {
+      try { psql(`UPDATE chat_tarefas SET status='cancelado' WHERE tenant='${conta}' AND status IN ('rodando','na_fila')`); } catch { /* já limpo */ }
+      if (chave) await call("DELETE", `/usuarios/${conta}`, { key: OPKEY });
+      psql(`DELETE FROM chat_mensagens WHERE tenant='${conta}';
+        DELETE FROM chat_tarefas WHERE tenant='${conta}';
+        DELETE FROM conversas WHERE tenant='${conta}';
+        DELETE FROM gavetas WHERE tenant='${conta}';
+        DELETE FROM provider_config WHERE escopo='${conta}';
+        DELETE FROM provedores WHERE escopo='${conta}';`);
+      try {
+        execFileSync("docker", ["exec", container, "sh", "-c", pkill(porta)], { stdio: "ignore" });
+      } catch { /* falso já expirado */ }
+      f.fechar(blocoV3138);
     }
   });
 
