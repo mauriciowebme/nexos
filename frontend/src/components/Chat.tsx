@@ -11,6 +11,7 @@ import {
   cancelar,
   chaveConversa,
   definirConversa,
+  definirModeloDoChat,
   descartarUltimos,
   pedirParada,
   registrarTarefa,
@@ -29,7 +30,7 @@ import {
   type SegmentoRastro,
   type Transportar, tarefaViva, falarNoTurno, type AnexoEnviado, type RetratoContexto, velocidadeDoCusto,
   nomeDoCartao, type EstadoTarefaVoz } from "../lib/conversa";
-import type { ChatHistorico, Compactacao, ProviderResp } from "../types";
+import type { ChatHistorico, Compactacao, Provedor, ProviderResp } from "../types";
 
 /** v3.73: número no jeito brasileiro (18.400), porque o do medidor é lido por gente. */
 const numBR = (n: number): string => new Intl.NumberFormat("pt-BR").format(Math.round(n));
@@ -245,6 +246,8 @@ function textoCompacto(c?: Compactacao | null): string | undefined {
 /* ------------------------------------------------------------------ rastro do turno (v3.15) */
 
 const RASTRO_CHAVE = "nexos:rastro-expandido";
+/** v3.139: modelo escolhido na conversa (vale para o próximo turno), guardado no navegador */
+const MODELO_CHAT_CHAVE = "nexos:modelo-chat";
 
 /* v3.22 (preview aprovado): exemplos do estado vazio — textos literais da maquete aprovada.
    O clique preenche o campo com o `t`; o `sub` é só a legenda do chip. */
@@ -805,7 +808,52 @@ export function Chat({
   fimRef.current = onTurnoFim;
   const [snap, setSnap] = useState<Estado>(() => estado(chave));
   /* v3.117 (dono, 22/12): o seletor de modelo saiu do chat — quem atende o principal e o
-     subagente é escolhido em Configurações (Providers · "Quem atende o quê"). */
+     subagente é escolhido em Configurações (Providers · "Quem atende o quê").
+     v3.139 (dono, 31/12): volta na própria conversa — o select ao lado de "modelo" troca o
+     modelo do próximo turno (o que já foi respondido não muda); a escolha fica guardada no
+     navegador e vira `modelo` no corpo do próximo pedido. */
+  const [opcoesModelo, setOpcoesModelo] = useState<{ provedor: string; modelo: string }[]>([]);
+  const [modeloEscolhido, setModeloEscolhido] = useState<string>(() => {
+    try { return localStorage.getItem(MODELO_CHAT_CHAVE) || ""; } catch { return ""; }
+  });
+  useEffect(() => {
+    const [p, m] = modeloEscolhido ? modeloEscolhido.split("|") : ["", ""];
+    definirModeloDoChat(m ? { provedor: p, modelo: m } : null);
+  }, [modeloEscolhido]);
+  useEffect(() => {
+    let vivo = true;
+    get<{ provedores: Provedor[] }>("/provedores" + (tenantParam ? "?" + qs({ tenant: tenantParam }) : ""))
+      .then((r) => {
+        if (!vivo) return;
+        const ops: { provedor: string; modelo: string }[] = [];
+        for (const pr of r.provedores ?? []) {
+          if (!pr.ativo) continue;
+          const ms = pr.modelos?.length ? pr.modelos : pr.modelo ? [pr.modelo] : [];
+          for (const m of ms) ops.push({ provedor: pr.nome, modelo: m });
+        }
+        setOpcoesModelo(ops);
+      })
+      .catch(() => {});
+    return () => { vivo = false; };
+  }, [tenantParam]);
+  /* v3.139: o select lista os modelos de cada provedor ativo; o padrão da conta (papel
+     principal) é a opção marcada quando ninguém trocou nada. */
+  const provedorPadrao = provider?.papeis?.provedor_principal || provider?.servindo || "";
+  const modeloPadrao = provider?.papeis?.modelo_principal || provider?.modelo || "";
+  const valorPadrao = provedorPadrao && modeloPadrao ? `${provedorPadrao}|${modeloPadrao}` : "";
+  const opcoesComPadrao =
+    valorPadrao && !opcoesModelo.some((o) => `${o.provedor}|${o.modelo}` === valorPadrao)
+      ? [{ provedor: provedorPadrao, modelo: modeloPadrao }, ...opcoesModelo]
+      : opcoesModelo;
+  const valorModelo =
+    modeloEscolhido && opcoesComPadrao.some((o) => `${o.provedor}|${o.modelo}` === modeloEscolhido)
+      ? modeloEscolhido
+      : valorPadrao && opcoesComPadrao.some((o) => `${o.provedor}|${o.modelo}` === valorPadrao)
+        ? valorPadrao
+        : opcoesComPadrao[0]
+          ? `${opcoesComPadrao[0].provedor}|${opcoesComPadrao[0].modelo}`
+          : "";
+  const gruposModelo = Array.from(new Set(opcoesComPadrao.map((o) => o.provedor)));
 
   useEffect(() => {
     setMemoria(escopo.memoria);
@@ -1674,9 +1722,49 @@ export function Chat({
             ))}
           </select>
         </label>
-        <span className="chat-ctx chat-ctx-modelo" title={provider?.modelo ?? "sem modelo"}>
-          <span className="chat-ctx-rot">modelo</span> {provider?.modelo ?? "—"}
-        </span>
+        {opcoesComPadrao.length ? (
+          <label
+            className="chat-ctx chat-ctx-modelo"
+            title="modelo que responde a próxima mensagem (o que já foi respondido não muda)"
+          >
+            <span className="chat-ctx-rot">modelo</span>
+            <select
+              id="chatModelo"
+              aria-label="modelo do chat"
+              value={valorModelo}
+              onChange={(e) => {
+                const v = e.target.value;
+                const guardado = v === valorPadrao ? "" : v;
+                setModeloEscolhido(guardado);
+                try {
+                  if (guardado) localStorage.setItem(MODELO_CHAT_CHAVE, guardado);
+                  else localStorage.removeItem(MODELO_CHAT_CHAVE);
+                } catch {
+                  /* sem localStorage: vale só nesta aba */
+                }
+              }}
+            >
+              {gruposModelo.map((g) => (
+                <optgroup key={g} label={g}>
+                  {opcoesComPadrao
+                    .filter((o) => o.provedor === g)
+                    .map((o) => {
+                      const v = `${o.provedor}|${o.modelo}`;
+                      return (
+                        <option key={v} value={v}>
+                          {o.modelo}
+                        </option>
+                      );
+                    })}
+                </optgroup>
+              ))}
+            </select>
+          </label>
+        ) : (
+          <span className="chat-ctx chat-ctx-modelo" title={provider?.modelo ?? "sem modelo"}>
+            <span className="chat-ctx-rot">modelo</span> {provider?.modelo ?? "—"}
+          </span>
+        )}
         <span className="flex-1" />
         {/* T093 (dono, 30/12): o "+" de "nova conversa" fica aqui em TODAS as larguras —
             no computador ele substitui o botão largo da coluna de conversas (que não existe

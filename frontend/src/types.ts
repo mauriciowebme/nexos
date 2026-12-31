@@ -249,6 +249,13 @@ export type ProviderResp = {
   tem_chave: boolean;
   chave_mascarada: string;
   atualizado_em: string | null;
+  /** v3.139: "quem atende o quê" (provedor/modelo do principal e do subagente, da conta) */
+  papeis?: {
+    provedor_principal: string;
+    modelo_principal: string;
+    provedor_subagente: string;
+    modelo_subagente: string;
+  };
 };
 
 /** v3.15 — o rastro do turno como chega do servidor: pensamento com o tempo dele, fala de

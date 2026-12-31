@@ -511,6 +511,14 @@ export function semear(chave: string, msgs: Linha[]): void {
   notifica(chave);
 }
 
+/** v3.139 — modelo escolhido na conversa: vale para o PRÓXIMO turno (lido na saída da fila).
+ *  null/vazio = o padrão da conta (papel principal). Vive no módulo porque toda entrada
+ *  (digitado, voz, regenerar, repetir, editar) desemboca em `bombeia`. */
+let escolhaDoChat: { provedor?: string; modelo?: string } | null = null;
+export function definirModeloDoChat(e: { provedor?: string; modelo?: string } | null): void {
+  escolhaDoChat = e && (e.modelo || e.provedor) ? { ...e } : null;
+}
+
 /** empurra para o modelo: entra na fila da gaveta e sai uma por vez, na ordem */
 export function enviar(
   chave: string, texto: string, memoria: string, tenant: string | undefined, transportar: Transportar,
@@ -903,6 +911,8 @@ async function bombeia(chave: string, memoria: string, tenant: string | undefine
     const saida = await transportar(
       { pergunta: item.texto, memoria, ...(tenant ? { tenant } : {}), ...(item.imagens?.length ? { imagens: item.imagens } : {}),
         ...(item.arquivos?.length ? { anexos: item.arquivos } : {}), conversa_id: item.opcoes?.captura?.conversaId ?? c.conversaId ?? 0,
+        ...(escolhaDoChat?.modelo ? { modelo: escolhaDoChat.modelo } : {}),
+        ...(escolhaDoChat?.provedor ? { provedor: escolhaDoChat.provedor } : {}),
         ...(item.opcoes?.voz || item.opcoes?.anunciar ? { voz: true } : {}) },
       (e) => {
       const bolha = c.msgs.find((m) => m.id === vivoId);

@@ -11,7 +11,7 @@
 import test from "node:test";
 import assert from "node:assert/strict";
 import {
-  chaveConversa, definirConversa, enviar, estado, pedirParada, reativar, registrarTarefa, repetirUltima, semear, tarefaViva,
+  chaveConversa, definirConversa, definirModeloDoChat, enviar, estado, pedirParada, reativar, registrarTarefa, repetirUltima, semear, tarefaViva,
   capturaNaJanela, estadoFechoVoz, falaExpirada, JANELA_VOZ_MS, JUNTA_FALA_MS,
   nomeDoCartao, podeContinuarFala, retirarVozDaFila, tarefasQueSumiram, textoFechoVoz, VALIDADE_FALA_MS, type Transportar,
 } from "../frontend/src/lib/conversa";
@@ -381,4 +381,28 @@ test("v3.127 — nomeDoCartao: usa o nome curto do delegar e, sem ele, corta o p
   const corte = nomeDoCartao(undefined, pedido);
   assert.ok(corte.length <= 61 && corte.endsWith("…"), "corte de 60 + reticências: " + corte);
   assert.ok(pedido.startsWith(corte.slice(0, -1)), "corte é prefixo exato do pedido");
+});
+
+test("v3.139 — o modelo escolhido na conversa vai no corpo do PRÓXIMO turno e some quando limpo", async () => {
+  const chave = chaveConversa(TENANT, "c139");
+  definirConversa(chave, 139);
+  const visto: Array<Record<string, unknown>> = [];
+  const manda = async (texto: string) => {
+    await new Promise<void>((resolve) => {
+      void enviar(chave, texto, "gaveta-m", TENANT, async (pedido) => {
+        visto.push(pedido as unknown as Record<string, unknown>);
+        resolve();
+        return { resposta: "ok" };
+      });
+    });
+    await new Promise((r) => setTimeout(r, 20));
+  };
+  definirModeloDoChat({ provedor: "litellm", modelo: "Clauricio" });
+  await manda("pergunta com modelo trocado");
+  assert.equal(visto[0].modelo, "Clauricio");
+  assert.equal(visto[0].provedor, "litellm");
+  definirModeloDoChat(null);
+  await manda("pergunta de volta ao padrão");
+  assert.equal("modelo" in visto[1], false, "sem escolha, o corpo volta ao padrão da conta");
+  assert.equal("provedor" in visto[1], false);
 });
