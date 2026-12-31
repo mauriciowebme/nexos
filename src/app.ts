@@ -116,7 +116,7 @@ import {
   provarModelos,
   salvarPapeis,
 } from "./provedores";
-import { abrirTarefaDireta, assinarTarefa, consultarFechoVoz, criarTarefa, cancelarTarefa, encerrarTarefaDireta, enfileirarFala, espelharTarefaDireta, listarTarefas, notificarTarefa, rodarTarefa, verTarefa } from "./tarefa";
+import { abrirTarefaDireta, assinarTarefa, consultarFechoVoz, criarTarefa, cancelarTarefa, encerrarTarefaDireta, enfileirarFala, espelharTarefaDireta, listarTarefas, notificarTarefa, removerTarefaDaFila, rodarTarefa, verTarefa } from "./tarefa";
 import multipart from "@fastify/multipart";
 import { LIMITE_BYTES } from "./conversor";
 import {
@@ -1525,7 +1525,8 @@ function escopo(u: Usuario, req: { query?: unknown; body?: unknown }): Usuario {
     return { id: t.id, status: t.status, parcial: t.parcial, ferramentas: t.ferramentas, aviso: t.aviso,
       rastro: t.rastro ?? [],
       conversa_id: t.conversa_id === null ? null : Number(t.conversa_id),
-      provedor: t.provedor, modelo: t.modelo, tarefa_id: t.tarefa_id };
+      provedor: t.provedor, modelo: t.modelo, tarefa_id: t.tarefa_id,
+      tarefa_ids: t.tarefa_ids ?? [] };
   });
 
   /** v3.3: SSE reanexável da tarefa — replay do parcial + deltas ao vivo + fim/erro.
@@ -1607,6 +1608,7 @@ function escopo(u: Usuario, req: { query?: unknown; body?: unknown }): Usuario {
         resposta: t.parcial, ferramentas: t.ferramentas, aviso: t.aviso, telas: t.telas ?? [], anexos: t.anexos ?? [],
         rastro: t.rastro ?? [],
         conversa_id: t.conversa_id === null ? null : Number(t.conversa_id), tarefa_id: t.tarefa_id,
+        tarefa_ids: t.tarefa_ids ?? [],
       } });
       fechar();
       return;
@@ -1928,6 +1930,22 @@ function escopo(u: Usuario, req: { query?: unknown; body?: unknown }): Usuario {
       return;
     }
     return { ok: true, vivia: r.vivia };
+  });
+
+  /** v3.138 — botão Remover da linha "Na fila": tira o pedido que ainda não começou. */
+  app.post("/chat/tarefa/:id/remover", async (req, reply) => {
+    const u = usuario(req);
+    const s = req.query as Record<string, string>;
+    const r = await removerTarefaDaFila(u, String((req.params as Record<string, string>).id), s.tenant ?? null);
+    if (!r.achou) {
+      reply.code(404).send({ detail: "tarefa não encontrada" });
+      return;
+    }
+    if (!r.removida) {
+      reply.code(409).send({ detail: "essa tarefa não está mais na fila" });
+      return;
+    }
+    return { ok: true };
   });
 
   /** T002: regenerar — corta o último par e devolve a pergunta; a tela reenvia pelo caminho normal. */

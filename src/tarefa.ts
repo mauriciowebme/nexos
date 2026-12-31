@@ -84,6 +84,27 @@ export async function cancelarTarefa(u: Usuario, id: string, tenantArg?: string 
   return { achou: true, vivia };
 }
 
+/** v3.138 — botão Remover do cartão de tarefa: tira da fila o pedido que ainda não começou
+ *  (mesma regra do `subagente_remover`). Tarefa que já roda ou já acabou devolve
+ *  `achou=true, removida=false` — a tela decide se mostra erro. */
+export async function removerTarefaDaFila(
+  u: Usuario,
+  id: string,
+  tenantArg?: string | null,
+): Promise<{ achou: boolean; removida: boolean }> {
+  const tenant = tenantFor(u, tenantArg ?? null);
+  const { rows: [t] } = await q<{ conversa_id: number | null; status: string; tipo: string }>(
+    `SELECT conversa_id, status, tipo FROM chat_tarefas WHERE id = $1 AND tenant = $2`,
+    [id, tenant],
+  );
+  if (!t) return { achou: false, removida: false };
+  if (t.tipo !== "subagente" || t.conversa_id === null || t.status !== "na_fila") {
+    return { achou: true, removida: false };
+  }
+  const r = await removerSubagenteDaFila(tenant, Number(t.conversa_id), { id: id.toLowerCase() });
+  return { achou: true, removida: r.ok };
+}
+
 /** Cria a tarefa no banco e dispara o processamento sem bloquear o request.
  *  `u` (autenticado) vem por closure — sem reconstituir Usuario do banco.
  *  O `.catch` no disparo é OBRIGATÓRIO: Node 22 mata o processo em rejeição solta
@@ -200,7 +221,7 @@ export type ExecucaoSubagente = {
   resumoNaVoz: boolean;
 };
 
-export type SubagenteCriada = { id: string; criada: boolean; nome: string | null } & (
+export type SubagenteCriada = { id: string; criada: boolean; nome: string | null; instrucao?: string } & (
   { situacao: "rodando" } | { situacao: "na_fila"; posicao: number }
 );
 
@@ -327,7 +348,7 @@ export async function criarSubagente(
     );
     const proxima = await reservarProximaSubagente(c, tarefa);
     if (proxima?.id === id) {
-      return { proxima, criacao: { id, criada: true, situacao: "rodando", nome: tarefa.nome ?? null } };
+      return { proxima, criacao: { id, criada: true, situacao: "rodando", nome: tarefa.nome ?? null, instrucao: tarefa.instrucao } };
     }
     const { rows: [{ posicao }] } = await c.query<{ posicao: number }>(
       `SELECT count(*)::int AS posicao FROM chat_tarefas
@@ -335,7 +356,7 @@ export async function criarSubagente(
          AND (ordem, id) <= (SELECT ordem, id FROM chat_tarefas WHERE id = $3)`,
       [tarefa.tenant, tarefa.conversaId, id],
     );
-    return { proxima, criacao: { id, criada: true, situacao: "na_fila", posicao, nome: tarefa.nome ?? null } };
+    return { proxima, criacao: { id, criada: true, situacao: "na_fila", posicao, nome: tarefa.nome ?? null, instrucao: tarefa.instrucao } };
   }).catch((e) => {
     execucoesSubagente.delete(id);
     throw e;
@@ -1065,7 +1086,14 @@ export async function verTarefa(u: Usuario, id: string, tenantArg?: string | nul
        SELECT s.id FROM chat_tarefas s
        WHERE s.tenant = t.tenant AND s.conversa_id = t.conversa_id AND s.turno_id = t.turno_id AND s.tipo = 'subagente'
        ORDER BY s.criado_em, s.id LIMIT 1
-     ) AS tarefa_id
+     ) AS tarefa_id,
+     /* v3.138 — um turno pode delegar mais de uma: o reanexar recebe todas, não só a 1ª. */
+     (
+       SELECT coalesce(array_agg(s.id ORDER BY s.criado_em, s.id), '{}'::text[])
+       FROM chat_tarefas s
+       WHERE s.tenant = t.tenant AND s.conversa_id = t.conversa_id AND s.turno_id = t.turno_id AND s.tipo = 'subagente'
+         AND s.status IN ('rodando', 'na_fila')
+     ) AS tarefa_ids
      FROM chat_tarefas t WHERE t.id = $1 AND t.tenant = $2 AND t.tipo = 'chat'`,
     [id, tenantFor(u, tenantArg ?? null)],
   );

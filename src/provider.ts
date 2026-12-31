@@ -88,6 +88,10 @@ export const TETO_TOTAL_MS = 20 * 60_000; // mesmo escrevendo sem parar, 20 min 
    é o buraco que ele não tapa, porque nunca corta a mensagem mais recente. */
 export const TETO_FERRAMENTA = MAX_TEXTO_MODELO; // caracteres de cada resultado de ferramenta que entra no payload
 
+/** v3.138 — teto de tarefas que UM turno pode delegar (a pessoa pode pedir duas ou mais
+ *  coisas de uma vez; cada delegação custa um subagente, então para em 4). */
+export const TETO_DELEGACOES_TURNO = 4;
+
 /** v3.74 (T056): na 2ª chamada IDÊNTICA do turno o resultado volta com um lembrete;
  *  na 3ª ela NÃO executa e o modelo é avisado para responder com o que tem (v3.118.1). */
 export const LIMIAR_ENVASE = 3;
@@ -1652,7 +1656,8 @@ type TurnoPrincipal = {
   id: string;
   gravado: Promise<boolean>;
   marcarGravado: () => void;
-  tarefa?: SubagenteCriada;
+  /** v3.138 — TODAS as tarefas delegadas neste turno (o pedido pode ter mais de uma). */
+  tarefas?: SubagenteCriada[];
   /** v3.128.0 — tarefas abertas que vão sair no mesmo anúncio (dado para o fecho do modelo) */
   juntaCom?: string[];
   /** v3.129.0 — pedidos já avisados como repetição neste turno: o 2º aviso da mesma
@@ -2266,7 +2271,11 @@ async function executarTurnoChat(
         return saida("Não consegui gerenciar o subagente desta conversa agora. Você pode tentar de novo.", false);
       }
     }
-    if (principal.tarefa) return saida(`Este turno já delegou a tarefa ${principal.tarefa.id}.`, false);
+    /* v3.138 — o pedido de uma mensagem pode virar mais de uma tarefa ("faz A e depois B");
+       antes a 2ª delegação do turno era recusada e virava só promessa. Para no teto. */
+    if ((principal.tarefas?.length ?? 0) >= TETO_DELEGACOES_TURNO) {
+      return saida(`Este turno já delegou ${TETO_DELEGACOES_TURNO} tarefas — este é o limite por mensagem.`, false);
+    }
     const instrucao = typeof args?.instrucao === "string" ? args.instrucao.trim() : "";
     if (!instrucao || instrucao.length > CONFIG.maxInstrucaoChars) {
       return saida(`Informe uma instrução de até ${CONFIG.maxInstrucaoChars} caracteres.`, false);
@@ -2344,18 +2353,22 @@ async function executarTurnoChat(
       log(`agente: delegação do turno ${principal.id} falhou: ${String(e)}`);
       return saida("Não consegui colocar a tarefa na fila. Você pode pedir para tentar de novo.", false);
     }
-    principal.tarefa = tarefa;
-    principal.juntaCom = juntaCom;
+    (principal.tarefas ??= []).push(tarefa);
+    if (juntaCom.length) principal.juntaCom = [...new Set([...(principal.juntaCom ?? []), ...juntaCom])];
     return tarefa.situacao === "rodando"
       ? saida(`Rodando, id ${tarefa.id}.${juntaCom.length ? ` Vai sair no mesmo anúncio da tarefa ${juntaCom[0]} (mesmo trabalho).` : ""}`, true)
       : saida(`Na fila, id ${tarefa.id}, posição ${tarefa.posicao}.${juntaCom.length ? ` Vai sair no mesmo anúncio da tarefa ${juntaCom[0]} (mesmo trabalho).` : ""}`, true);
   };
   /* v3.128.0 (pedido do dono, 28/12): o fecho da delegação é escrito pelo MODELO, com o dado
      real da tarefa (rodando ou na fila/posição). Estas duas frases só cobrem a falha: modelo
-     sem texto nenhum ou erro na rodada do fecho. */
-  const fechoDeReserva = (tarefa: SubagenteCriada) => tarefa.situacao === "rodando"
-    ? "Comecei a tarefa e te aviso quando tiver o resultado."
-    : "Anotei. Faço assim que chegar a vez.";
+     sem texto nenhum ou erro na rodada do fecho. v3.138: fala no plural quando há mais de uma. */
+  const fechoDeReserva = (tarefas: SubagenteCriada[]) => tarefas.length > 1
+    ? tarefas.some((t) => t.situacao === "rodando")
+      ? "Comecei as tarefas e te aviso quando tiver os resultados."
+      : "Anotei as tarefas. Faço assim que chegarem a vez."
+    : tarefas[0]?.situacao === "rodando"
+      ? "Comecei a tarefa e te aviso quando tiver o resultado."
+      : "Anotei. Faço assim que chegar a vez.";
   /* v3.35 — a instrução é da CONTA, não do modelo: vale para o provider nomeado escolhido na
      conversa tanto quanto para o padrão da casa (antes, escolher um nomeado zerava as regras). */
   /* v3.109 — todo turno principal recebe a regra fixa de delegação antes das instruções da conta. */
@@ -2648,10 +2661,21 @@ async function executarTurnoChat(
     servidores: { interno: mcpInterno, externos: pacote.externos },
     tem_system_prompt: Boolean(systemPrompt.trim()),
     conversa_id: conversaId,
-    tarefa_id: principal?.tarefa?.id ?? null,
+    tarefa_id: principal?.tarefas?.[0]?.id ?? null,
+    /* v3.138 — todos os ids delegados neste turno (o `tarefa_id` continua o 1º, p/ cliente velho). */
+    tarefa_ids: (principal?.tarefas ?? []).map((t) => t.id),
     /* v3.127 (T089): o nome curto que o modelo deu à tarefa no `delegar` (null = o cartão
        corta o pedido). */
-    tarefa_nome: principal?.tarefa?.nome ?? null,
+    tarefa_nome: principal?.tarefas?.[0]?.nome ?? null,
+    /* v3.138 — TODAS as tarefas delegadas neste turno, com nome e pergunta (o subtítulo do
+       cartão é a pergunta da tarefa, não o texto que a pessoa digitou). */
+    tarefas: (principal?.tarefas ?? []).map((t) => ({
+      id: t.id,
+      nome: t.nome ?? null,
+      pergunta: t.instrucao ?? null,
+      situacao: t.situacao,
+      ...(t.situacao === "na_fila" ? { posicao: t.posicao } : {}),
+    })),
     compactacao,
     ms: Date.now() - inicio,
     /** v3.18 (T018): tokens de entrada (conta do plano de contexto) e de saída (resposta).
@@ -2941,7 +2965,7 @@ async function executarTurnoChat(
     }
     fecharBloco();
     if (!pedidas.length) {
-      if (principal && !principal.tarefa && RECUSA_VOZ.test(textoRodada)) {
+      if (principal && !principal.tarefas?.length && RECUSA_VOZ.test(textoRodada)) {
         if (narraViva) emitir?.({ tipo: "fala_fim" });
         resetarNarracaoViva();
         if (repetiuRecusa) {
@@ -2956,7 +2980,7 @@ async function executarTurnoChat(
         continue;
       }
       /* v3.108 — descarte a promessa antes de ela virar resposta. */
-      if (principal && !principal.tarefa && PROMESSA_VOZ.test(textoRodada)) {
+      if (principal && !principal.tarefas?.length && PROMESSA_VOZ.test(textoRodada)) {
         if (narraViva) emitir?.({ tipo: "fala_fim" });
         resetarNarracaoViva();
         if (repetiuPromessa) {
@@ -2975,7 +2999,7 @@ async function executarTurnoChat(
          rodando e a pessoa acredita que parou (medido 29/12, conversa 66: "Parado. Nada foi
          criado." e "Já cancelei o ..." com a tarefa rodando e o arquivo entregue 1 min depois).
          Repete uma vez mandando chamar a ferramenta; se insistir no texto, cancela daqui. */
-      if (principal && !principal.tarefa && !chamadas.some((c) => c.nome === "subagente_cancelar" || c.nome === "subagente_remover")
+      if (principal && !principal.tarefas?.length && !chamadas.some((c) => c.nome === "subagente_cancelar" || c.nome === "subagente_remover")
           && AFIRMA_PARADA.test(textoRodada) && !PARADA_NEGADA.test(textoRodada)) {
         const aberta = await estadoSubagentes(tenant, conversaId).catch(() => null);
         if (aberta && (aberta.rodando || aberta.fila.length)) {
@@ -3273,22 +3297,26 @@ async function executarTurnoChat(
       respondidas.add(String(c.id));
       /* o lembrete vem DEPOIS do corte: senão a ferramenta apertada comeria justamente ele */
       mensagens.push({ role: "tool", tool_call_id: c.id, content: aparado + lembrete });
-      if (principal?.tarefa) break;
+      /* v3.138 — SEM `break`: a mensagem da pessoa pode pedir duas coisas e o modelo chama
+         `delegar` duas vezes na mesma rodada. Antes o sucesso da 1ª largava a 2ª no chão. */
     }
     /* v3.128.0 — a delegação encerra a RODADA, não o turno: a pessoa reclamou do texto fixo
        ("Anotei. Faço assim que chegar a vez." era robótico). O modelo recebe o estado real da
        tarefa e escreve o fecho, numa frase, na rodada seguinte — sem ferramentas. */
-    if (principal?.tarefa) {
+    if (principal?.tarefas?.length) {
       fechoDaDelegacao = true;
-      const t = principal.tarefa;
+      const tarefas = principal.tarefas;
       const junta = principal.juntaCom?.length
         ? ` A tarefa ${principal.juntaCom[0]} vai sair no mesmo anúncio (mesmo trabalho).`
         : "";
-      const estado = t.situacao === "rodando" ? "já está rodando agora" : `entrou na fila, posição ${t.posicao}`;
+      const lista = tarefas.map((t) =>
+        `A tarefa ${t.id}${t.nome ? ` ("${t.nome}")` : ""} ${t.situacao === "rodando" ? "já está rodando agora" : `entrou na fila, posição ${t.posicao}`}.`,
+      ).join(" ");
       mensagens.push({ role: "user", content:
-        `A tarefa ${t.id}${t.nome ? ` ("${t.nome}")` : ""} ${estado}.${junta} ` +
-        "Responda à pessoa em UMA frase curta e natural, no seu tom: diga que vai cuidar disso " +
-        "(ou que já começou) e que avisa quando tiver o resultado. " +
+        `${lista}${junta} ` +
+        (tarefas.length > 1
+          ? `São ${tarefas.length} tarefas. Responda à pessoa em UMA frase curta e natural, no seu tom: diga que vai cuidar delas (a que já começou e as que ficaram na fila, na ordem) e que avisa quando tiver o resultado. Cite o nome de cada uma entre aspas, do jeito que a pessoa vê no cartão. `
+          : "Responda à pessoa em UMA frase curta e natural, no seu tom: diga que vai cuidar disso (ou que já começou) e que avisa quando tiver o resultado. ") +
         /* v3.129.0 — com o nome à vista, o erro de delegar o pedido errado aparece na hora
            (foi assim na conversa 56: delegou a pergunta anterior e a pessoa só soube 7 min depois). */
         "Quando houver nome de tarefa, diga-o do jeito que a pessoa vê no cartão (entre aspas: " +
@@ -3319,9 +3347,9 @@ async function executarTurnoChat(
     /* v3.18 (T001): "parar" não é falha — o que chegou ao usuário fica gravado como resposta
        parcial, a tarefa fecha como cancelada e nenhuma frase de erro aparece. */
     if (String((e as Error)?.message ?? e) !== "cancelado-pelo-usuario") {
-      if (!principal || (!principal.tarefa && !chamadas.length)) throw e;
+      if (!principal || (!principal.tarefas?.length && !chamadas.length)) throw e;
       log(`agente: resposta do turno ${principal.id} falhou após ferramenta: ${String(e)}`);
-      texto = principal.tarefa ? fechoDeReserva(principal.tarefa) : ultimoResultadoTool(mensagens);
+      texto = principal.tarefas?.length ? fechoDeReserva(principal.tarefas) : ultimoResultadoTool(mensagens);
     } else {
       /* v3.73.2: a linha viva zera ao virar resposta, então a soma preserva o texto
          cancelado no meio de uma rodada sem duplicar caracteres. */
@@ -3337,7 +3365,7 @@ async function executarTurnoChat(
      e a tela ficou vazia sem explicar nada. Sem ferramenta chamada, a causa é o provedor. */
   /* v3.128.0 — delegação sem fecho do modelo (resposta vazia) cai na frase de reserva, nunca no
      "Na fila, id …" cru da ferramenta. */
-  if (principal?.tarefa && !String(texto ?? "").trim()) texto = fechoDeReserva(principal.tarefa);
+  if (principal?.tarefas?.length && !String(texto ?? "").trim()) texto = fechoDeReserva(principal.tarefas);
   /* v3.118.1: o modelo às vezes abre a bolha com um "Ouvindo." solto (a tela de voz já
      mostra "Ouvindo…"; a resposta não precisa repetir — medido 23/12, msg 1306). Só a 1ª
      linha, e só quando ela é exatamente essa palavra. */
@@ -3382,7 +3410,7 @@ async function executarTurnoChat(
      "combinado" e nada entrou na fila. Se há tarefas abertas em grupos diferentes e a
      fala da pessoa pede entrega junta, elas passam a compartilhar o grupo do anúncio
      (o texto sai numa mensagem só quando a última terminar). */
-  if (principal && !principal.tarefa && !semResposta) {
+  if (principal && !principal.tarefas?.length && !semResposta) {
     try {
       const abertas = await tarefasAbertas(tenant, conversaId);
       const grupos = new Set(abertas.map((a) => a.grupo ?? a.id));
@@ -3398,7 +3426,7 @@ async function executarTurnoChat(
 
   let resumoVoz: string | null = null;
   if (principal && cfg.resumo_voz && !semResposta && respostaLimpa) {
-    resumoVoz = principal.tarefa ? resumoDoAck(texto) : await resumirParaVoz(cfg, pergunta, texto);
+    resumoVoz = principal.tarefas?.length ? resumoDoAck(texto) : await resumirParaVoz(cfg, pergunta, texto);
   }
   const embrulho = empacotar(texto, aviso, false, resumoVoz);
   /* v3.82 (T066): turno que terminou SEM resposta escrita não mostra velocidade nem conta de
