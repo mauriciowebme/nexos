@@ -278,9 +278,10 @@ export function nomeDoCartao(nome: string | null | undefined, pedido: string | n
     const espaco = corte.lastIndexOf(" ");
     return (espaco > 20 ? corte.slice(0, espaco) : corte).trim() + "…";
   };
-  const enxuto = (nome ?? "").replace(/\s+/g, " ").trim();
-  if (enxuto) return corta(enxuto);
-  return corta((pedido ?? "").replace(/\s+/g, " ").trim());
+  void pedido;
+  /* v3.139.2 (dono, 31/12): SEM fallback para o pedido cortado — o nome vem do modelo
+     (obrigatório, com chamada de nomear no servidor); sem nome, o cartão fica só com o estado. */
+  return corta((nome ?? "").replace(/\s+/g, " ").trim());
 }
 
 export function estadoFechoVoz(estado: "pronto" | "erro", texto: string, cancelamentoAceito = false): EstadoTarefaVoz {

@@ -80,27 +80,10 @@ export async function initProvedores(): Promise<void> {
   await q(`ALTER TABLE provedores ADD COLUMN IF NOT EXISTS silencio_s INT NOT NULL DEFAULT 0`);
   /* v3.60 — visibilidade: público (todos) x privado (só o dono do escopo). */
   await q(`ALTER TABLE provedores ADD COLUMN IF NOT EXISTS publico BOOLEAN NOT NULL DEFAULT true`);
-  /* migração única do "padrão da casa" (provider_config da conta do operador) para a lista,
-     para que o Clauricio apareça na tela como qualquer outro provedor. Idempotente: só entra
-     se a lista ainda não tem um provedor com a mesma URL e o mesmo modelo. */
-  for (const escopo of [GLOBAL, "admin"]) {
-    await q(
-      `INSERT INTO provedores (escopo, nome, tipo, base_url, chave, modelo, temperatura, system_prompt,
-          mcp_interno, max_rodadas, ativo, padrao, publico, memoria_turnos, verbatim_turnos, reserva_tokens,
-          contexto_tokens, silencio_s, modelos, atualizado_em)
-       SELECT p.escopo, upper(left(p.modelo, 1)) || substr(p.modelo, 2), p.tipo, p.base_url, p.chave, p.modelo,
-              p.temperatura, '', p.mcp_interno, p.max_rodadas, p.ativo, $2::boolean, $2::boolean,
-              p.memoria_turnos, p.verbatim_turnos, p.reserva_tokens, p.contexto_tokens, p.silencio_s, '[]'::jsonb, now()
-         FROM provider_config p
-        WHERE p.escopo = $1 AND p.base_url <> '' AND p.modelo <> ''
-          AND NOT EXISTS (SELECT 1 FROM provedores v
-                           WHERE v.escopo IN (p.escopo, '*') AND v.base_url = p.base_url AND v.modelo = p.modelo)
-          AND NOT EXISTS (SELECT 1 FROM provedores v
-                           WHERE v.escopo IN (p.escopo, '*') AND v.nome = upper(left(p.modelo, 1)) || substr(p.modelo, 2))
-       ON CONFLICT (escopo, nome) DO NOTHING`,
-      [escopo, escopo === GLOBAL],
-    );
-  }
+  /* v3.139.2 (dono, 31/12): a migração do "padrão da casa" (`provider_config` -> lista) saiu
+     do código. Ela rodava a CADA subida e recriava o provedor "Clauricio" que o dono apagou.
+     Provedores são criados SÓ à mão (tela/rota `/provedores` ou MCP): nada de nascer sozinho
+     no boot. */
   /* a tarefa em curso precisa lembrar qual provedor/modelo o usuário escolheu */
   await q(`ALTER TABLE chat_tarefas ADD COLUMN IF NOT EXISTS provedor TEXT NOT NULL DEFAULT ''`);
   await q(`ALTER TABLE chat_tarefas ADD COLUMN IF NOT EXISTS modelo TEXT NOT NULL DEFAULT ''`);

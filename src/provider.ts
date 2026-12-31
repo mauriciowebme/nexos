@@ -1798,9 +1798,9 @@ const PACOTE_DELEGAR: PacoteFerramentas = {
         type: "object",
         properties: {
           instrucao: { type: "string", description: `Pedido completo para o subagente, com o contexto necessário (até ${CONFIG.maxInstrucaoChars} caracteres).` },
-          nome: { type: "string", description: "Nome curto da tarefa em 3 a 5 palavras, iniciando por maiúscula (é o que o cartão mostra enquanto ela roda: ex.: \"Filtro da Himalayan 450\")." },
+          nome: { type: "string", description: "OBRIGATÓRIO. Nome curto e coerente com a tarefa, em 3 a 5 palavras, iniciando por maiúscula (é o que o cartão mostra enquanto ela roda: ex.: \"Filtro da Himalayan 450\")." },
         },
-        required: ["instrucao"],
+        required: ["instrucao", "nome"],
         additionalProperties: false,
       },
     },
@@ -1883,6 +1883,32 @@ export function nomeDaTarefa(bruto: unknown): string | null {
   const espaco = corte.lastIndexOf(" ");
   return (espaco > 20 ? corte.slice(0, espaco) : corte).trim();
 }
+
+/** v3.139.2 (dono, 31/12): o nome da tarefa é OBRIGATÓRIO e vem SEMPRE do modelo. Se o
+ *  `delegar` não trouxe nome, faz UMA chamada curtíssima ao modelo para nomear (3 a 5
+ *  palavras). Não existe fallback para o pedido cortado: sem nome, a tarefa não é criada. */
+export async function gerarNomeDaTarefa(
+  cfg: { base_url: string; modelo: string; chave: string; temperatura: number; tipo: TipoProvider; silencio_s?: number },
+  instrucao: string,
+): Promise<string | null> {
+  try {
+    const r = await chamarModelo(
+      cfg,
+      [
+        { role: "system", content: "Dê um nome curto para esta tarefa: de 3 a 5 palavras, em português, iniciando por maiúscula, sem ponto final e sem aspas. Responda apenas o nome." },
+        { role: "user", content: instrucao.slice(0, 1200) },
+      ],
+      { tetoMs: 20000 },
+    );
+    const primeira = String((r as { texto?: string }).texto ?? "").trim().split("\n")[0] ?? "";
+    const limpo = primeira.replace(/^["'\s]+|["'.\s]+$/g, "").replace(/\s+/g, " ").trim();
+    return nomeDaTarefa(limpo);
+  } catch (e) {
+    log(`nome da tarefa: chamada de nomear falhou: ${String(e)}`);
+    return null;
+  }
+}
+
 
 function textoEstadoSubagentes({ rodando, fila }: Awaited<ReturnType<typeof estadoSubagentes>>): string {
   let texto = "Nenhuma tarefa em andamento nesta conversa.";
@@ -2337,12 +2363,22 @@ async function executarTurnoChat(
     } catch (e) {
       log(`agente: decisão de grupo na entrada falhou: ${String(e)}`);
     }
+    /* v3.139.2 — nome obrigatório e do modelo: o argumento `nome` já é exigido no esquema;
+       se mesmo assim faltar, uma chamada curta ao modelo nomeia; sem nome não cria tarefa. */
+    let nomeTarefa = nomeDaTarefa(args?.nome);
+    if (!nomeTarefa) nomeTarefa = await gerarNomeDaTarefa(cfg, instrucao);
+    if (!nomeTarefa) {
+      return saida(
+        "Não criei a tarefa: faltou o nome dela. Chame delegar de novo com o campo nome preenchido (3 a 5 palavras, ex.: \"Filtro da Himalayan 450\").",
+        false,
+      );
+    }
     const pedido: Subagente = {
       tenant, conversaId, turnoId: principal.id, memoria, instrucao, provedor: cfgSub.provedor, modelo: cfgSub.modelo,
       operador: operadorTarefa,
       provedorOperador: Boolean(user.operador),
       juntaCom,
-      nome: nomeDaTarefa(args?.nome),
+      nome: nomeTarefa,
     };
     let tarefa: SubagenteCriada;
     try {
