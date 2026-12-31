@@ -378,7 +378,14 @@ function rodar(cmd, esperaSeg, bg) {
  * Interface amigável no navegador do próprio computador (pedido 23/10: "parece um
  * terminal; queria ver status e logs"). Nada de segredo na tela: o token nunca aparece. */
 const PAINEL_PORTA = 48123;
+const SEM_JANELA = argv.includes("--sem-janela"); // testes/uso sem tela: não abre janela e não sai com ela
 let painelPorta = 0;
+/* v3.138: presença da página do painel. A janela é um navegador à parte (`--app`): fechar
+ * o X só derruba a página, e o agente seguia vivo e online (o "cliente travado" de 31/12).
+ * Agora a página é a única testemunha: sem nenhuma aberta por 8 s, o cliente sai. */
+let paginaAbriuEm = 0;   // epoch em que a última página do painel abriu (0 = nenhuma ainda)
+let semPaginaDesde = 0;  // epoch em que o painel ficou sem nenhuma página aberta
+let comandosEmCurso = 0; // comandos recebidos que ainda não responderam
 const estado = {
   host,
   usuario: (() => { try { return os.userInfo().username; } catch { return "?"; } })(),
@@ -425,8 +432,44 @@ function tailLog(n) {
     return fs.readFileSync(LOG_PATH, "utf8").split("\n").filter(Boolean).slice(-n).join("\n");
   } catch { return ""; }
 }
+/* v3.138 — UMA porta de saída para o botão do painel, para o /api/sair de outro cliente e
+ * para o vigia da janela. Se há comando rodando, espera a resposta sair antes de desligar
+ * (sair no meio marcaria "sem resposta" no servidor). */
+function sairAgora(motivo) {
+  if (morrendo) return;
+  morrendo = true;
+  log(motivo);
+  const fim = () => {
+    try { if (ws) ws.close(); } catch { /* ignore */ }
+    fecharJanelasNexos();
+    process.exit(0);
+  };
+  if (comandosEmCurso > 0) {
+    log("esperando " + comandosEmCurso + " comando(s) em curso terminar antes de sair");
+    const t = setInterval(() => { if (comandosEmCurso === 0) { clearInterval(t); fim(); } }, 200);
+    setTimeout(() => { clearInterval(t); log("comando não terminou em 3 min — saindo assim mesmo"); fim(); }, 180000).unref?.();
+    return;
+  }
+  setTimeout(fim, 250);
+}
+
+/* Fechou a janela (o X)? A página do painel é a única ligação — o SSE /evento cai e não
+ * volta. Espera 8 s (um F5 não mata a máquina) e encerra. Só vale com janela: em
+ * `--sem-janela` (teste, servidor sem tela) não há página nenhuma para vigiar. */
+function vigiarJanela() {
+  if (SEM_JANELA) return;
+  setInterval(() => {
+    if (morrendo || atualizando) return;
+    if (!paginaAbriuEm) return; // nenhuma página abriu (navegador ausente / sem porta livre): nada a vigiar
+    if (ouvintes.size > 0) { semPaginaDesde = 0; return; }
+    if (!semPaginaDesde) { semPaginaDesde = Date.now(); return; }
+    if (Date.now() - semPaginaDesde < 8000) return;
+    sairAgora("a janela do painel foi fechada — encerrando o cliente; adeus");
+  }, 1000).unref?.();
+}
+
 function iniciarPainel() {
-  const semJanela = argv.includes("--sem-janela");
+  const semJanela = SEM_JANELA;
   const servidor = http.createServer((req, res) => {
     const u = new URL(req.url, "http://127.0.0.1");
     if (u.pathname === "/api/estado") {
@@ -437,21 +480,22 @@ function iniciarPainel() {
     if (u.pathname === "/api/sair" && req.method === "POST") {
       // v3.13.1: porta de assunto. Só a própria máquina reacha isto (o painel escuta
       // em 127.0.0.1); é o cliente novo pedindo ao velho travado que desocupe a porta.
+      // v3.138: `?tela=1` é o botão "Sair" do painel — o dono encerrando o cliente.
       res.writeHead(200, { "content-type": "application/json; charset=utf-8" });
       res.end(JSON.stringify({ saindo: true }));
-      log("outro cliente desta máquina pediu para eu sair — ele vai assumir; adeus");
-      morrendo = true;
-      fecharJanelasNexos();
-      try { if (ws) ws.close(); } catch { /* ignore */ }
-      setTimeout(() => process.exit(0), 300);
+      sairAgora(u.searchParams.get("tela") === "1"
+        ? "sair pedido no botão do painel — adeus"
+        : "outro cliente desta máquina pediu para eu sair — ele vai assumir; adeus");
       return;
     }
     if (u.pathname === "/evento") {
       res.writeHead(200, { "content-type": "text/event-stream", "cache-control": "no-cache", connection: "keep-alive" });
       res.write("data: " + JSON.stringify({ tipo: "oi", estado: { ...estado, log: undefined } }) + "\n\n");
+      paginaAbriuEm = Date.now();
+      semPaginaDesde = 0;
       ouvintes.add(res);
       const ka = setInterval(() => { try { res.write(":ka\n\n"); } catch { /* fecha junto */ } }, 25000);
-      res.on("close", () => { clearInterval(ka); ouvintes.delete(res); });
+      res.on("close", () => { clearInterval(ka); ouvintes.delete(res); if (ouvintes.size === 0) semPaginaDesde = Date.now(); });
       return;
     }
     if (u.pathname === "/") {
@@ -525,6 +569,7 @@ function iniciarPainel() {
     });
   };
   tenta(PAINEL_PORTA, true);
+  vigiarJanela();
 }
 /* v3.11: UMA janela só. O programa deixou de ser "console + aba de navegador":
  * no Windows ele abre a página em MODO APLICATIVO (janela própria, sem abas, sem
@@ -617,6 +662,9 @@ const PAINEL_HTML = "<!doctype html><html lang=pt-br><head><meta charset=utf-8>"
 ".logo{width:28px;height:28px;flex:none;padding:4px;background:#1e2d43;border-radius:8px}" +
 "h1{font-size:16px;margin:0;font-weight:650}h1 span{margin-left:8px;color:var(--suave);font-size:12px;font-weight:400}" +
 ".dir{margin-left:auto;color:var(--suave);font-size:12px;font-variant-numeric:tabular-nums}" +
+".btn-sair{flex:none;font:inherit;font-size:12px;font-weight:600;color:var(--suave);background:transparent;border:1px solid var(--borda);border-radius:8px;padding:5px 12px;cursor:pointer}" +
+".btn-sair:hover{color:var(--vermelho);border-color:var(--vermelho)}.btn-sair:focus-visible{outline:2px solid var(--azul);outline-offset:2px}" +
+".btn-sair[disabled]{opacity:.6;cursor:default}" +
 "main{display:grid;grid-template-columns:minmax(0,1.08fr) minmax(0,1fr);gap:12px;padding:14px 18px 10px}" +
 "section{min-width:0;background:var(--cartao);border:1px solid var(--borda);border-radius:12px;padding:12px 14px}" +
 "h2{margin:0 0 8px;font-size:12px;font-weight:650;color:var(--suave)}" +
@@ -643,7 +691,7 @@ const PAINEL_HTML = "<!doctype html><html lang=pt-br><head><meta charset=utf-8>"
 "footer{padding:0 18px 12px;font-size:12px;color:var(--suave);text-align:center}" +
 "@media(max-width:599px){main{grid-template-columns:minmax(0,1fr)}.cabecalho,main,footer{padding-left:12px;padding-right:12px}}" +
 "</style></head><body>" +
-"<header><div class=cabecalho><svg class=logo viewBox='0 0 20 20' aria-hidden='true'><circle cx='10' cy='10' r='3' fill='#8cb9ff'/><circle cx='10' cy='10' r='7.5' fill='none' stroke='#64dca5' stroke-width='1.2'/></svg><h1>nexos <span>Cliente da máquina</span></h1><div class=dir id=dir></div></div></header>" +
+"<header><div class=cabecalho><svg class=logo viewBox='0 0 20 20' aria-hidden='true'><circle cx='10' cy='10' r='3' fill='#8cb9ff'/><circle cx='10' cy='10' r='7.5' fill='none' stroke='#64dca5' stroke-width='1.2'/></svg><h1>nexos <span>Cliente da máquina</span></h1><div class=dir id=dir></div><button class=btn-sair id=sair type=button title='Encerra o cliente nesta máquina'>Sair</button></div></header>" +
 "<main>" +
 "<section><h2>Conexão</h2><div class=linha><i class=dot id=dot aria-hidden=true></i><b id=ctxt>carregando…</b></div><div class=sub id=quando></div><div class=sub id=negado></div>" +
 "<div class=atualizacao><strong>Atualização</strong><span id=up>—</span><div class=bar id=wrapbar hidden><i id=fill></i></div></div></section>" +
@@ -661,6 +709,8 @@ const PAINEL_HTML = "<!doctype html><html lang=pt-br><head><meta charset=utf-8>"
 "function aba(q){var c=document.getElementById('tb-comandos'),l=document.getElementById('tb-log'),pc=document.getElementById('pane-comandos'),pl=document.getElementById('pane-log');" +
 "c.setAttribute('aria-selected',q==='comandos');l.setAttribute('aria-selected',q==='log');pc.hidden=q!=='comandos';pl.hidden=q!=='log';if(q==='log'){pl.scrollTop=pl.scrollHeight;}}" +
 "document.getElementById('tb-comandos').onclick=function(){aba('comandos');};document.getElementById('tb-log').onclick=function(){aba('log');};" +
+/* v3.138: botão Sair — pede ao programa para encerrar (mesmo caminho do X na janela). */
+"document.getElementById('sair').onclick=function(){var b=this;if(b.disabled)return;b.disabled=true;b.textContent='Saindo…';document.getElementById('ctxt').textContent='encerrando o cliente…';fetch('/api/sair?tela=1',{method:'POST'}).catch(function(){});};" +
 "function apply(e){" +
 "var d=document.getElementById('dot');d.className='dot '+(e.online?'on':'off');" +
 "document.getElementById('ctxt').textContent=e.online?'ONLINE no nexos':'desconectado — reconecta sozinho';" +
@@ -831,7 +881,14 @@ function conectar() {
     if (typeof m.cmd === "string") {
       log("cmd (" + (m.rotulo || "?") + "): " + m.cmd.slice(0, 120));
       estado.ultimo_rotulo = m.rotulo || "?";
-      const r = await rodar(m.cmd, m.espera, m.bg === true);
+      comandosEmCurso++; // v3.138: o "sair" espera estes terminarem antes de desligar
+      let r;
+      try {
+        r = await rodar(m.cmd, m.espera, m.bg === true);
+      } catch (e) {
+        /* responder SEMPRE: comando que morre sem resposta trava a fila da máquina inteira */
+        r = { exit: -1, stdout: "", stderr: "erro interno: " + String((e && e.message) || e) };
+      }
       if (typeof m.exec_id === "string") r.exec_id = m.exec_id;
       registrarComando(m.rotulo || "?", r.exit, r.stdout.length + r.stderr.length);
       log("resposta: exit " + r.exit + " (" + r.stdout.length + "+" + r.stderr.length + " bytes)");
@@ -840,6 +897,7 @@ function conectar() {
       } catch {
         log("caiu antes de responder — o servidor vai marcar sem resposta");
       }
+      comandosEmCurso--; // depois de responder: o "sair" só desliga com a resposta na rua
     }
   });
   // v3.13.1: 'error' trata sozinho. Confiar no close que "vem em seguida" foi o
