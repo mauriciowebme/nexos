@@ -2456,6 +2456,11 @@ export function Chat({
                   ✕<span className="chat-editar-rotulo"> editar</span>
                 </button>
               )}
+              {/* v3.141.0 — o medidor de contexto mora na MESMA linha dos botões de apoio, à
+                  direita: antes ele era uma linha inteira só para o anel + "2%". */}
+              {snap.contexto && (
+                <MedidorContexto ctx={snap.contexto} aberto={contextoAberto} onToggle={() => setContextoAberto((v) => !v)} />
+              )}
               </div>
               {/* v3.123 — rodapé enxuto (desenho aprovado 26/12): abaixo do campo fica UMA
                   linha: o chip das tarefas (abre a lista ao toque), o estado da voz e o % do
@@ -2490,6 +2495,9 @@ export function Chat({
                   })}
                 </div>
               )}
+              {/* v3.141.0: esta linha só existe quando há chip de tarefas, voz ou "Parar fala" — o
+                  medidor de contexto subiu para a linha dos botões de apoio. */}
+              {(itensFila > 0 || linhaVoz) && (
               <div className="chat-estado">
                 {/* v3.122.2: classe própria (.chat-pilula) — .chat-chip é o cartão da tela inicial */}
                 {itensFila > 0 && (
@@ -2517,10 +2525,8 @@ export function Chat({
                     Parar fala
                   </button>
                 )}
-                {snap.contexto && (
-                  <MedidorContexto ctx={snap.contexto} aberto={contextoAberto} onToggle={() => setContextoAberto((v) => !v)} />
-                )}
               </div>
+              )}
               {/* v3.140.2: avisos da VOZ moram aqui, junto da linha da voz — não no painel das tarefas */}
               {(modoConversa.avisoFila || (modoConversa.semSintese && (modoConversa.ouvindo || modoConversa.falando))) && (
                 <p className="chat-painel-nota px-1">
