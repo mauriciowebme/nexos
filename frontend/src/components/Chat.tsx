@@ -29,7 +29,7 @@ import {
   type Linha,
   type SegmentoRastro,
   type Transportar, tarefaViva, falarNoTurno, type AnexoEnviado, type RetratoContexto, velocidadeDoCusto,
-  nomeDoCartao, type EstadoTarefaVoz } from "../lib/conversa";
+  nomeDoCartao, type EstadoTarefaVoz, contagemDaFila } from "../lib/conversa";
 import type { ChatHistorico, Compactacao, Provedor, ProviderResp } from "../types";
 
 /** v3.73: número no jeito brasileiro (18.400), porque o do medidor é lido por gente. */
@@ -973,6 +973,12 @@ export function Chat({
   }, [aoFechar, chave, chaveRascunho, conversaId, filaFechosTexto, tenantParam]);
 
   const consultaHistorico = useRef(0);
+  /* v3.140: o turno religado depois do F5 termina por aqui (não pelo envio normal), então
+     precisa registrar a tarefa delegada no mesmo lugar — é o que alimenta o chip "N tarefas".
+     O ref evita pôr `modoConversa` (objeto novo a cada render) nas dependências. */
+  const registrarFinalRef = useRef<(pedido: string) => (dados: Record<string, unknown> | null, erro?: string) => void>(
+    () => () => undefined,
+  );
   const carregarHistorico = useCallback(async (vigente: () => boolean, aposFecho?: () => void) => {
     const consulta = ++consultaHistorico.current;
     const ativa = () => consultaHistorico.current === consulta && vigente();
@@ -1065,6 +1071,8 @@ export function Chat({
           async (id, ev) => {
             const dados = await bombearTarefa(id, ev, tenantParam);
             acompanharTurnoTexto(chave, dados);
+            /* v3.140: turno religado depois do F5 também registra a delegação no rodapé */
+            registrarFinalRef.current(String(viva.pergunta ?? ""))(dados);
             return dados;
           },
         );
@@ -1326,7 +1334,11 @@ export function Chat({
         if (pedido.voz && !dados && !erroDoStream) throw new Error("O chat encerrou sem devolver a resposta.");
       } else {
         try {
-          idTarefa = String((await post<{ id: string }>("/chat/tarefa", pedido)).id);
+          /* v3.140: keepalive — se a página recarregar logo depois do envio, o pedido ainda
+             chega ao servidor (e o F5 religa no turno que nasceu). Acima de 60 kB fica sem:
+             o navegador recusaria o corpo. */
+          idTarefa = String((await post<{ id: string }>("/chat/tarefa", pedido,
+            JSON.stringify(pedido).length < 60_000 ? { keepalive: true } : {})).id);
           /* v3.18 (T001) / v3.97 (T072): a conversa dona da tarefa registra o id — a chave vem do
              turno (`chaveDoTurno`), não da gaveta. Era a chave trocada que deixava o "parar" mudo
              e o steering inerte na própria conversa. */
@@ -1373,6 +1385,7 @@ export function Chat({
     },
     aoFechar: (id) => aoFechar(id, chaveRascunho),
   });
+  registrarFinalRef.current = modoConversa.registrarFinal;
   const vozEmExecucao = snap.msgs.find((m) => m.voz && m.enviando && !m.naFila);
   const vozNaFila = snap.fila.filter((turno) => turno.opcoes?.voz);
 
@@ -1387,16 +1400,34 @@ export function Chat({
   const tarefasVivas = modoConversa.tarefas.filter(
     (t) => t.estado === "pendente" || t.estado === "na_fila" || t.estado === "rodando",
   );
-  const itensFila = tarefasVivas.length > 0 ? tarefasVivas.length : vozNaFila.length + modoConversa.fila.length;
-  const rotuloTarefas =
-    tarefasVivas.length > 0
-      ? `${tarefasVivas.length} ${tarefasVivas.length === 1 ? "tarefa" : "tarefas"}`
-      : `${itensFila} na fila`;
-  const [verTarefas, setVerTarefas] = useState(false);
+  /* v3.140: o turno de voz em execução também é trabalho pendente — na janela entre o áudio
+     sair da fila e a tarefa delegada aparecer, a conta caía a zero e o chip E A LISTA
+     sumiam da tela. */
+  const { itens: itensFila, rotulo: rotuloTarefas } = contagemDaFila({
+    tarefas: tarefasVivas.length,
+    naFila: vozNaFila.length + modoConversa.fila.length,
+    turnoVoz: !!vozEmExecucao,
+  });
+  /* v3.140: a lista aberta sobrevive ao F5 — atualizar a página não pode "sumir" com ela. */
+  const chavePainelTarefas = `nexos.tarefas.abertas.${escopo.tenant}`;
+  const [verTarefas, setVerTarefas] = useState(() => {
+    try {
+      return sessionStorage.getItem(chavePainelTarefas) === "1";
+    } catch {
+      return false;
+    }
+  });
   const [contextoAberto, setContextoAberto] = useState(false);
   useEffect(() => {
-    if (itensFila === 0) setVerTarefas(false);
-  }, [itensFila]);
+    try {
+      if (verTarefas) sessionStorage.setItem(chavePainelTarefas, "1");
+      else sessionStorage.removeItem(chavePainelTarefas);
+    } catch { /* armazenamento indisponível: o painel só não lembra */ }
+  }, [verTarefas, chavePainelTarefas]);
+  useEffect(() => {
+    /* fecha só quando não há nada mesmo — nem tarefa, nem fila, nem turno rodando */
+    if (itensFila === 0 && !snap.rodando) setVerTarefas(false);
+  }, [itensFila, snap.rodando]);
 
   /* v3.120.0: autofalante por resposta — guarda qual balão está falando para o botão
      virar "parar" e voltar sozinho quando a fala termina. */
@@ -2446,6 +2477,14 @@ export function Chat({
                     </div>
                     );
                   })}
+                  {vozEmExecucao && (
+                    <div className="chat-painel-linha">
+                      <div className="chat-painel-txt">
+                        <div className="chat-painel-est viva">Processando…</div>
+                        <div className="chat-painel-ped corta" title={vozEmExecucao.texto}>{vozEmExecucao.texto}</div>
+                      </div>
+                    </div>
+                  )}
                   {vozNaFila.map((turno) => (
                     <div key={turno.id} className="chat-painel-linha">
                       <div className="chat-painel-txt">

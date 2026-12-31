@@ -269,6 +269,17 @@ export function tarefasQueSumiram(ids: readonly string[], pendentesServidor: rea
   return ids.filter((id) => !noServidor.has(id));
 }
 
+/** v3.140 — o chip do rodapé conta o que está vivo: tarefas em andamento + o que está na fila
+ *  (áudios/textos aguardando e o turno de voz em execução). Turno de voz rodando não pode
+ *  zerar a conta: era essa janela que fazia o chip e a lista sumirem no meio do áudio. */
+export function contagemDaFila(p: { tarefas: number; naFila: number; turnoVoz?: boolean }): { itens: number; rotulo: string } {
+  const fila = p.naFila + (p.turnoVoz ? 1 : 0);
+  const partes: string[] = [];
+  if (p.tarefas > 0) partes.push(`${p.tarefas} ${p.tarefas === 1 ? "tarefa" : "tarefas"}`);
+  if (fila > 0) partes.push(`${fila} na fila`);
+  return { itens: p.tarefas + fila, rotulo: partes.join(" · ") };
+}
+
 /** v3.127 (T089): o rótulo curto do cartão de tarefa em execução — o nome que o modelo deu
  *  no `delegar` ou, sem ele, o pedido cortado em até 60 chars na palavra. */
 export function nomeDoCartao(nome: string | null | undefined, pedido: string | null | undefined): string {

@@ -61,8 +61,10 @@ export function get<T>(caminho: string): Promise<T> {
   return api<T>(caminho);
 }
 
-export function post<T>(caminho: string, corpo?: unknown): Promise<T> {
-  return api<T>(caminho, { method: "POST", body: JSON.stringify(corpo ?? {}) });
+/** v3.140: `opts` aceita `keepalive` — o POST do turno sobrevive ao F5 logo depois de enviar
+ *  (sem isso a página recarregada cancelava a requisição e o pedido nunca chegava ao servidor). */
+export function post<T>(caminho: string, corpo?: unknown, opts: RequestInit = {}): Promise<T> {
+  return api<T>(caminho, { ...opts, method: "POST", body: JSON.stringify(corpo ?? {}) });
 }
 
 /** v3.46: arquivo grande do navegador — sobe em BLOCOS de 8 MB com retomada.

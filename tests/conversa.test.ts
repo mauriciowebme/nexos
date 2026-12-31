@@ -14,6 +14,7 @@ import {
   chaveConversa, definirConversa, definirModeloDoChat, enviar, estado, pedirParada, reativar, registrarTarefa, repetirUltima, semear, tarefaViva,
   capturaNaJanela, estadoFechoVoz, falaExpirada, JANELA_VOZ_MS, JUNTA_FALA_MS,
   nomeDoCartao, podeContinuarFala, retirarVozDaFila, tarefasQueSumiram, textoFechoVoz, VALIDADE_FALA_MS, type Transportar,
+  contagemDaFila,
 } from "../frontend/src/lib/conversa";
 import type { EventoTransporte, SegmentoRastro } from "../frontend/src/lib/conversa";
 import { enderecoDe, lerEndereco } from "../frontend/src/lib/rota";
@@ -406,4 +407,20 @@ test("v3.139 — o modelo escolhido na conversa vai no corpo do PRÓXIMO turno e
   await manda("pergunta de volta ao padrão");
   assert.equal("modelo" in visto[1], false, "sem escolha, o corpo volta ao padrão da conta");
   assert.equal("provedor" in visto[1], false);
+});
+
+/* v3.140 — o chip do rodapé sumia no meio do áudio: o turno de voz em execução não entrava
+   na conta (vozNaFila esvaziava e a tarefa delegada ainda não existia). Agora conta como
+   "1 na fila" e soma com as tarefas em andamento. */
+test("v3.140 — a contagem do rodapé inclui o turno de voz em execução", () => {
+  assert.deepEqual(contagemDaFila({ tarefas: 0, naFila: 0, turnoVoz: true }), { itens: 1, rotulo: "1 na fila" },
+    "turno de voz rodando: o chip não desaparece");
+  assert.deepEqual(contagemDaFila({ tarefas: 0, naFila: 0, turnoVoz: false }), { itens: 0, rotulo: "" },
+    "nada vivo: sem chip");
+  assert.deepEqual(contagemDaFila({ tarefas: 1, naFila: 0, turnoVoz: true }), { itens: 2, rotulo: "1 tarefa · 1 na fila" },
+    "tarefa rodando + turno de voz na tela");
+  assert.deepEqual(contagemDaFila({ tarefas: 2, naFila: 3 }), { itens: 5, rotulo: "2 tarefas · 3 na fila" },
+    "tarefas e fila somam");
+  assert.deepEqual(contagemDaFila({ tarefas: 1, naFila: 0 }), { itens: 1, rotulo: "1 tarefa" },
+    "só tarefa: o rótulo antigo continua igual");
 });
