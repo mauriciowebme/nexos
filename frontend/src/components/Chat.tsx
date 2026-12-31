@@ -1391,7 +1391,7 @@ export function Chat({
 
   /* v3.120.1: a linha de estado da voz (Preparando/Falando/Escutando) mora junto com o
      "Parar fala" na MESMA linha — antes o botão caía numa linha separada.
-     v3.141: a fila de ÁUDIO tem a sua linha (contagem própria) — nada de áudio no chip nem no
+     v3.140.2: a fila de ÁUDIO tem a sua linha (contagem própria) — nada de áudio no chip nem no
      painel das tarefas. */
   const audioNaFila = vozNaFila.length + modoConversa.fila.length;
   const linhaVoz = [
@@ -1403,7 +1403,7 @@ export function Chat({
 
   /* v3.123 — rodapé enxuto: o que está vivo entra no chip e no painel; a linha de estado só
      mostra o chip, a voz e o %. Clicar abre/fecha.
-     v3.141 (dono, 31/12): chip e painel são SÓ da fila de execução (tarefas delegadas). */
+     v3.140.2 (dono, 31/12): chip e painel são SÓ da fila de execução (tarefas delegadas). */
   const tarefasVivas = modoConversa.tarefas.filter(
     (t) => t.estado === "pendente" || t.estado === "na_fila" || t.estado === "rodando",
   );
@@ -2521,7 +2521,7 @@ export function Chat({
                   <MedidorContexto ctx={snap.contexto} aberto={contextoAberto} onToggle={() => setContextoAberto((v) => !v)} />
                 )}
               </div>
-              {/* v3.141: avisos da VOZ moram aqui, junto da linha da voz — não no painel das tarefas */}
+              {/* v3.140.2: avisos da VOZ moram aqui, junto da linha da voz — não no painel das tarefas */}
               {(modoConversa.avisoFila || (modoConversa.semSintese && (modoConversa.ouvindo || modoConversa.falando))) && (
                 <p className="chat-painel-nota px-1">
                   {[modoConversa.avisoFila,

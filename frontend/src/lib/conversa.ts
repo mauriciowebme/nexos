@@ -269,7 +269,7 @@ export function tarefasQueSumiram(ids: readonly string[], pendentesServidor: rea
   return ids.filter((id) => !noServidor.has(id));
 }
 
-/** v3.141 (dono, 31/12: "áudio é áudio, a fila de execução é outra coisa, não pode misturar") —
+/** v3.140.2 (dono, 31/12: "áudio é áudio, a fila de execução é outra coisa, não pode misturar") —
  *  o chip e o painel do rodapé são SÓ da fila de execução (tarefas delegadas). A fila de áudio
  *  tem a sua própria linha (`linhaVoz`), nunca a mesma contagem. */
 export function rotuloDasTarefas(quantidade: number): string {

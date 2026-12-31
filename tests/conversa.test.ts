@@ -409,8 +409,8 @@ test("v3.139 — o modelo escolhido na conversa vai no corpo do PRÓXIMO turno e
   assert.equal("provedor" in visto[1], false);
 });
 
-/* v3.141 — o chip do rodapé é SÓ da fila de execução: áudio é áudio, tem a sua própria linha. */
-test("v3.141 — o rótulo do chip conta só tarefas (áudio não entra na conta)", () => {
+/* v3.140.2 — o chip do rodapé é SÓ da fila de execução: áudio é áudio, tem a sua própria linha. */
+test("v3.140.2 — o rótulo do chip conta só tarefas (áudio não entra na conta)", () => {
   assert.equal(rotuloDasTarefas(1), "1 tarefa");
   assert.equal(rotuloDasTarefas(3), "3 tarefas");
   assert.equal(rotuloDasTarefas(0), "0 tarefas");
