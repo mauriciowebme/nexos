@@ -1442,6 +1442,10 @@
   .chat-painel-ped {
     @apply text-[13px] leading-[1.4] text-txt2 [overflow-wrap:anywhere];
   }
+  /* v3.139.1 — prévia do pedido da tarefa: uma linha só, com reticências (antes empilhava o pedido inteiro). */
+  .chat-painel-ped.corta {
+    @apply block truncate text-[12px] text-txt3;
+  }
   .chat-painel-nota {
     @apply flex items-center gap-1.5 border-t border-borda px-3 py-2 text-[11.5px] text-txt3;
   }

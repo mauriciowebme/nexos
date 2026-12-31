@@ -2430,7 +2430,10 @@ export function Chat({
                         <div className={"chat-painel-est" + (tarefa.estado === "rodando" ? " viva" : "")}>
                           {ROTULO_TAREFA_VOZ[tarefa.estado]}{titulo ? ` · ${titulo}` : ""}
                         </div>
-                        {tarefa.nome && tarefa.pedido && <div className="chat-painel-ped">{tarefa.pedido}</div>}
+                        {/* v3.139.1 — o pedido inteiro empilhado fazia o cartão virar lençol: prévia em UMA linha, cortada; o texto completo fica no title. */}
+                        {tarefa.nome && tarefa.pedido && (
+                          <div className="chat-painel-ped corta" title={tarefa.pedido}>{tarefa.pedido}</div>
+                        )}
                       </div>
                       {(tarefa.estado === "rodando" || tarefa.estado === "na_fila") && (
                         <button type="button" className="btn btn-mini btn-perigo" disabled={tarefa.cancelando || tarefa.cancelamentoAceito}

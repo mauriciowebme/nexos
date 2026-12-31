@@ -381,6 +381,12 @@ test("v3.127 — nomeDoCartao: usa o nome curto do delegar e, sem ele, corta o p
   const corte = nomeDoCartao(undefined, pedido);
   assert.ok(corte.length <= 61 && corte.endsWith("…"), "corte de 60 + reticências: " + corte);
   assert.ok(pedido.startsWith(corte.slice(0, -1)), "corte é prefixo exato do pedido");
+  /* v3.139.1 — nome gigante vindo do modelo também é cortado (60 + …); nome curto passa inteiro */
+  const nomeLongo = "Investigar a ocupação de disco do servidor SrvIAGO e preparar um plano de limpeza detalhado";
+  const nomeCortado = nomeDoCartao(nomeLongo, "");
+  assert.ok(nomeCortado.length <= 61 && nomeCortado.endsWith("…"), "nome cortado: " + nomeCortado);
+  assert.ok(nomeLongo.startsWith(nomeCortado.slice(0, -1)), "corte do nome é prefixo exato");
+  assert.equal(nomeDoCartao("Ocupação de disco SrvIAGO", "pedido longo"), "Ocupação de disco SrvIAGO");
 });
 
 test("v3.139 — o modelo escolhido na conversa vai no corpo do PRÓXIMO turno e some quando limpo", async () => {
