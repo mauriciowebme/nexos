@@ -1884,12 +1884,14 @@ export function nomeDaTarefa(bruto: unknown): string | null {
   return (espaco > 20 ? corte.slice(0, espaco) : corte).trim();
 }
 
-/** v3.143 (dono, 31/12): a tela de nova conversa recebe UMA mensagem otimista com o nome da
- *  pessoa + um briefing curto do que rolou nas últimas conversas. O modelo escreve; se ele
- *  falhar, o cliente cai no cumprimento simples pela hora. Guardado em memória por 15 min
- *  para a mesma conta não pagar a chamada a cada abertura da tela. */
-const cacheBriefing = new Map<string, { em: number; valor: { titulo: string; briefing: string } }>();
+/** v3.143 (dono, 31/12): a tela de nova conversa recebe uma mensagem otimista com o nome da
+ *  pessoa + um briefing das últimas conversas (uma linha por conversa + sugestão de próximo
+ *  passo). O modelo escreve; se falhar, o cliente cai no cumprimento simples pela hora.
+ *  Guardado em memória por 15 min para a mesma conta não pagar a chamada a cada abertura. */
+const cacheBriefing = new Map<string, { em: number; valor: BriefingGerado }>();
 const BRIEFING_TTL_MS = 15 * 60 * 1000;
+
+export type BriefingGerado = { titulo: string; itens: string[]; proximo: string };
 
 export async function gerarBriefing(
   tenant: string,
@@ -1899,7 +1901,7 @@ export async function gerarBriefing(
     hora: string;
     conversas: { titulo: string; previa: string; quando: string }[];
   },
-): Promise<{ titulo: string; briefing: string } | null> {
+): Promise<BriefingGerado | null> {
   if (!entrada.conversas.length) return null;
   const chave = [tenant, entrada.nome, entrada.hora, ...entrada.conversas.map((c) => `${c.titulo}|${c.quando}|${c.previa.slice(0, 60)}`)].join("\u0001");
   const guardado = cacheBriefing.get(chave);
@@ -1907,10 +1909,11 @@ export async function gerarBriefing(
   const cfg = await resolverProvider(tenant, { operador: Boolean(entrada.operador), papel: "principal" });
   if (!cfg) return null;
   const regra = "Você abre uma conversa nova com a pessoa que usa este assistente. Fale em português do Brasil, direto, otimista e natural — como um parceiro de trabalho, sem exagero, sem emoji e sem markdown. " +
-    "Você recebe `nome` (como chamar a pessoa), `hora` (Bom dia, Boa tarde ou Boa noite, conforme o relógio) e `conversas` (as últimas 5 conversas: título, quando e o trecho final da última resposta). " +
-    "Responda SÓ JSON: {\"titulo\": \"...\", \"briefing\": \"...\"}. " +
+    "Você recebe `nome` (como chamar a pessoa), `hora` (Bom dia, Boa tarde ou Boa noite, conforme o relógio) e `conversas` (as últimas conversas: título, quando e o trecho final da última resposta). " +
+    "Responda SÓ JSON: {\"titulo\": \"...\", \"itens\": [\"...\"], \"proximo\": \"...\"}. " +
     "`titulo` é UMA linha com o cumprimento pela hora + o primeiro nome da pessoa + uma frase curta de ânimo ligada ao que ela estava fazendo (até 90 caracteres, com ponto final). " +
-    "`briefing` são 1 ou 2 frases (até 260 caracteres) dizendo onde as coisas pararam e o que ficou pendente, em linguagem simples, sem listas. " +
+    "`itens` é uma lista com uma linha por conversa recebida (mesma ordem, no máximo 5): o que foi feito e o que ficou pendente, em linguagem simples, até 110 caracteres cada, sem marcador e sem markdown. Se uma conversa não tiver nada de útil, pule a linha. " +
+    "`proximo` é UMA sugestão de próximo passo, prática, em uma frase começando por \"Próximo passo:\" (até 130 caracteres). " +
     "Não invente fatos que não estão nas conversas.";
   try {
     const r = await chamarModelo(cfg, [
@@ -1928,10 +1931,14 @@ export async function gerarBriefing(
     const bruto = String((r as { texto?: string }).texto ?? "").trim();
     const m = bruto.match(/\{[\s\S]*\}/);
     const j = m ? JSON.parse(m[0]) : null;
-    const titulo = String(j?.titulo ?? "").replace(/\s+/g, " ").trim().slice(0, 110);
-    const briefing = String(j?.briefing ?? "").replace(/\s+/g, " ").trim().slice(0, 300);
-    if (!titulo) return null;
-    const valor = { titulo, briefing };
+    const limpar = (v: unknown, max: number) => String(v ?? "").replace(/\s+/g, " ").trim().slice(0, max);
+    const titulo = limpar(j?.titulo, 110);
+    const itens = Array.isArray(j?.itens)
+      ? (j.itens as unknown[]).map((i) => limpar(i, 130)).filter(Boolean).slice(0, 5)
+      : [];
+    const proximo = limpar(j?.proximo, 140);
+    if (!titulo || (!itens.length && !proximo)) return null;
+    const valor = { titulo, itens, proximo };
     cacheBriefing.set(chave, { em: Date.now(), valor });
     return valor;
   } catch (e) {

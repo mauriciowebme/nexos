@@ -726,11 +726,11 @@ export function Chat({
   const [cartoes, setCartoes] = useState<ExemploCartao[]>(EXEMPLOS_VAZIO);
   /* v3.143 (dono, 31/12): o briefing é escrito pelo modelo — mensagem otimista com o nome da
      pessoa + onde as últimas conversas pararam. Sem modelo, cai no cumprimento pela hora. */
-  const [briefing, setBriefing] = useState<{ titulo: string; briefing: string } | null>(null);
+  const [briefing, setBriefing] = useState<{ titulo: string; itens: string[]; proximo: string } | null>(null);
   useEffect(() => {
     if (conversaId !== null) return;
     let vivo = true;
-    get<{ titulo: string; briefing: string }>(
+    get<{ titulo: string; itens: string[]; proximo: string }>(
       "/chat/briefing?" + qs({ memoria: escopo.memoria, tenant: escopo.tenant, nome, hora: saudacao(new Date().getHours()) }),
     )
       .then((r) => { if (vivo) setBriefing(r && r.titulo ? r : null); })
@@ -1906,14 +1906,23 @@ export function Chat({
                 <p className="chat-vazio-titulo">
                   {briefing?.titulo || `${saudacao(new Date().getHours())}${nome ? `, ${nome.split(" ")[0]}` : ""}.`}
                 </p>
-                {briefing?.briefing ? (
-                  <p className="chat-vazio-briefing" data-testid="chatBriefing">{briefing.briefing}</p>
+                {briefing ? (
+                  <div className="chat-vazio-briefing" data-testid="chatBriefing">
+                    {briefing.itens.length > 0 && (
+                      <ul className="chat-briefing-itens">
+                        {briefing.itens.map((linha, i) => <li key={i}>{linha}</li>)}
+                      </ul>
+                    )}
+                    {briefing.proximo && (
+                      <p className="chat-briefing-proximo">{briefing.proximo}</p>
+                    )}
+                  </div>
                 ) : (
                   <p className="chat-vazio-sub">Pergunte com suas palavras, ou comece por uma destas:</p>
                 )}
-                {/* v3.143.1 (dono, 31/12): a tela mostra SÓ o briefing — a lista de conversas
-                    não aparece aqui. Os cartões de exemplo ficam só quando não há briefing. */}
-                {!briefing?.briefing && (
+                {/* v3.144 (dono, 31/12): a tela mostra SÓ o briefing — uma linha por conversa
+                    recente + sugestão de próximo passo. Os cartões de exemplo ficam só sem briefing. */}
+                {!briefing && (
                 <div className="chat-chips">
                   {cartoes.map((ex) => (
                     <button
