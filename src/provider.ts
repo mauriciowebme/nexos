@@ -1884,6 +1884,62 @@ export function nomeDaTarefa(bruto: unknown): string | null {
   return (espaco > 20 ? corte.slice(0, espaco) : corte).trim();
 }
 
+/** v3.143 (dono, 31/12): a tela de nova conversa recebe UMA mensagem otimista com o nome da
+ *  pessoa + um briefing curto do que rolou nas últimas conversas. O modelo escreve; se ele
+ *  falhar, o cliente cai no cumprimento simples pela hora. Guardado em memória por 15 min
+ *  para a mesma conta não pagar a chamada a cada abertura da tela. */
+const cacheBriefing = new Map<string, { em: number; valor: { titulo: string; briefing: string } }>();
+const BRIEFING_TTL_MS = 15 * 60 * 1000;
+
+export async function gerarBriefing(
+  tenant: string,
+  entrada: {
+    nome: string;
+    operador?: boolean;
+    hora: string;
+    conversas: { titulo: string; previa: string; quando: string }[];
+  },
+): Promise<{ titulo: string; briefing: string } | null> {
+  if (!entrada.conversas.length) return null;
+  const chave = [tenant, entrada.nome, entrada.hora, ...entrada.conversas.map((c) => `${c.titulo}|${c.quando}|${c.previa.slice(0, 60)}`)].join("\u0001");
+  const guardado = cacheBriefing.get(chave);
+  if (guardado && Date.now() - guardado.em < BRIEFING_TTL_MS) return guardado.valor;
+  const cfg = await resolverProvider(tenant, { operador: Boolean(entrada.operador), papel: "principal" });
+  if (!cfg) return null;
+  const regra = "Você abre uma conversa nova com a pessoa que usa este assistente. Fale em português do Brasil, direto, otimista e natural — como um parceiro de trabalho, sem exagero, sem emoji e sem markdown. " +
+    "Você recebe `nome` (como chamar a pessoa), `hora` (Bom dia, Boa tarde ou Boa noite, conforme o relógio) e `conversas` (as últimas 5 conversas: título, quando e o trecho final da última resposta). " +
+    "Responda SÓ JSON: {\"titulo\": \"...\", \"briefing\": \"...\"}. " +
+    "`titulo` é UMA linha com o cumprimento pela hora + o primeiro nome da pessoa + uma frase curta de ânimo ligada ao que ela estava fazendo (até 90 caracteres, com ponto final). " +
+    "`briefing` são 1 ou 2 frases (até 260 caracteres) dizendo onde as coisas pararam e o que ficou pendente, em linguagem simples, sem listas. " +
+    "Não invente fatos que não estão nas conversas.";
+  try {
+    const r = await chamarModelo(cfg, [
+      { role: "system", content: regra },
+      { role: "user", content: JSON.stringify({
+        nome: entrada.nome,
+        hora: entrada.hora,
+        conversas: entrada.conversas.map((c) => ({
+          titulo: mascararTexto(c.titulo).slice(0, 90),
+          quando: c.quando,
+          trecho: mascararTexto(c.previa).slice(0, 500),
+        })),
+      }) },
+    ], { tetoMs: 20000 });
+    const bruto = String((r as { texto?: string }).texto ?? "").trim();
+    const m = bruto.match(/\{[\s\S]*\}/);
+    const j = m ? JSON.parse(m[0]) : null;
+    const titulo = String(j?.titulo ?? "").replace(/\s+/g, " ").trim().slice(0, 110);
+    const briefing = String(j?.briefing ?? "").replace(/\s+/g, " ").trim().slice(0, 300);
+    if (!titulo) return null;
+    const valor = { titulo, briefing };
+    cacheBriefing.set(chave, { em: Date.now(), valor });
+    return valor;
+  } catch (e) {
+    log(`briefing: chamada ao modelo falhou: ${String(e)}`);
+    return null;
+  }
+}
+
 /** v3.139.2 (dono, 31/12): o nome da tarefa é OBRIGATÓRIO e vem SEMPRE do modelo. Se o
  *  `delegar` não trouxe nome, faz UMA chamada curtíssima ao modelo para nomear (3 a 5
  *  palavras). Não existe fallback para o pedido cortado: sem nome, a tarefa não é criada. */

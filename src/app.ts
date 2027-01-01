@@ -77,6 +77,7 @@ import {
 import {
   buscarMensagensChat,
   cortarParaReenviar,
+  gerarBriefing,
   historicoChat,
   lerComportamentoConta,
   limparChat,
@@ -1775,6 +1776,33 @@ function escopo(u: Usuario, req: { query?: unknown; body?: unknown }): Usuario {
       tenant: s.tenant ?? null,
     });
     return { ...lista, contagem: await contarConversas(u, s.tenant ?? null) };
+  });
+
+  /* v3.143 (dono, 31/12): briefing da tela de nova conversa — mensagem otimista com o nome
+     da pessoa + resumo das últimas 5 conversas, escrita pelo modelo (cache de 15 min). */
+  app.get("/chat/briefing", async (req) => {
+    const u = usuario(req);
+    const s = req.query as Record<string, string>;
+    const lista = await listarConversas(u, { memoria: s.memoria ?? "", limite: 5, tenant: s.tenant ?? null });
+    const quando = new Intl.DateTimeFormat("pt-BR", {
+      timeZone: "America/Sao_Paulo", day: "2-digit", month: "2-digit", hour: "2-digit", minute: "2-digit",
+    });
+    const conversas = lista.conversas
+      .filter((c) => Number(c.mensagens ?? 0) > 0)
+      .slice(0, 5)
+      .map((c) => ({
+        titulo: c.titulo,
+        previa: c.previa,
+        quando: c.atualizado_em ? quando.format(new Date(c.atualizado_em)) : "",
+      }));
+    if (!conversas.length) return { titulo: "", briefing: "" };
+    const r = await gerarBriefing(lista.tenant, {
+      nome: String(s.nome ?? "").trim().slice(0, 60) || lista.tenant,
+      operador: Boolean(u.operador),
+      hora: String(s.hora ?? "").trim().slice(0, 20) || "Olá",
+      conversas,
+    });
+    return { titulo: r?.titulo ?? "", briefing: r?.briefing ?? "" };
   });
 
   app.post("/conversas", async (req, reply) => {

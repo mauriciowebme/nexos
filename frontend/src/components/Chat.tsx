@@ -741,6 +741,19 @@ export function Chat({
       .catch(() => { /* sem lista: a tela fica como era */ });
     return () => { vivo = false; };
   }, [conversaId, escopo.memoria, escopo.tenant, resetSinal]);
+  /* v3.143 (dono, 31/12): o briefing é escrito pelo modelo — mensagem otimista com o nome da
+     pessoa + onde as últimas conversas pararam. Sem modelo, cai no cumprimento pela hora. */
+  const [briefing, setBriefing] = useState<{ titulo: string; briefing: string } | null>(null);
+  useEffect(() => {
+    if (conversaId !== null) return;
+    let vivo = true;
+    get<{ titulo: string; briefing: string }>(
+      "/chat/briefing?" + qs({ memoria: escopo.memoria, tenant: escopo.tenant, nome, hora: saudacao(new Date().getHours()) }),
+    )
+      .then((r) => { if (vivo) setBriefing(r && r.titulo ? r : null); })
+      .catch(() => { if (vivo) setBriefing(null); });
+    return () => { vivo = false; };
+  }, [conversaId, escopo.memoria, escopo.tenant, nome, resetSinal]);
   const ajustesRef = useRef<HTMLDivElement | null>(null);
   useEffect(() => {
     if (!ajustesAberto) return;
@@ -1908,8 +1921,11 @@ export function Chat({
                 {/* v3.142 (dono, 31/12): "Bom dia/Boa tarde/Boa noite, Nome." + os resumos das
                     últimas 5 conversas — tudo cabendo na tela, sem rolagem. */}
                 <p className="chat-vazio-titulo">
-                  {saudacao(new Date().getHours())}{nome ? `, ${nome.split(" ")[0]}` : ""}.
+                  {briefing?.titulo || `${saudacao(new Date().getHours())}${nome ? `, ${nome.split(" ")[0]}` : ""}.`}
                 </p>
+                {briefing?.briefing && (
+                  <p className="chat-vazio-briefing" data-testid="chatBriefing">{briefing.briefing}</p>
+                )}
                 {resumos.length > 0 ? (
                   <>
                     <p className="chat-vazio-sub">Estes são seus resumos das últimas conversas:</p>

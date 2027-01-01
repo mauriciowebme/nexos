@@ -1649,6 +1649,13 @@
     font-size: 13px;
     color: var(--txt2);
   }
+  /* v3.143 — o briefing escrito pelo modelo (mensagem otimista + onde parou), 1–2 frases */
+  .chat-vazio-briefing {
+    margin: 6px 0 2px;
+    font-size: 13px;
+    line-height: 1.45;
+    color: var(--txt2);
+  }
   .chat-chips {
     @apply flex flex-col gap-2;
   }
