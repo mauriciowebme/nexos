@@ -249,22 +249,6 @@ const RASTRO_CHAVE = "nexos:rastro-expandido";
 /** v3.139: modelo escolhido na conversa (vale para o próximo turno), guardado no navegador */
 const MODELO_CHAT_CHAVE = "nexos:modelo-chat";
 
-/* v3.22 (preview aprovado): exemplos do estado vazio — textos literais da maquete aprovada.
-   O clique preenche o campo com o `t`; o `sub` é só a legenda do chip. */
-/* v3.84 (dono, 27/11): os cartões mostram o que o Nexos SABE FAZER, não quatro jeitos
-   de perguntar a mesma coisa. Escolhidos por ele: (1) memória e (2) pesquisa web rodam
-   SÓ no servidor — funcionam com ou sem cliente pareado; (3) planilha/CSV sai do sandbox
-   e volta como anexo (openpyxl instalado sob demanda); (4) é o teste do cliente: toca a
-   máquina pareada e mostra se ela está viva. */
-type ExemploCartao = { t: string; sub: string; pedido?: string };
-
-const EXEMPLOS_VAZIO: ExemploCartao[] = [
-  { t: "o que meus documentos dizem sobre isso?", sub: "busca na memória" },
-  { t: "pesquise na web e monte um painel html com links e datas", sub: "pesquisa web + tela" },
-  { t: "monta uma planilha com o que eu mandar", sub: "planilha ou CSV" },
-  { t: "testa o cliente da minha máquina", sub: "máquinas pareadas" },
-] as const;
-
 /* As ferramentas internas do nexos têm nome em inglês no MCP; a linha do rastro fala como a
    tela (o jeito do IA_GO, que tem mapa de rótulos). Ferramenta de servidor externo mantém o
    nome que o servidor deu — inventar rótulo alheio seria mentira. */
@@ -723,7 +707,6 @@ export function Chat({
   const [ajustesAberto, setAjustesAberto] = useState(false);
   /* v3.84: os cartões da tela inicial vêm das HABILIDADES favoritas da conta; sem nenhuma,
      fica o conjunto padrão do código (a home nunca abre vazia). */
-  const [cartoes, setCartoes] = useState<ExemploCartao[]>(EXEMPLOS_VAZIO);
   /* v3.143 (dono, 31/12): o briefing é escrito pelo modelo — mensagem otimista com o nome da
      pessoa + onde as últimas conversas pararam. Sem modelo, cai no cumprimento pela hora. */
   const [briefing, setBriefing] = useState<{ titulo: string; texto: string; proximo: string } | null>(null);
@@ -783,22 +766,6 @@ export function Chat({
     setRastroPref(novo);
   }
 
-  useEffect(() => {
-    get<{ habilidades: { nome: string; quando_usar: string }[] }>("/habilidades?favoritas=1")
-      .then((r) => {
-        const lista = r.habilidades ?? [];
-        if (!lista.length) return;
-        const favoritas = lista.map((h) => ({
-          t: h.nome,
-          sub: h.quando_usar || "habilidade",
-          pedido: `use a habilidade "${h.nome}"`,
-        }));
-        /* favorita primeiro; se sobrar espaço, completa com os padrão — home com um cartão
-           só parece tela quebrada, e a lista inteira vive na tela Habilidades. */
-        setCartoes([...favoritas, ...EXEMPLOS_VAZIO].slice(0, 4));
-      })
-      .catch(() => undefined);
-  }, []);
 
   const tenantParam = operador && escopo.tenant ? escopo.tenant : undefined;
   /* Cada rascunho mantém sua fila até a conversa ser aberta pelo id retornado no turno. */
@@ -1902,7 +1869,7 @@ export function Chat({
                  O clique cai o texto no campo e foca. Textos literais da maquete aprovada. */
               <div className="chat-vazio" id="chatVazio">
                 {/* v3.143 (dono, 31/12): o cumprimento e o briefing vêm do modelo; a tela
-                    mostra SÓ isso (nada de lista de conversas aqui). */}
+                    mostra SÓ isso — sem lista de conversas e sem cartões de exemplo. */}
                 <p className="chat-vazio-titulo">
                   {briefing?.titulo || `${saudacao(new Date().getHours())}${nome ? `, ${nome.split(" ")[0]}` : ""}.`}
                 </p>
@@ -1913,38 +1880,7 @@ export function Chat({
                       <p className="chat-briefing-proximo">{briefing.proximo}</p>
                     )}
                   </div>
-                ) : (
-                  <p className="chat-vazio-sub">Pergunte com suas palavras, ou comece por uma destas:</p>
-                )}
-                {/* v3.144 (dono, 31/12): a tela mostra SÓ o briefing — uma linha por conversa
-                    recente + sugestão de próximo passo. Os cartões de exemplo ficam só sem briefing. */}
-                {!briefing && (
-                <div className="chat-chips">
-                  {cartoes.map((ex) => (
-                    <button
-                      key={ex.t}
-                      className="chat-chip"
-                      onClick={() => {
-                        setPergunta(ex.pedido ?? ex.t);
-                        requestAnimationFrame(() => {
-                          campoRef.current?.focus();
-                          ajustarAltura(campoRef.current as HTMLTextAreaElement);
-                        });
-                      }}
-                    >
-                      <span className="chat-chip-corpo">
-                        <span className="chat-chip-tit">{ex.t}</span>
-                        <span className="chat-chip-sub">{ex.sub}</span>
-                      </span>
-                      <span className="chat-chip-seta" aria-hidden="true">
-                        <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="1.8" strokeLinecap="round" strokeLinejoin="round">
-                          <path d="M9 6l6 6-6 6" />
-                        </svg>
-                      </span>
-                    </button>
-                  ))}
-                </div>
-                )}
+                ) : null}
               </div>
             )
           )}
@@ -2532,7 +2468,7 @@ export function Chat({
                   medidor de contexto subiu para a linha dos botões de apoio. */}
               {(itensFila > 0 || linhaVoz) && (
               <div className="chat-estado">
-                {/* v3.122.2: classe própria (.chat-pilula) — .chat-chip é o cartão da tela inicial */}
+                {/* v3.122.2: classe própria (.chat-pilula), não .chat-chip */}
                 {itensFila > 0 && (
                   <button type="button" className={"chat-pilula" + (verTarefas ? " aberto" : "")}
                     aria-expanded={verTarefas} aria-controls="chatPainelTarefas" data-testid="chatChipTarefas"

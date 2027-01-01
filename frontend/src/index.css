@@ -1387,10 +1387,8 @@
   .chat-estado {
     @apply flex flex-wrap items-center gap-x-2 gap-y-1;
   }
-  /* v3.122.2 — o chip do rodapé nasce com nome PRÓPRIO (.chat-pilula). Tinha sido batizado
-     .chat-chip, que já desenha os cartões da tela inicial (bloco mais abaixo): o `h-8` daqui
-     passava por cima e espremia os quatro cartões em 32 px, com o texto vazando por cima da
-     legenda. Mesma lição do v3.84 (.chat-ctx) — um nome por desenho. */
+  /* v3.122.2 — o chip do rodapé nasce com nome PRÓPRIO (.chat-pilula). Um nome por desenho:
+     regra de layout não pode pegar carona em classe usada por outro bloco. */
   .chat-pilula {
     @apply flex h-8 cursor-pointer items-center gap-1.5 rounded-lg border border-borda bg-sup2
       pl-2 pr-2.5 text-[12px] font-medium text-txt2 hover:border-bordaforte hover:bg-sup3;
@@ -1644,11 +1642,6 @@
     font-weight: 700;
     color: var(--txt);
   }
-  .chat-vazio-sub {
-    margin: 4px 0 12px;
-    font-size: 13px;
-    color: var(--txt2);
-  }
   /* v3.143 — o briefing escrito pelo modelo (mensagem otimista + onde parou), 1–2 frases */
   .chat-vazio-briefing {
     margin: 6px 0 2px;
@@ -1662,27 +1655,6 @@
   }
   .chat-briefing-proximo {
     @apply mt-3 rounded-lg border border-borda bg-sup2 px-3 py-2 text-[12.5px] text-txt;
-  }
-  .chat-chips {
-    @apply flex flex-col gap-2;
-  }
-  .chat-chip {
-    @apply flex cursor-pointer items-center justify-between gap-3 rounded-xl border
-      border-borda bg-sup2 px-3.5 py-2.5 text-left hover:border-bordaforte hover:bg-sup3;
-  }
-  .chat-chip-corpo {
-    @apply flex min-w-0 flex-col gap-0.5;
-  }
-  .chat-chip-tit {
-    font-size: 13.5px;
-    color: var(--txt);
-  }
-  .chat-chip-sub {
-    font-size: 11.5px;
-    color: var(--txt3);
-  }
-  .chat-chip-seta {
-    @apply flex-none text-[12px] text-txt3;
   }
   /* v3.40 — ações de mensagem (copiar/regenerar/editar) ficam SEMPRE visíveis: esconder
      atrás de hover fazia ninguém descobrir que existiam. Sem opacity 0, sem media hover e
@@ -1890,9 +1862,7 @@
   }
   /* v3.84 (dono, 27/11: "tá muito redondo"): o contexto da conversa (gaveta + modelo)
      é CARD, não pílula — canto de 8 px, como os botões e a coluna de conversas.
-     A classe deixou de ser .chat-chip de propósito: esse nome já desenha o card das
-     sugestões na tela inicial (bloco acima), e esta regra vinha por cima espremendo
-     aqueles cards em pílula de 11,5 px. Um nome por desenho. */
+     Um nome por desenho. */
   .chat-ctx {
     @apply flex max-w-[210px] cursor-pointer items-center gap-1.5 rounded-[8px] border border-borda bg-sup px-2.5 py-[5px] text-[11.5px] text-txt2 transition-colors hover:border-bordaforte;
   }
