@@ -730,11 +730,6 @@ export default function App() {
             <Chat
               escopo={{ tenant, memoria }}
               nome={nome}
-              onAbrirConversa={(id) => {
-                setRascunho(false);
-                setConversaSel(id);
-                setListaAberta(false);
-              }}
               operador={operador}
               provider={provider}
               onProviderConfirmado={() => setProvider((p) => (p ? { ...p, configurado: true } : p))}

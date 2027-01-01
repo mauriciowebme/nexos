@@ -14,7 +14,7 @@ import {
   chaveConversa, definirConversa, definirModeloDoChat, enviar, estado, pedirParada, reativar, registrarTarefa, repetirUltima, semear, tarefaViva,
   capturaNaJanela, estadoFechoVoz, falaExpirada, JANELA_VOZ_MS, JUNTA_FALA_MS,
   nomeDoCartao, podeContinuarFala, retirarVozDaFila, tarefasQueSumiram, textoFechoVoz, VALIDADE_FALA_MS, type Transportar,
-  rotuloDasTarefas, saudacao, quandoCurto,
+  rotuloDasTarefas, saudacao,
 } from "../frontend/src/lib/conversa";
 import type { EventoTransporte, SegmentoRastro } from "../frontend/src/lib/conversa";
 import { enderecoDe, lerEndereco } from "../frontend/src/lib/rota";
@@ -424,12 +424,4 @@ test("v3.142 — saudação segue a hora do relógio", () => {
   assert.equal(saudacao(17), "Boa tarde");
   assert.equal(saudacao(18), "Boa noite");
   assert.equal(saudacao(23), "Boa noite");
-});
-
-test("v3.142 — quandoCurto: hoje com hora, ontem com hora, dia/mês no resto", () => {
-  const agora = new Date(2026, 11, 31, 20, 30);
-  assert.equal(quandoCurto(new Date(2026, 11, 31, 9, 5).toISOString(), agora), "hoje 09:05");
-  assert.equal(quandoCurto(new Date(2026, 11, 30, 14, 2).toISOString(), agora), "ontem 14:02");
-  assert.equal(quandoCurto(new Date(2026, 11, 27, 10, 0).toISOString(), agora), "27/12");
-  assert.equal(quandoCurto("nao-e-data", agora), "");
 });

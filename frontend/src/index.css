@@ -1677,27 +1677,6 @@
   .chat-chip-seta {
     @apply flex-none text-[12px] text-txt3;
   }
-  /* v3.142 — briefing da tela de nova conversa: as últimas 5 conversas em cartões miúdos
-     (título + quando + a última resposta numa linha cortada), cabendo tudo numa tela. */
-  .chat-resumos {
-    @apply flex flex-col gap-1.5;
-  }
-  .chat-resumo {
-    @apply flex w-full cursor-pointer flex-col gap-0.5 rounded-xl border border-borda bg-sup2
-      px-3 py-2 text-left hover:border-bordaforte hover:bg-sup3;
-  }
-  .chat-resumo-topo {
-    @apply flex items-baseline justify-between gap-2;
-  }
-  .chat-resumo-tit {
-    @apply truncate text-[13px] font-medium text-txt;
-  }
-  .chat-resumo-quando {
-    @apply flex-none text-[11px] text-txt3;
-  }
-  .chat-resumo-previa {
-    @apply truncate text-[11.5px] text-txt3;
-  }
   /* v3.40 — ações de mensagem (copiar/regenerar/editar) ficam SEMPRE visíveis: esconder
      atrás de hover fazia ninguém descobrir que existiam. Sem opacity 0, sem media hover e
      sem o toggle por data-acao — o botão está lá desde que a mensagem chega. */

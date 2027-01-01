@@ -1082,17 +1082,3 @@ export function saudacao(hora: number): string {
   if (hora < 18) return "Boa tarde";
   return "Boa noite";
 }
-
-/** v3.142 — quando foi a conversa, em uma palavra: "hoje 19:26", "ontem 14:02" ou "30/12". */
-export function quandoCurto(iso: string, agora: Date = new Date()): string {
-  const d = new Date(iso);
-  if (isNaN(d.getTime())) return "";
-  const hhmm = `${String(d.getHours()).padStart(2, "0")}:${String(d.getMinutes()).padStart(2, "0")}`;
-  const mesmoDia = (a: Date, b: Date) =>
-    a.getFullYear() === b.getFullYear() && a.getMonth() === b.getMonth() && a.getDate() === b.getDate();
-  if (mesmoDia(d, agora)) return `hoje ${hhmm}`;
-  const ontem = new Date(agora);
-  ontem.setDate(ontem.getDate() - 1);
-  if (mesmoDia(d, ontem)) return `ontem ${hhmm}`;
-  return `${String(d.getDate()).padStart(2, "0")}/${String(d.getMonth() + 1).padStart(2, "0")}`;
-}
