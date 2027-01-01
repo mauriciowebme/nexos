@@ -1291,6 +1291,7 @@ export function useModoConversa({ conversaId, escopo, chave, conta, tenant, envi
         }
         definirId(id);
         enviouVoz = false;
+        pausadoPorEnvio = false; // a troca de conversa não herda a pausa do turno anterior
         setErroChat("");
         setErroFala("");
         setErroStt("");
