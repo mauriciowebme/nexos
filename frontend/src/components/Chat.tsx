@@ -726,11 +726,11 @@ export function Chat({
   const [cartoes, setCartoes] = useState<ExemploCartao[]>(EXEMPLOS_VAZIO);
   /* v3.143 (dono, 31/12): o briefing é escrito pelo modelo — mensagem otimista com o nome da
      pessoa + onde as últimas conversas pararam. Sem modelo, cai no cumprimento pela hora. */
-  const [briefing, setBriefing] = useState<{ titulo: string; itens: string[]; proximo: string } | null>(null);
+  const [briefing, setBriefing] = useState<{ titulo: string; texto: string; proximo: string } | null>(null);
   useEffect(() => {
     if (conversaId !== null) return;
     let vivo = true;
-    get<{ titulo: string; itens: string[]; proximo: string }>(
+    get<{ titulo: string; texto: string; proximo: string }>(
       "/chat/briefing?" + qs({ memoria: escopo.memoria, tenant: escopo.tenant, nome, hora: saudacao(new Date().getHours()) }),
     )
       .then((r) => { if (vivo) setBriefing(r && r.titulo ? r : null); })
@@ -1908,11 +1908,7 @@ export function Chat({
                 </p>
                 {briefing ? (
                   <div className="chat-vazio-briefing" data-testid="chatBriefing">
-                    {briefing.itens.length > 0 && (
-                      <ul className="chat-briefing-itens">
-                        {briefing.itens.map((linha, i) => <li key={i}>{linha}</li>)}
-                      </ul>
-                    )}
+                    {briefing.texto && <p className="chat-briefing-texto">{briefing.texto}</p>}
                     {briefing.proximo && (
                       <p className="chat-briefing-proximo">{briefing.proximo}</p>
                     )}

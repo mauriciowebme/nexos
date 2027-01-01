@@ -1891,7 +1891,7 @@ export function nomeDaTarefa(bruto: unknown): string | null {
 const cacheBriefing = new Map<string, { em: number; valor: BriefingGerado }>();
 const BRIEFING_TTL_MS = 15 * 60 * 1000;
 
-export type BriefingGerado = { titulo: string; itens: string[]; proximo: string };
+export type BriefingGerado = { titulo: string; texto: string; proximo: string };
 
 export async function gerarBriefing(
   tenant: string,
@@ -1908,11 +1908,11 @@ export async function gerarBriefing(
   if (guardado && Date.now() - guardado.em < BRIEFING_TTL_MS) return guardado.valor;
   const cfg = await resolverProvider(tenant, { operador: Boolean(entrada.operador), papel: "principal" });
   if (!cfg) return null;
-  const regra = "Você abre uma conversa nova com a pessoa que usa este assistente. Fale em português do Brasil, direto, otimista e natural — como um parceiro de trabalho, sem exagero, sem emoji e sem markdown. " +
+  const regra = "Você abre uma conversa nova com a pessoa que usa este assistente. Fale em português do Brasil, direto, otimista e natural — como um parceiro de trabalho contando as coisas, sem exagero, sem emoji e sem markdown. " +
     "Você recebe `nome` (como chamar a pessoa), `hora` (Bom dia, Boa tarde ou Boa noite, conforme o relógio) e `conversas` (as últimas conversas: título, quando e o trecho final da última resposta). " +
-    "Responda SÓ JSON: {\"titulo\": \"...\", \"itens\": [\"...\"], \"proximo\": \"...\"}. " +
+    "Responda SÓ JSON: {\"titulo\": \"...\", \"texto\": \"...\", \"proximo\": \"...\"}. " +
     "`titulo` é UMA linha com o cumprimento pela hora + o primeiro nome da pessoa + uma frase curta de ânimo ligada ao que ela estava fazendo (até 90 caracteres, com ponto final). " +
-    "`itens` é uma lista com uma linha por conversa recebida (mesma ordem, no máximo 5): o que foi feito e o que ficou pendente, em linguagem simples, até 110 caracteres cada, sem marcador e sem markdown. Se uma conversa não tiver nada de útil, pule a linha. " +
+    "`texto` é um briefing em texto corrido, tom de conversa (sem lista, sem marcadores, sem bullets, sem quebras de linha): 3 a 6 frases contando o que rolou nas conversas mais recentes, em ordem, e o que ficou pendente em cada uma, em linguagem simples; até 520 caracteres. " +
     "`proximo` é UMA sugestão de próximo passo, prática, em uma frase começando por \"Próximo passo:\" (até 130 caracteres). " +
     "Não invente fatos que não estão nas conversas.";
   try {
@@ -1933,12 +1933,10 @@ export async function gerarBriefing(
     const j = m ? JSON.parse(m[0]) : null;
     const limpar = (v: unknown, max: number) => String(v ?? "").replace(/\s+/g, " ").trim().slice(0, max);
     const titulo = limpar(j?.titulo, 110);
-    const itens = Array.isArray(j?.itens)
-      ? (j.itens as unknown[]).map((i) => limpar(i, 130)).filter(Boolean).slice(0, 5)
-      : [];
+    const texto = limpar(j?.texto, 600);
     const proximo = limpar(j?.proximo, 140);
-    if (!titulo || (!itens.length && !proximo)) return null;
-    const valor = { titulo, itens, proximo };
+    if (!titulo || (!texto && !proximo)) return null;
+    const valor = { titulo, texto, proximo };
     cacheBriefing.set(chave, { em: Date.now(), valor });
     return valor;
   } catch (e) {

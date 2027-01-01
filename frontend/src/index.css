@@ -1656,16 +1656,9 @@
     line-height: 1.45;
     color: var(--txt2);
   }
-  /* v3.144 — o briefing ganha uma linha por conversa + sugestão de próximo passo */
-  .chat-briefing-itens {
-    @apply m-0 flex list-none flex-col gap-1.5 p-0;
-  }
-  .chat-briefing-itens li {
-    @apply relative pl-3.5 text-[13px] text-txt2;
-  }
-  .chat-briefing-itens li::before {
-    content: "";
-    @apply absolute left-1 top-[7px] h-1.5 w-1.5 rounded-full bg-azul;
+  /* v3.144.1 — o briefing é texto corrido, tom de conversa, + sugestão de próximo passo */
+  .chat-briefing-texto {
+    @apply text-[13px] leading-relaxed text-txt2;
   }
   .chat-briefing-proximo {
     @apply mt-3 rounded-lg border border-borda bg-sup2 px-3 py-2 text-[12.5px] text-txt;

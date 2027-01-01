@@ -1802,7 +1802,7 @@ function escopo(u: Usuario, req: { query?: unknown; body?: unknown }): Usuario {
       hora: String(s.hora ?? "").trim().slice(0, 20) || "Olá",
       conversas,
     });
-    return { titulo: r?.titulo ?? "", itens: r?.itens ?? [], proximo: r?.proximo ?? "" };
+    return { titulo: r?.titulo ?? "", texto: r?.texto ?? "", proximo: r?.proximo ?? "" };
   });
 
   app.post("/conversas", async (req, reply) => {
