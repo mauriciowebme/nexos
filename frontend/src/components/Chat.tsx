@@ -709,11 +709,11 @@ export function Chat({
      fica o conjunto padrão do código (a home nunca abre vazia). */
   /* v3.143 (dono, 31/12): o briefing é escrito pelo modelo — mensagem otimista com o nome da
      pessoa + onde as últimas conversas pararam. Sem modelo, cai no cumprimento pela hora. */
-  const [briefing, setBriefing] = useState<{ titulo: string; texto: string; proximo: string } | null>(null);
+  const [briefing, setBriefing] = useState<{ titulo: string; texto: string } | null>(null);
   useEffect(() => {
     if (conversaId !== null) return;
     let vivo = true;
-    get<{ titulo: string; texto: string; proximo: string }>(
+    get<{ titulo: string; texto: string }>(
       "/chat/briefing?" + qs({ memoria: escopo.memoria, tenant: escopo.tenant, nome, hora: saudacao(new Date().getHours()) }),
     )
       .then((r) => { if (vivo) setBriefing(r && r.titulo ? r : null); })
@@ -1886,9 +1886,6 @@ export function Chat({
                 {briefing ? (
                   <div className="chat-vazio-briefing" data-testid="chatBriefing">
                     {briefing.texto && <p className="chat-briefing-texto">{briefing.texto}</p>}
-                    {briefing.proximo && (
-                      <p className="chat-briefing-proximo">{briefing.proximo}</p>
-                    )}
                   </div>
                 ) : null}
               </div>

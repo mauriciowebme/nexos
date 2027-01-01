@@ -1427,12 +1427,9 @@
     line-height: 1.45;
     color: var(--txt2);
   }
-  /* v3.144.1 — o briefing é texto corrido, tom de conversa, + sugestão de próximo passo */
+  /* v3.144.1 — o briefing é texto corrido, tom de conversa */
   .chat-briefing-texto {
     @apply text-[13px] leading-relaxed text-txt2;
-  }
-  .chat-briefing-proximo {
-    @apply mt-3 rounded-lg border border-borda bg-sup2 px-3 py-2 text-[12.5px] text-txt;
   }
   /* v3.40 — ações de mensagem (copiar/regenerar/editar) ficam SEMPRE visíveis: esconder
      atrás de hover fazia ninguém descobrir que existiam. Sem opacity 0, sem media hover e
