@@ -1464,14 +1464,22 @@ export function Chat({
 
   const copiarResposta = (texto: string) => copiarTexto(texto, "resposta copiada");
 
+  /* v3.146 (dono, 01/01): o ditado do navegador para quando a mensagem é enviada.
+     Antes, clicar em Enviar limpava o campo mas o `SpeechRecognition` (continuous) seguia
+     gravando — e o que ele ouvisse depois entrava num campo novo. */
+  function pararDitado() {
+    recRef.current?.stop();
+    recRef.current = null;
+    setDitando(false);
+  }
+
   function enviar() {
     const texto = pergunta.trim();
     const imgs = anexos;
     const arqs = arquivos;
     if (!texto && imgs.length === 0 && arqs.length === 0) return;
+    if (ditando) pararDitado();
     const pedido = texto || (imgs.length ? "Analise a imagem que colei." : "Segue o arquivo anexado.");
-    /* v3.145: com o `Ouvir` ligado, enviar para a escuta até a resposta chegar. */
-    modoConversa.pausarPorEnvio();
     setPergunta("");
     setAnexos([]);
     setArquivos([]);

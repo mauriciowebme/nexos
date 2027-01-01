@@ -173,7 +173,6 @@ export function useModoConversa({ conversaId, escopo, chave, conta, tenant, envi
     pararFala: () => void;
     retomar: () => void;
     enviarComando: (comando: string) => void;
-    pausarPorEnvio: () => void;
     ouvir: (tarefaId?: string) => void;
     falarTexto: (texto: string) => void;
     cancelarTarefa: (tarefaId: string) => void;
@@ -258,9 +257,6 @@ export function useModoConversa({ conversaId, escopo, chave, conta, tenant, envi
     let proximoFecho: number | undefined;
     let relerConversa = false;
     let enviouVoz = false;
-    /* v3.145: depois de enviar, a escuta para até a resposta chegar (não fica gravando o
-       que a pessoa fala enquanto o modelo pensa). */
-    let pausadoPorEnvio = false;
 
     function registro(id: number) {
       const chave = chaveConversa(conta, `c${id}`);
@@ -336,7 +332,6 @@ export function useModoConversa({ conversaId, escopo, chave, conta, tenant, envi
 
     function iniciarMicrofone() {
       if (!escutando || !visivel || eco !== undefined || falaAtual?.fontes.length || abertura) return;
-      if (pausadoPorEnvio) return; // v3.145: turno em andamento — a escuta só volta no fim
       if (!microfone?.pronta() || contexto?.state !== "running") {
         pausarMicrofone("retomar");
         return;
@@ -647,7 +642,6 @@ export function useModoConversa({ conversaId, escopo, chave, conta, tenant, envi
         if (!palavraSempre.current) abrirJanela();
         aguardarEco();
       } else {
-        pausadoPorEnvio = false;
         iniciarMicrofone();
         aplicarPendentes();
       }
@@ -953,7 +947,6 @@ export function useModoConversa({ conversaId, escopo, chave, conta, tenant, envi
       }
       setErroChat("");
       enviouVoz = true;
-      pausarPorEnvio();
       chat.current.enviar(fala.texto, fala, (dados, erro) =>
         absorverFinal(dados, erro, fala.texto, true, !encerrado && fala.sessao === sessao));
     }
@@ -979,7 +972,6 @@ export function useModoConversa({ conversaId, escopo, chave, conta, tenant, envi
           if (erro === "Uma fala expirou na fila." || erro === "O comando foi cancelado.") avisarDescarte(1, erro);
           else setErroChat(erro || "Não foi possível obter a resposta do chat.");
         }
-        if (vigente) retomarAposTurno();
         return;
       }
       const id = dados.conversa_id;
@@ -1018,39 +1010,18 @@ export function useModoConversa({ conversaId, escopo, chave, conta, tenant, envi
       const resumo = typeof dados.resumo_voz === "string" ? dados.resumo_voz.trim() : "";
       /* resposta digitada sem resumo não vira monólogo de markdown — fica só na tela */
       const texto = viaVoz ? resumo || dados.resposta : resumo;
-      if (!texto) { atual.avisarResposta?.(); if (vigente) retomarAposTurno(); return; }
+      if (!texto) { atual.avisarResposta?.(); return; }
       const resposta = { texto, registro: atual };
       /* v3.119.2: guarda p/ repetir mesmo digitando — o autofalante da resposta (e a
          retomada depois do clique na tela) tem o que falar. */
       if (vigente && vozAtiva && !atual.repetir) atual.repetir = texto;
       if (vigente && idAtual !== id) definirId(id);
-      if (vigente && vozAtiva && visivel) {
-        falar(resposta);
-      } else {
-        if (viaVoz) guardarResposta(resposta);
-        if (vigente) retomarAposTurno();
-      }
+      if (vigente && vozAtiva && visivel) falar(resposta);
+      else if (viaVoz) guardarResposta(resposta);
       atual.avisarResposta?.();
     }
 
-    function pausarPorEnvio() {
-      if (!escutando || !visivel) return;
-      descartarCapturas("Você enviou uma mensagem.", true);
-      pausarMicrofone("pausada");
-      pausadoPorEnvio = true;
-    }
-
-    /* a resposta acabou (ou falhou): volta a escutar, se o `Ouvir` segue ligado */
-    function retomarAposTurno() {
-      if (!pausadoPorEnvio) return;
-      pausadoPorEnvio = false;
-      if (!escutando || !visivel || falaAtual) return;
-      iniciarMicrofone();
-      aplicarPendentes();
-      tocarSeLivre();
-    }
-
-    function descartarCapturas(motivo: string, silencioso = false) {
+    function descartarCapturas(motivo: string) {
       const quantidade = filaStt.length + textoNaFala.length + Number(!!stt) + Number(!!retida)
         + Number(trechos?.inicioEmAndamento() !== undefined)
         + (chaveAtual ? retirarVozDaFila(chaveAtual, sessao) : 0);
@@ -1062,7 +1033,7 @@ export function useModoConversa({ conversaId, escopo, chave, conta, tenant, envi
         stt = undefined;
       }
       limparRetida();
-      if (!silencioso) avisarDescarte(quantidade, motivo);
+      avisarDescarte(quantidade, motivo);
       publicarFila();
     }
 
@@ -1217,7 +1188,6 @@ export function useModoConversa({ conversaId, escopo, chave, conta, tenant, envi
 
     function desligarOuvir() {
       escutando = false;
-      pausadoPorEnvio = false;
       if (!encerrado) gravarFlagVoz(conta, "ouvir", false); // desmontagem não apaga a preferência
       pararCaptura("A escuta foi desligada.");
       /* v3.119.0: desligar o microfone NÃO mata a voz ligada — o fecho segue falando. */
@@ -1291,7 +1261,6 @@ export function useModoConversa({ conversaId, escopo, chave, conta, tenant, envi
         }
         definirId(id);
         enviouVoz = false;
-        pausadoPorEnvio = false; // a troca de conversa não herda a pausa do turno anterior
         setErroChat("");
         setErroFala("");
         setErroStt("");
@@ -1344,7 +1313,6 @@ export function useModoConversa({ conversaId, escopo, chave, conta, tenant, envi
     setAudioEstado("");
     controles.current = {
       alternarOuvir, desligarOuvir, alternarFalar, selecionar, pararFala, retomar, ouvir, falarTexto, cancelarTarefa,
-      pausarPorEnvio,
       enviarComando: (texto) => {
         const agora = performance.now();
         enviarComando({ texto, sessao, ordem: ++ordem, conversaId: idAtual, inicio: agora, fim: agora, naJanela: true });
@@ -1437,7 +1405,6 @@ export function useModoConversa({ conversaId, escopo, chave, conta, tenant, envi
       controles.current?.registrarFinal(pedido)(dados, erro),
     pararFala: () => controles.current?.pararFala(),
     enviarComando: (comando: string) => controles.current?.enviarComando(comando),
-    pausarPorEnvio: () => controles.current?.pausarPorEnvio(),
     retomar: () => controles.current?.retomar(),
     falarTexto: (texto: string) => void controles.current?.falarTexto(texto),
     cancelarTarefa: (tarefaId: string) => void controles.current?.cancelarTarefa(tarefaId),
