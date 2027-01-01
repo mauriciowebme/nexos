@@ -1,7 +1,7 @@
 {
   "name": "nexos-painel",
   "private": true,
-  "version": "3.144.3",
+  "version": "3.145.0",
   "type": "module",
   "scripts": {
     "dev": "vite",

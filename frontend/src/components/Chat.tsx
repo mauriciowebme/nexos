@@ -1470,6 +1470,8 @@ export function Chat({
     const arqs = arquivos;
     if (!texto && imgs.length === 0 && arqs.length === 0) return;
     const pedido = texto || (imgs.length ? "Analise a imagem que colei." : "Segue o arquivo anexado.");
+    /* v3.145: com o `Ouvir` ligado, enviar para a escuta até a resposta chegar. */
+    modoConversa.pausarPorEnvio();
     setPergunta("");
     setAnexos([]);
     setArquivos([]);
