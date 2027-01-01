@@ -115,19 +115,6 @@
   .btn-mini {
     @apply h-7 rounded-lg px-2.5 text-[13px];
   }
-  /* v3.49 — ação de linha: quadrado discreto, sem moldura até o hover */
-  .btn-icone {
-    @apply grid h-[30px] w-[30px] cursor-pointer place-items-center rounded-[7px]
-      border-0 bg-transparent text-txt3 transition-colors
-      hover:bg-sup3 hover:text-txt focus-visible:outline-none
-      focus-visible:ring-[3px] focus-visible:ring-[color:var(--azul-suave)];
-  }
-  .btn-icone svg {
-    @apply h-[15px] w-[15px];
-  }
-  .btn-icone-perigo:hover {
-    @apply bg-[rgba(248,81,73,.12)] text-vermelho;
-  }
   /* papéis da barra de ações (mesma semântica da v1.11) */
   .btn-arquivar {
     @apply text-amarelo hover:border-[rgba(210,153,34,.4)] hover:bg-[rgba(210,153,34,.12)];
@@ -138,9 +125,6 @@
   .aba {
     @apply rounded-lg border-0 bg-transparent px-3 py-[7px] text-[14px] text-txt2
       whitespace-nowrap hover:bg-sup2 hover:text-txt;
-  }
-  .aba-ativa {
-    @apply bg-sup3 font-[550] text-txt;
   }
 
   /* ----------------------------------------------------------- formulários */
@@ -274,9 +258,6 @@
     @apply inline-flex items-center gap-[7px] rounded-full border border-borda bg-sup2
       px-[11px] py-[4px] text-[11.5px] text-txt2;
     box-shadow: inset 0 1px 0 rgb(255 255 255 / 0.03);
-  }
-  .chip-op {
-    @apply border-[rgba(108,182,255,.35)] bg-[color:var(--azul-suave)] text-azul;
   }
 
   /* ------------------------------------------------------------ dropzone */
@@ -632,56 +613,10 @@
   .chip-azul {
     @apply border-[rgba(108,182,255,.35)] bg-[color:var(--azul-suave)] text-azul;
   }
-  .chip-ambar {
-    @apply border-[rgba(210,153,34,.35)] bg-[rgba(210,153,34,.12)] text-amarelo;
-  }
-
-  /* painel */
-  .grade-kpi {
-    @apply grid gap-2.5;
-    /* v3.49 — 6 colunas fixas espremiam o rótulo e ele quebrava no meio da palavra */
-    grid-template-columns: repeat(auto-fit, minmax(148px, 1fr));
-  }
-  .kpi {
-    @apply rounded-cartao border border-borda bg-sup px-[14px] py-[11px];
-    box-shadow: 0 6px 18px rgba(0, 0, 0, 0.16);
-  }
-  .kpi-rot {
-    @apply text-[11.5px] text-txt2;
-    white-space: nowrap;
-    overflow: hidden;
-    text-overflow: ellipsis;
-  }
-  .kpi-val {
-    @apply mt-0.5 text-[22px] font-semibold leading-tight tracking-[-0.4px];
-  }
-  .kpi-pe {
-    @apply mt-0.5 truncate text-[11px] text-txt3;
-  }
   .grade-2 {
     /* v3.20: colunas IGUAIS — 1.35fr/1fr fazia pares de campos parecerem acidente */
     @apply grid gap-3.5;
     grid-template-columns: 1fr 1fr;
-  }
-  .grade-3 {
-    @apply grid gap-3.5;
-    grid-template-columns: 1fr 1fr 1fr;
-  }
-  .linha-barra {
-    @apply mb-2 flex items-center gap-2.5 text-[13px];
-  }
-  .linha-barra .nome {
-    @apply w-[92px] truncate text-txt2;
-  }
-  .linha-barra .trilho {
-    @apply h-2 flex-1 overflow-hidden rounded-full bg-sup3;
-  }
-  .linha-barra .fill {
-    @apply block h-full rounded-full;
-    background: linear-gradient(90deg, #2f7d3c, #3fb950);
-  }
-  .linha-barra .n {
-    @apply w-8 text-right tabular-nums text-txt3;
   }
   .saude {
     @apply flex flex-col gap-2 text-[13px] text-txt2;
@@ -703,9 +638,6 @@
   .dot.cinza {
     @apply bg-txt3;
     box-shadow: none;
-  }
-  .borda-topo {
-    @apply border-t border-borda pt-2;
   }
   .it-linha {
     @apply flex items-center justify-between gap-3 border-b border-borda/60 pb-2 text-[13px];
@@ -965,40 +897,6 @@
   .chat-hora {
     @apply text-[11px] text-txt3;
   }
-  /* v3.23 — tela gerada pelo agente: card com preview funcional (iframe isolado) */
-  /* v3.24 — o código da tela sendo digitado (pedido do dono: "quero ver o streaming
-     digitando o código"). Fica dentro da bolha, discreto, e recolhe quando a tela fica
-     pronta — aí o card do preview assume o lugar. */
-  .codigo-vivo {
-    @apply mt-2 overflow-hidden rounded-campo border border-borda bg-sup;
-  }
-  .codigo-vivo.vivo {
-    @apply border-bordaforte;
-  }
-  .codigo-topo {
-    @apply flex w-full cursor-pointer items-center gap-2 border-b border-borda bg-sup2 px-2.5 py-1.5 text-left text-[12px] text-txt2;
-  }
-  .codigo-ponto {
-    @apply h-1.5 w-1.5 shrink-0 rounded-full bg-txt3;
-  }
-  .codigo-vivo.vivo .codigo-ponto {
-    background: var(--verde);
-    animation: piscar 1s steps(1) infinite;
-  }
-  .codigo-rotulo {
-    @apply shrink-0 text-txt2;
-  }
-  .codigo-conta {
-    @apply ml-auto shrink-0 text-[11.5px] text-txt3;
-  }
-  .codigo-seta {
-    @apply shrink-0 text-txt3;
-  }
-  .codigo-area {
-    @apply m-0 overflow-auto whitespace-pre px-3 py-2 font-mono text-[11.5px] leading-[1.45] text-txt2;
-    max-height: 260px;
-    tab-size: 2;
-  }
   .codigo-cursor {
     @apply ml-[1px] inline-block align-middle;
     width: 6px;
@@ -1099,20 +997,6 @@
     }
   }
 
-
-  /* v3.21: a seção é escolhida SÓ na lateral (submenu de Configurações) —
-     a tela mostra apenas o conteúdo da seção ativa. O accordion interno
-     (cfg-item) duplicava a navegação e saiu. */
-  /* v3.18.1 — no celular a fileira de ações (testar/salvar) cola no pé da tela:
-     antes o botão ficar a 2 telas de rolagem dos campos que ele grava */
-  @media (max-width: 560px) {
-    .cfg-acoes {
-      @apply sticky z-10 -mx-5 mb-0 mt-3 border-t border-borda bg-sup px-5 py-3;
-      bottom: 0;
-      padding-bottom: calc(12px + env(safe-area-inset-bottom));
-    }
-  }
-
   /* avisos e modal */
   .aviso {
     @apply flex flex-wrap items-center gap-2 rounded-[10px] border border-borda
@@ -1129,17 +1013,8 @@
   }
 }
 @media (max-width: 900px) {
-  .grade-kpi {
-    grid-template-columns: repeat(3, minmax(0, 1fr));
-  }
-  .grade-2,
-  .grade-3 {
+  .grade-2 {
     grid-template-columns: 1fr;
-  }
-}
-@media (max-width: 560px) {
-  .grade-kpi {
-    grid-template-columns: repeat(2, minmax(0, 1fr));
   }
 }
 
@@ -1220,35 +1095,6 @@
   /* barra de gesto do navegador no celular: o pé do app não cola na borda da tela */
   .chat-janela {
     padding-bottom: env(safe-area-inset-bottom);
-  }
-  /* v3.15.1 — proporção do IA_GO (medida no código dele: campo com min-height 48 e
-     linha de 21px = 44% de texto; aqui o texto fica com 45%). Antes: caixa de 60px
-     com raio 26 (cápsula fechada) e botão circular de 42 dentro, que é o que estava
-     gordo e brigando com o texto. */
-  /* v3.19: régua de escolha do provedor/modelo, logo acima do composer.
-     Estreita: uma linha com rolagem lateral; no celular o alvo de toque é 44px
-     (regra da casa, references/layout-celular.md). */
-  .chat-modelos {
-    @apply mx-auto flex items-center gap-2 overflow-x-auto pb-1.5;
-    max-width: 780px;
-    scrollbar-width: none;
-  }
-  .chat-modelos::-webkit-scrollbar {
-    display: none;
-  }
-  .chat-modelos select {
-    @apply h-[30px] shrink-0 rounded-lg border border-bordaforte bg-sup2 px-2
-      text-[12px] text-txt2 focus:outline-none;
-    min-width: 0;
-    max-width: 260px;
-  }
-  .chat-modelos select:focus {
-    border-color: rgba(108, 182, 255, 0.5);
-  }
-  @media (max-width: 720px) {
-    .chat-modelos select {
-      @apply h-[44px] px-3 text-[14px];
-    }
   }
   /* v3.82 (dono, 27/11): o compositor virou uma COLUNA — anexos numa linha própria acima,
      a caixa só com o texto e o ENVIAR dentro, e clipe/mic numa linha de apoio embaixo.
@@ -1447,37 +1293,6 @@
   .chat-painel-nota {
     @apply flex items-center gap-1.5 border-t border-borda px-3 py-2 text-[11.5px] text-txt3;
   }
-  /* v3.16 — contexto da conversa na lateral: era a pílula do topo do chat.
-     (gaveta seletora + modelo em uso + "ver detalhes" dobrado) */
-  .conv-bloco {
-    @apply mt-2.5 flex flex-col gap-1.5 rounded-[10px] border border-borda bg-sup2 px-2.5 py-2;
-  }
-  .conv-linha {
-    @apply flex items-center justify-between gap-2;
-  }
-  .conv-legenda {
-    /* v3.19.2: legenda do card subiu de 10.5px/txt3 — quase ilegível no escuro */
-    @apply text-[11px] tracking-[0.4px] text-txt2;
-  }
-  .conv-gav {
-    @apply max-w-[130px] cursor-pointer truncate rounded-full border border-[rgba(108,182,255,.35)]
-      bg-[color:var(--azul-suave)] px-2 py-0.5 text-[11.5px] text-azul focus:outline-none;
-  }
-  .conv-modelo {
-    @apply max-w-[130px] truncate text-txt2;
-  }
-  .conv-detalhe {
-    @apply text-[11px] text-txt2;
-  }
-  .conv-detalhe summary {
-    @apply cursor-pointer list-none hover:text-txt2;
-  }
-  .conv-detalhe summary::-webkit-details-marker {
-    display: none;
-  }
-  .conv-detalhe p {
-    @apply mt-1 whitespace-normal leading-[1.5] text-txt3;
-  }
   .chat-acoes {
     /* v3.82: quebra ENTRE os itens (antes o "53 tok/s" partia no meio em tela estreita) */
     @apply mt-1 flex flex-wrap items-center gap-x-1 gap-y-0.5;
@@ -1527,31 +1342,6 @@
   .chat-acao-icone {
     @apply grid h-8 w-8 cursor-pointer place-items-center rounded-lg border-0 bg-transparent
       text-txt3 hover:bg-sup2 hover:text-txt;
-  }
-  /* rodapé técnico: uma linha com o essencial, o resto abre ao toque */
-  .chat-rodape {
-    @apply mx-auto w-full max-w-[780px] border-t border-borda pt-1.5;
-  }
-  .chat-rodape-cab {
-    @apply flex cursor-pointer items-center gap-1.5 overflow-hidden whitespace-nowrap
-      text-[11px] text-txt3;
-  }
-  /* no celular a linha é curta: o nome do modelo é quem cede espaço (com reticências),
-     nunca o "ver detalhes" — antes o sumário inteiro era nowrap e o último pedaço saía da tela */
-  .chat-rodape-modelo {
-    @apply min-w-0 flex-1 truncate;
-  }
-  .chat-rodape-fixo {
-    @apply flex-none;
-  }
-  .chat-rodape-cab::-webkit-details-marker {
-    display: none;
-  }
-  .chat-rodape-cab:hover {
-    @apply text-txt2;
-  }
-  .chat-rodape[open] .chat-rodape-abrir {
-    @apply hidden;
   }
   /* v3.22 (preview aprovado) — piso enxuto: engrenagem 48px + popover "⚙ ajustes da
      conversa" que abre acima (seta apontando para ela), com provider/modelo empilhados
@@ -1604,18 +1394,6 @@
     font-size: 13px;
     font-weight: 700;
     color: var(--txt);
-  }
-  .chat-ajustes-modelos {
-    display: flex;
-    flex-direction: column;
-    gap: 8px;
-  }
-  .chat-ajustes-modelos select {
-    @apply h-[40px] w-full cursor-pointer rounded-lg border border-bordaforte bg-sup2
-      px-3 text-[13px] text-txt2 focus:outline-none;
-  }
-  .chat-ajustes-modelos select:focus {
-    border-color: rgba(108, 182, 255, 0.5);
   }
   .chat-ajustes-botoes {
     @apply flex gap-2;
@@ -1689,10 +1467,6 @@
   .conv-menu-app {
     min-height: 44px;
   }
-  /* no celular o rótulo sai, o ícone fica — a linha do topo é só pílula + nova conversa */
-  .chat-acao-rotulo {
-    @apply hidden;
-  }
   .chat-acao {
     @apply px-0;
     width: 44px;
@@ -1705,10 +1479,6 @@
   }
   /* v3.18 — no celular o chip de edição é só o ✕: o rótulo de 72px esmagava o campo */
   .chat-editar-rotulo {
-    @apply hidden;
-  }
-  /* máscara de chave é detalhe de tela larga: no celular cabe só o essencial */
-  .chat-rodape-chave {
     @apply hidden;
   }
   /* v3.14.1 — tela inteira: sem cartao (borda, fundo e raio fora), sem as margens do

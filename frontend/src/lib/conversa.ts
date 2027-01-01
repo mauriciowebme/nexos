@@ -147,7 +147,7 @@ export type AnexoEnviado = { id: string; nome: string; bytes: number };
 /** v3.73 (T054): para onde foi o contexto do ÚLTIMO envio. As três fatias somam o total —
  *  quando o provedor conta de verdade, o total é dele e as fatias são proporcionais (a tela
  *  declara isso). */
-export type DetalheContexto = { prompt: number; conversa: number; ferramentas: number };
+type DetalheContexto = { prompt: number; conversa: number; ferramentas: number };
 export type RetratoContexto = {
   tokens: number;
   disponivel: number;
@@ -161,7 +161,7 @@ export type RetratoContexto = {
 
 /** v3.73 (T054): o retrato viaja no `custo.ctx` do `fim` — e volta com o histórico, porque é
  *  o mesmo JSONB gravado na mensagem. Só mostramos o medidor com os DOIS números (usado e teto). */
-export function retratoDoCusto(custo: unknown): RetratoContexto | null {
+function retratoDoCusto(custo: unknown): RetratoContexto | null {
   const c = (custo as Record<string, unknown> | null | undefined)?.ctx as Record<string, unknown> | undefined;
   if (!c) return null;
   const tokens = Number(c.tokens ?? 0);
@@ -184,7 +184,7 @@ export function retratoDoCusto(custo: unknown): RetratoContexto | null {
   };
 }
 
-export type MedicaoEscrita = { ateLetraMs: number; escritaMs: number; tokEscrita: number; tokS: number };
+type MedicaoEscrita = { ateLetraMs: number; escritaMs: number; tokEscrita: number; tokS: number };
 
 /** v3.73.1 (T055): o que o turno MEDEU de escrita (1ª letra, janela de escrita, tok/s). Mora no
  *  mesmo `custo` gravado na mensagem, então sobrevive a recarregar a conversa. Devolve null
@@ -230,8 +230,8 @@ export function podeContinuarFala(anterior: CapturaVoz, proxima: Pick<CapturaVoz
  *  · "palavra" (padrão): a frase precisa trazer "Nexos" — a palavra sozinha abre uma
  *    janela curta (JANELA_ATIVACAO_MS) para a frase seguinte;
  *  · "janela": diz "Nexos" e qualquer fala entra pelos 45 s seguintes (o de antes). */
-export type ModoAtivacao = "palavra" | "janela";
-export type DecisaoFala = "aceita" | "sem-palavra" | "janela-fechada";
+type ModoAtivacao = "palavra" | "janela";
+type DecisaoFala = "aceita" | "sem-palavra" | "janela-fechada";
 
 /** v3.124 — o chamado curto que pode vir antes da palavra ("ei", "oi", "olha"…). */
 const CHAMADO = "(?:(?:ei|hei|oi|ol[áa]|olha|escuta|fala)[\\s\\p{P}]+)?";
@@ -671,7 +671,7 @@ export function limpar(chave: string): void {
 
 
 /** v3.3: tarefa que está viva no servidor (a aba fechou no meio e voltou). */
-export type TarefaViva = { id: string; pergunta: string; parcial: string; conversaId?: number | null };
+type TarefaViva = { id: string; pergunta: string; parcial: string; conversaId?: number | null };
 
 /** v3.97 (T072): tarefas que JÁ têm leitor nesta aba. Trocar de conversa e voltar abria um
  *  segundo leitor do mesmo stream (a resposta era escrita duas vezes e o `fim` vinha dobrado). */

@@ -9,7 +9,7 @@
  *
  *  Módulo puro (sem React, sem DOM) — provado em `npm run test:conversa`.
  */
-export type RotaLida = {
+type RotaLida = {
   /** tela do endereço, já com os nomes antigos traduzidos (buscar/fila/jobs → arquivos) */
   vista: string | null;
   /** id da conversa aberta, quando o endereço traz um */

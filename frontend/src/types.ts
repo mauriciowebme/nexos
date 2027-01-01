@@ -41,7 +41,7 @@ export type DocItem = {
 };
 export type DocsResp = { tenant: string; memoria: string; total: number; docs: DocItem[] };
 
-export type Hit = {
+type Hit = {
   rank: number;
   score: number;
   chunk_id: number;
@@ -123,7 +123,7 @@ export type MaquinaLinha = {
   online: boolean;
   desde: string | null;
 };
-export type ChaveClienteLinha = {
+type ChaveClienteLinha = {
   id: string;
   tenant: string;
   nome: string;
@@ -261,7 +261,7 @@ export type ProviderResp = {
 /** v3.15 — o rastro do turno como chega do servidor: pensamento com o tempo dele, fala de
  *  caminho, ferramenta com o tempo dela, na ordem em que aconteceu (o jeito do IA_GO).
  *  A tela tem a mesma forma em `lib/conversa` (com a marca de "ao vivo"). */
-export type RastroServidor =
+type RastroServidor =
   | { tipo: "pensamento"; texto: string; ms: number }
   | { tipo: "narracao"; texto: string }
   | { tipo: "ferramenta"; servidor: string; nome: string; ok: boolean; ms: number };
@@ -270,7 +270,7 @@ export type RastroServidor =
 export type Tela = { id: string; titulo: string; html: string };
 
 /** O que o Chat chamou de ferramenta (registrado na tela e no histórico). */
-export type ChamadaFerramenta = {
+type ChamadaFerramenta = {
   servidor: string;
   nome: string;
   args: Record<string, unknown>;

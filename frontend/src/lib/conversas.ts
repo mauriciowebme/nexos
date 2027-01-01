@@ -20,7 +20,7 @@ export type ConversaMeta = {
   fila?: number;
 };
 
-export type ListaConversas = { conversas: ConversaMeta[]; contagem: { ativas: number; arquivadas: number } };
+type ListaConversas = { conversas: ConversaMeta[]; contagem: { ativas: number; arquivadas: number } };
 
 /** v3.133: `pendentes_detalhe` traz id + nome + pergunta das tarefas rodando/na fila — é o que
  *  o cartão do rodapé mostra depois de recarregar ("Em execução · Nome curto"). */

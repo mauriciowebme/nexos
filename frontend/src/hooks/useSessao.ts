@@ -56,7 +56,7 @@ function apagarChaves(): void {
   }
 }
 
-export type Sessao = {
+type Sessao = {
   nome: string;
   chave: string;
   operador: boolean;

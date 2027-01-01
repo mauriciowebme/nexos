@@ -135,7 +135,7 @@ const CONECTORES_FINAIS = new Set([
   "seus", "suas", "e", "ou", "mas", "se",
 ]);
 
-export function pareceIncompleta(texto: string): boolean {
+function pareceIncompleta(texto: string): boolean {
   const palavras = texto.trim().replace(/\p{P}+$/u, "").trim().split(/\s+/u);
   if (!palavras.length || palavras[0] === "") return false;
   return CONECTORES_FINAIS.has(palavras[palavras.length - 1].toLowerCase());
