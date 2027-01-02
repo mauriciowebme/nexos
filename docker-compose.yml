@@ -70,9 +70,12 @@ services:
       NEXOS_DECAY_DIAS: ${NEXOS_DECAY_DIAS:-${MINIRAG_DECAY_DIAS:-30}}
       NEXOS_DECAY_MIN_ACESSOS: ${NEXOS_DECAY_MIN_ACESSOS:-${MINIRAG_DECAY_MIN_ACESSOS:-2}}
       NEXOS_DECAY_INTERVALO_MINUTOS: ${NEXOS_DECAY_INTERVALO_MINUTOS:-${MINIRAG_DECAY_INTERVALO_MINUTOS:-60}}
-      # v3.122: serviço central de voz (voice-server). Vazio = cadeia antiga desta máquina.
-      # Definido, ouvir/falar passam primeiro pelo gateway; falhou, a reserva é a local.
+      # T100: voz 100% delegada ao gateway externo (formato OpenAI). Não há STT/TTS
+      # local: vazio = voz indisponível (503); falhou no gateway = 503, sem reserva.
+      # Ex.: SRVLLM local http://100.64.0.3:8091 (whisper-large-v3-turbo + Piper cadu).
       NEXOS_VOZ_GATEWAY: ${NEXOS_VOZ_GATEWAY:-}
+      # Voz do TTS no provider (Piper na SRVLLM). "cadu" = voz pt-BR masculina.
+      NEXOS_TTS_VOZ: ${NEXOS_TTS_VOZ:-cadu}
       # v3.127 (T092): ordem das fontes do web_search — CONFIGURAÇÃO, não código.
       # Padrão: ddgs (embedder) → chromium do container (DDG html) → Brave HTTP →
       # notícias RSS → DuckDuckGo html. Tire ou reordene nomes para mudar a fila.

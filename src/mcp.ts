@@ -369,6 +369,23 @@ export const TOOLS: Tool[] = [
     },
   },
   {
+    name: "anexar_ao_chat",
+    description:
+      "ENTREGA um arquivo na conversa como anexo baixável (imagem aparece como miniatura; video toca). " +
+      "Use quando a pessoa pedir um arquivo ou quando você PRODUZIR um arquivo para ela: e o caminho direto agente -> pessoa. " +
+      "Passe caminho de um arquivo que já está na sua pasta de trabalho (ex: 'scripts/saida/relatorio.xlsx', criado por rodar_python) " +
+      "ou anexo_id de um anexo que já existe (id vindo de list_anexos, da nota de anexos ou da linha [entregou: …]) para reentregá-lo. " +
+      "Teto 64MB. Arquivo que está numa MAQUINA: traga antes com baixar_arquivo. Para mandar o arquivo a uma máquina, use enviar_para_maquina.",
+    inputSchema: {
+      type: "object",
+      properties: {
+        caminho: { type: "string", description: "arquivo dentro da sua pasta de trabalho (ex: 'scripts/saida/relatorio.pdf' ou 'relatorio.pdf' em scripts/saida)" },
+        anexo_id: { type: "string", description: "id de anexo que já existe na conta/conversa (reentrega o mesmo arquivo)" },
+        pasta: { type: "string", description: "opcional: nome de uma pasta da tela Arquivos onde guardar o anexo" },
+      },
+    },
+  },
+  {
     name: "delete_doc",
     description:
       "Apaga DEFINITIVAMENTE um doc (chunks + jobs na fila) na memoria do chamador. 409 se estiver processando.",
@@ -1373,6 +1390,24 @@ async function executarTool(
     }
     case "ler_anexo":
       return lerAnexoConteudo(args, user);
+    case "anexar_ao_chat": {
+      /* v3.147 — agente -> pessoa: devolve a meta em `anexo`, que a camada do chat desenha na bolha */
+      const id = String(args.anexo_id ?? "").trim();
+      if (id) {
+        const a = await abrirAnexo(id, user);
+        const anexo = { id, nome: a.nome, mime: a.mime, bytes: a.bytes };
+        return { ok: true, anexo, anexo_id: id, nome: a.nome, bytes: a.bytes, resumo: `ANEXO ENVIADO: ${a.nome} (${Math.round(a.bytes / 1024)} KB)` };
+      }
+      const caminho = String(args.caminho ?? "").trim();
+      if (!caminho) throw erro422("anexar_ao_chat: informe caminho (arquivo da sua pasta) ou anexo_id");
+      const { anexarArquivoDaPasta } = await import("./sandbox");
+      try {
+        const a = await anexarArquivoDaPasta(user, caminho, args.pasta);
+        return { ok: true, anexo: a, anexo_id: a.id, nome: a.nome, bytes: a.bytes, resumo: `ANEXO ENVIADO: ${a.nome} (${Math.round(a.bytes / 1024)} KB)` };
+      } catch (e) {
+        throw erro422((e as Error).message);
+      }
+    }
     case "delete_doc":
       return deleteDoc(args.doc_id, args.memoria ?? "", args.tenant ?? null, user);
     case "upload_file": {

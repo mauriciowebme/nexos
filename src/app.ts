@@ -117,7 +117,7 @@ import {
   provarModelos,
   salvarPapeis,
 } from "./provedores";
-import { abrirTarefaDireta, assinarTarefa, consultarFechoVoz, criarTarefa, cancelarTarefa, encerrarTarefaDireta, enfileirarFala, espelharTarefaDireta, listarTarefas, notificarTarefa, removerTarefaDaFila, rodarTarefa, verTarefa } from "./tarefa";
+import { abrirTarefaDireta, assinarTarefa, consultarFechoVoz, criarTarefa, cancelarTarefa, encerrarTarefaDireta, enfileirarFala, espelharTarefaDireta, falarSubagente, listarTarefas, notificarTarefa, removerTarefaDaFila, rodarTarefa, verTarefa, verSubagentePorId } from "./tarefa";
 import multipart from "@fastify/multipart";
 import { LIMITE_BYTES } from "./conversor";
 import {
@@ -1936,16 +1936,32 @@ function escopo(u: Usuario, req: { query?: unknown; body?: unknown }): Usuario {
        traria `tenant` e a tela mandaria um dos dois; aceitar os dois evita 404 falso */
     const s = req.query as Record<string, string>;
     const texto = vString(b.texto, "texto", { obrigatorio: true, min: 1, max: 4000 });
-    const t = await verTarefa(u, String((req.params as Record<string, string>).id), s.tenant ?? (b.tenant as string | null) ?? null);
-    if (!t) {
+    const id = String((req.params as Record<string, string>).id);
+    const tenantArg = s.tenant ?? (b.tenant as string | null) ?? null;
+    const t = await verTarefa(u, id, tenantArg);
+    if (t) {
+      /* steering do turno PRINCIPAL (v3.42): a pessoa fala enquanto a resposta dele roda. */
+      if (String(t.status) !== "rodando" || !(await enfileirarFala(String(t.id), texto))) {
+        reply.code(409).send({ detail: "a tarefa já não está rodando" });
+        return;
+      }
+      notificarTarefa(String(t.id), { tipo: "steer", texto });
+      return { ok: true };
+    }
+    /* v3.147 (T095): o id pode ser de um SUBAGENTE — resposta à dúvida ou ajuste no meio.
+       `falarSubagente` grava durável (recebida ≠ aplicada) e, se estava aguardando
+       esclarecimento, a resposta retoma o MESMO pedido sem refazer o que já foi feito. */
+    const tenant = tenantFor(u, tenantArg);
+    const sub = await verSubagentePorId(tenant, id);
+    if (!sub) {
       reply.code(404).send({ detail: "tarefa não encontrada" });
       return;
     }
-    if (String(t.status) !== "rodando" || !enfileirarFala(String(t.id), texto)) {
-      reply.code(409).send({ detail: "a tarefa já não está rodando" });
+    const r = await falarSubagente(tenant, Number(sub.conversa_id), { id, texto });
+    if (!r.ok) {
+      reply.code(409).send({ detail: r.texto });
       return;
     }
-    notificarTarefa(String(t.id), { tipo: "steer", texto });
     return { ok: true };
   });
 

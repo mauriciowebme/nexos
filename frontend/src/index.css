@@ -1400,8 +1400,6 @@
     border-top: 1px solid var(--borda);
     padding-top: 10px;
   }
-  /* v3.22 (preview aprovado) — estado vazio: boas-vindas + exemplos clicáveis
-     (duas linhas por chip: pergunta + legenda, seta à direita) */
   .chat-vazio {
     @apply mx-auto flex w-full flex-col;
     max-width: 560px;
@@ -1420,7 +1418,13 @@
     font-weight: 700;
     color: var(--txt);
   }
-  /* v3.143 — o briefing escrito pelo modelo (mensagem otimista + onde parou), 1–2 frases */
+  .chat-vazio-carregando {
+    @apply flex items-center justify-center gap-2 text-sm text-txt2;
+  }
+  .chat-vazio-anel {
+    @apply h-3.5 w-3.5 shrink-0 rounded-full border-2 border-azul/25 border-t-azul;
+    animation: chat-girar 1.1s linear infinite;
+  }
   .chat-vazio-briefing {
     margin: 6px 0 2px;
     font-size: 13px;

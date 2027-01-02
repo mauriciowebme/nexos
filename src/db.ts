@@ -214,13 +214,44 @@ export async function initDb(dim: number): Promise<void> {
      o texto/resumo de cada tarefa daqui, mesmo quando ela não teve mensagem própria. */
   await q(`ALTER TABLE chat_tarefas ADD COLUMN IF NOT EXISTS texto_fecho TEXT`);
   await q(`ALTER TABLE chat_tarefas ADD COLUMN IF NOT EXISTS resumo_voz_fecho TEXT`);
+  /* v3.140 (T094) — RETORNO DURÁVEL do executor: o resultado completo (estado, resposta, aviso,
+     fatos/fontes, arquivos, telas, erro) gravado ANTES de anunciar a conclusão. A execução
+     concluída separa-se da entrega publicada: a fila solta a vaga sem esperar o texto final, e o
+     PRINCIPAL redige/publica a entrega sobre este retorno. `entregue` é a chave de deduplicação
+     por tarefa/grupo e o que o boot usa para reprocessar a entrega sem reexecutar. */
+  await q(`ALTER TABLE chat_tarefas ADD COLUMN IF NOT EXISTS retorno JSONB`);
+  await q(`ALTER TABLE chat_tarefas ADD COLUMN IF NOT EXISTS entregue BOOLEAN NOT NULL DEFAULT false`);
   /* v3.137 — RETOMADA do subagente interrompido pelo restart: `retrato` guarda o contexto do
      turno (mensagens + contadores) gravado a cada rodada e apagado no fecho; `retomadas` conta
      quantas vezes o boot já devolveu esta tarefa para a fila (teto em `MAX_RETOMADAS`). */
   await q(`ALTER TABLE chat_tarefas ADD COLUMN IF NOT EXISTS retrato JSONB`);
   await q(`ALTER TABLE chat_tarefas ADD COLUMN IF NOT EXISTS retomadas INT NOT NULL DEFAULT 0`);
+  /* v3.147 (T095) — FALAS DURÁVEIS: o ajuste/correção que a pessoa (ou o principal) manda à
+     tarefa vive no banco, não só no Map do processo. `estado` separa RECEBIDA (confirmada na
+     entrada) de APLICADA (consumida pelo executor na rodada): reinício antes do consumo não
+     perde o ajuste; depois do consumo não o aplica duas vezes. `ordem` preserva a sequência. */
+  await q(
+    `CREATE TABLE IF NOT EXISTS chat_falas (
+      id BIGSERIAL PRIMARY KEY,
+      tarefa_id TEXT NOT NULL,
+      tenant TEXT NOT NULL,
+      conversa_id BIGINT,
+      texto TEXT NOT NULL,
+      estado TEXT NOT NULL DEFAULT 'recebida',
+      criado_em TIMESTAMPTZ NOT NULL DEFAULT now(),
+      aplicado_em TIMESTAMPTZ)`,
+  );
+  await q(`CREATE INDEX IF NOT EXISTS chat_falas_pend_idx ON chat_falas (tarefa_id, estado, id)`);
+  /* v3.147 (T095) — DÚVIDA do executor ao principal: `duvida` guarda a pergunta em linguagem
+     natural; `aguardando` marca a tarefa que parou esperando esclarecimento (não executa e não
+     ocupa a vaga — o índice parcial de uma rodando por conversa só conta status='rodando'). */
+  await q(`ALTER TABLE chat_tarefas ADD COLUMN IF NOT EXISTS duvida TEXT`);
+  await q(`ALTER TABLE chat_tarefas ADD COLUMN IF NOT EXISTS aguardando BOOLEAN NOT NULL DEFAULT false`);
+  /* v3.147 (T098) — VÍNCULO de dependência: B usa o resultado real de A. `depende_de` guarda o
+     id da tarefa da mesma conversa cujo retorno B precisa; NULL = pedido independente. */
+  await q(`ALTER TABLE chat_tarefas ADD COLUMN IF NOT EXISTS depende_de TEXT`);
   await q(`UPDATE chat_tarefas SET terminado_em = atualizado_em
-    WHERE terminado_em IS NULL AND status NOT IN ('rodando', 'na_fila')`);
+   WHERE terminado_em IS NULL AND status NOT IN ('rodando', 'na_fila')`);
 
   // container pode ter morrido no meio de um job: devolve pra fila
   await q(`UPDATE ingest_jobs SET status = 'na_fila', chunks_feitos = 0 WHERE status = 'processando'`);
@@ -252,5 +283,6 @@ export async function limparTarefas(): Promise<void> {
     retrato = NULL
     WHERE status = 'rodando'`);
   await q(`DELETE FROM chat_tarefas WHERE status NOT IN ('rodando', 'na_fila')
-    AND atualizado_em < now() - interval '10 minutes'`);
+    AND atualizado_em < now() - interval '10 minutes'
+    AND NOT (retorno IS NOT NULL AND entregue = false)`);
 }

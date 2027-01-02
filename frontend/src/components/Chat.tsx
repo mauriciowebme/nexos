@@ -253,10 +253,12 @@ const MODELO_CHAT_CHAVE = "nexos:modelo-chat";
    tela (o jeito do IA_GO, que tem mapa de rótulos). Ferramenta de servidor externo mantém o
    nome que o servidor deu — inventar rótulo alheio seria mentira. */
 const ROTULOS_FERRAMENTA: Record<string, string> = {
-  delegar: "ao subagente",
-  subagente_status: "o subagente",
-  subagente_falar: "o subagente",
-  subagente_cancelar: "o subagente",
+  /* v3.147 (T099): uma só voz — o chat comum não expõe o papel interno "subagente".
+     O andamento fala em tarefa/trabalho, como a pessoa vê na fila e no cartão. */
+  delegar: "a tarefa",
+  subagente_status: "o andamento",
+  subagente_falar: "a tarefa",
+  subagente_cancelar: "a tarefa",
   subagente_remover: "da fila",
   health: "a saúde do servidor",
   gerir_habilidades: "as habilidades da conta",
@@ -313,7 +315,7 @@ const ROTULOS_FERRAMENTA: Record<string, string> = {
 /* v3.41 — o verbo diz o que a ferramenta FAZ. "Consultando" em tudo era mentira em
    escrever_arquivo, rodar_comando e nas de apagar. */
 const VERBO_FERRAMENTA: Record<string, string> = {
-  delegar: "Passando",
+  delegar: "Encaminhando",
   subagente_status: "Vendo",
   subagente_falar: "Ajustando",
   subagente_cancelar: "Cancelando",
@@ -519,6 +521,14 @@ function Rastro({
             }
             if (s.tipo === "ferramenta") {
               const d = detalhes[posTools.indexOf(i)] as FerramentaLinha | undefined;
+              /* v3.147 (T099): no chat comum, a ferramenta interna do agente (delegar/subagente_*)
+                 não abre detalhe: os argumentos crus trazem a instrução entre agentes e o UUID
+                 da tarefa, e o resumo da saída ("Rodando, id <uuid>") carrega o mesmo id cru.
+                 A linha do rastro já diz o que aconteceu; o dado bruto segue gravado em
+                 chat_mensagens.ferramentas, que é o lugar do diagnóstico técnico. */
+              const detalheVisivel = s.servidor !== "agente";
+              const temArgs = Boolean(d?.args && Object.keys(d.args as object).length);
+              const temDetalhe = detalheVisivel && Boolean(d && (d.resumo || temArgs));
               /* v3.34: linha VIVA — aparece quando a ferramenta começa e conta o tempo dela
                  (antes a linha só nascia no fim e a trilha parecia parada/torta ao vivo) */
               if (s.vivo) {
@@ -533,21 +543,26 @@ function Rastro({
               return (
                 <div className="rastro-linha rastro-tool" key={`f${i}`} data-testid="rastroFerramenta">
                   <i className="rastro-ponto rastro-ponto-azul" />
-                  <details className="rastro-tool-detalhe">
-                    <summary>
-                      {`${verboFerramenta(s.nome)} ${rotuloFerramenta(s)} · ${Math.max(1, Math.round(s.ms / 1000))}s `}
-                      <span className={s.ok ? "txt-ok" : "txt-erro"}>{s.ok ? "✓" : "✕"}</span>
-                      {d && (d.resumo || (d.args && Object.keys(d.args as object).length)) ? " · detalhe" : ""}
-                    </summary>
-                    {d ? (
+                  {temDetalhe && d ? (
+                    <details className="rastro-tool-detalhe">
+                      <summary>
+                        {`${verboFerramenta(s.nome)} ${rotuloFerramenta(s)} · ${Math.max(1, Math.round(s.ms / 1000))}s `}
+                        <span className={s.ok ? "txt-ok" : "txt-erro"}>{s.ok ? "✓" : "✕"}</span>
+                        {" · detalhe"}
+                      </summary>
                       <div className="rastro-tool-info">
-                        {d.args && Object.keys(d.args as object).length ? (
+                        {temArgs ? (
                           <div className="mono break-all">{JSON.stringify(d.args)}</div>
                         ) : null}
                         {d.resumo ? <div className="sub2 break-all">{d.resumo}</div> : null}
                       </div>
-                    ) : null}
-                  </details>
+                    </details>
+                  ) : (
+                    <span>
+                      {`${verboFerramenta(s.nome)} ${rotuloFerramenta(s)} · ${Math.max(1, Math.round(s.ms / 1000))}s `}
+                      <span className={s.ok ? "txt-ok" : "txt-erro"}>{s.ok ? "✓" : "✕"}</span>
+                    </span>
+                  )}
                 </div>
               );
             }
@@ -632,6 +647,50 @@ function AnexoBolha({ a }: { a: AnexoArquivo }) {
   );
 }
 
+type Briefing = { titulo: string; texto: string };
+
+function ChatVazio({ nome, tenant, memoria, avisoSemFerramenta }: {
+  nome: string; tenant: string; memoria: string; avisoSemFerramenta: boolean;
+}) {
+  // undefined: buscando; null: terminou sem briefing. A chave do componente reinicia a busca sem piscar a saudação.
+  const [briefing, setBriefing] = useState<Briefing | null>();
+  useEffect(() => {
+    const busca = new AbortController();
+    const hora = saudacao(new Date().getHours());
+    api<Briefing>("/chat/briefing?" + qs({ memoria, tenant, nome, hora }), { signal: busca.signal })
+      .then((r) => { if (!busca.signal.aborted) setBriefing(r?.titulo && r.texto ? r : null); })
+      .catch(() => { if (!busca.signal.aborted) setBriefing(null); });
+    return () => busca.abort();
+  }, [memoria, tenant, nome]);
+
+  return (
+    <div className="chat-vazio" id="chatVazio">
+      {briefing === undefined ? (
+        <p className="chat-vazio-carregando" role="status">
+          <span className="chat-vazio-anel" aria-hidden="true" />
+          Gerando briefing…
+        </p>
+      ) : (
+        <>
+          <p className="chat-vazio-titulo">
+            {briefing?.titulo || `${saudacao(new Date().getHours())}${nome ? `, ${nome.split(" ")[0]}` : ""}.`}
+          </p>
+          {briefing && (
+            <div className="chat-vazio-briefing" data-testid="chatBriefing">
+              <p className="chat-briefing-texto">{briefing.texto}</p>
+            </div>
+          )}
+        </>
+      )}
+      {avisoSemFerramenta && (
+        <p className="dica">
+          "nenhuma ferramenta ligada — o modelo responde só com o que sabe (ligue MCP em Configurações → Ferramentas)"
+        </p>
+      )}
+    </div>
+  );
+}
+
 export function Chat({
   escopo,
   nome = "",
@@ -705,21 +764,6 @@ export function Chat({
   /* v3.31.1 (dono, 27/10): o popover "⚙ ferramentas" guarda provider/modelo e exportar;
      no piso ficam engrenagem, "nova conversa", campo, mic e enviar. */
   const [ajustesAberto, setAjustesAberto] = useState(false);
-  /* v3.84: os cartões da tela inicial vêm das HABILIDADES favoritas da conta; sem nenhuma,
-     fica o conjunto padrão do código (a home nunca abre vazia). */
-  /* v3.143 (dono, 31/12): o briefing é escrito pelo modelo — mensagem otimista com o nome da
-     pessoa + onde as últimas conversas pararam. Sem modelo, cai no cumprimento pela hora. */
-  const [briefing, setBriefing] = useState<{ titulo: string; texto: string } | null>(null);
-  useEffect(() => {
-    if (conversaId !== null) return;
-    let vivo = true;
-    get<{ titulo: string; texto: string }>(
-      "/chat/briefing?" + qs({ memoria: escopo.memoria, tenant: escopo.tenant, nome, hora: saudacao(new Date().getHours()) }),
-    )
-      .then((r) => { if (vivo) setBriefing(r && r.titulo ? r : null); })
-      .catch(() => { if (vivo) setBriefing(null); });
-    return () => { vivo = false; };
-  }, [conversaId, escopo.memoria, escopo.tenant, nome, resetSinal]);
   const ajustesRef = useRef<HTMLDivElement | null>(null);
   useEffect(() => {
     if (!ajustesAberto) return;
@@ -956,6 +1000,9 @@ export function Chat({
   }, [aoFechar, chave, chaveRascunho, conversaId, filaFechosTexto, tenantParam]);
 
   const consultaHistorico = useRef(0);
+  // "Nova conversa" também pode reabrir uma conversa sem mensagens. Só mostre o briefing
+  // após confirmar que ela está vazia, não enquanto o histórico de uma conversa antiga chega.
+  const [historicoVazioDe, setHistoricoVazioDe] = useState<string | null>(null);
   /* v3.140: o turno religado depois do F5 termina por aqui (não pelo envio normal), então
      precisa registrar a tarefa delegada no mesmo lugar — é o que alimenta o chip "N tarefas".
      O ref evita pôr `modoConversa` (objeto novo a cada render) nas dependências. */
@@ -975,6 +1022,7 @@ export function Chat({
           if (vigente() && r.fechos) prepararFechosTexto(chave, conversaId, r.fechos);
           if (!ativa()) return;
           h = { tenant: escopo.tenant, memoria, mensagens: r.mensagens as unknown as ChatHistorico["mensagens"] };
+          setHistoricoVazioDe(h.mensagens.length === 0 ? chave : null);
           setCompactadoAte(r.conversa.compactado_ate ?? null);
         } catch (e) {
           if (!ativa()) return;
@@ -985,6 +1033,7 @@ export function Chat({
           if (aposFecho) aposFecho();
           else {
             semear(chave, []);
+            setHistoricoVazioDe(null);
             setCompactadoAte(null);
           }
           return;
@@ -1489,8 +1538,10 @@ export function Chat({
       campoRef.current.focus();
     }
     /* v3.42 — resposta rodando e a pessoa fala de novo: entra NO turno (steering), não
-       na fila. Sem imagem: a rota leva só texto. Com anexo, segue o caminho normal. */
-    const vivo = imgs.length === 0 ? tarefaViva(chave) : "";
+       na fila. v3.147 (T096): o caminho de fala leva SÓ texto — qualquer material (imagem
+       colada OU arquivo anexado) segue o caminho normal, que carrega o anexo ao pedido.
+       Antes só a imagem era excepcionada: um PDF sozinho virava fala e o arquivo sumia. */
+    const vivo = imgs.length === 0 && arqs.length === 0 ? tarefaViva(chave) : "";
     if (vivo) {
       falarNoTurno(chave, pedido);
       void post(`/chat/tarefa/${vivo}/fala${tenantParam ? "?" + qs({ tenant: tenantParam }) : ""}`, { texto: pedido })
@@ -1529,6 +1580,45 @@ export function Chat({
     }
   }
 
+  /** v3.147 — imagem que passa do teto do modelo (4MB): encolhe no navegador (lado maior 2048px,
+   *  jpeg) para ela caber como imagem colada. Devolve null quando não deu para encolher. */
+  async function encolherImagem(f: File): Promise<AnexoImagem | null> {
+    const url = URL.createObjectURL(f);
+    try {
+      const img = await new Promise<HTMLImageElement | null>((ok) => {
+        const el = new Image();
+        el.onload = () => ok(el);
+        el.onerror = () => ok(null);
+        el.src = url;
+      });
+      if (!img || !img.naturalWidth) return null;
+      for (const [lado, qualidade] of [[2048, 0.85], [1600, 0.75]] as const) {
+        const escala = Math.min(1, lado / Math.max(img.naturalWidth, img.naturalHeight));
+        const w = Math.max(1, Math.round(img.naturalWidth * escala));
+        const h = Math.max(1, Math.round(img.naturalHeight * escala));
+        const c = document.createElement("canvas");
+        c.width = w;
+        c.height = h;
+        c.getContext("2d")?.drawImage(img, 0, 0, w, h);
+        const b64 = await new Promise<string | null>((ok) => {
+          c.toBlob((b) => {
+            if (!b) return ok(null);
+            const fr = new FileReader();
+            fr.onload = () => ok(String(fr.result).replace(/^data:[^;]+;base64,/, ""));
+            fr.onerror = () => ok(null);
+            fr.readAsDataURL(b);
+          }, "image/jpeg", qualidade);
+        });
+        if (!b64) continue;
+        if (Math.floor((b64.length * 3) / 4) <= 4 * 1024 * 1024)
+          return { mime: "image/jpeg", base64: b64, nome: f.name || "colada.jpg" };
+      }
+      return null;
+    } finally {
+      URL.revokeObjectURL(url);
+    }
+  }
+
   /** v3.41 — imagem entra por COLAR, ARRASTAR ou pelo botão de clipe: um caminho só. */
   async function lerImagens(files: File[]) {
     const novos: AnexoImagem[] = [];
@@ -1538,7 +1628,13 @@ export function Chat({
         continue;
       }
       if (f.size > 4 * 1024 * 1024) {
-        toast("imagem maior que 4MB", "erro");
+        /* v3.147: não recusa — encolhe para caber como imagem colada; se não der, vira ARQUIVO */
+        const encolhida = await encolherImagem(f);
+        if (encolhida) {
+          novos.push(encolhida);
+          continue;
+        }
+        void subirArquivos([f]);
         continue;
       }
       const b64 = await new Promise<string>((ok, falha) => {
@@ -1550,6 +1646,18 @@ export function Chat({
       novos.push({ mime: f.type, base64: b64, nome: f.name || "colada.png" });
     }
     if (novos.length) setAnexos((a) => [...a, ...novos].slice(0, 3));
+  }
+
+  /** v3.147 — caminho ÚNICO do que entra (clipe, arrastar ou colar): png/jpeg/webp (de qualquer
+   *  tamanho) vai por lerImagens — que encolhe o que passa de 4MB — e todo o resto (pdf, docx, zip,
+   *  gif…) sobe como ARQUIVO (anexo). Nada é recusado por tamanho. */
+  const ehImagemVisivel = (f: File) => /^image\/(png|jpeg|webp)$/.test(f.type);
+  function receberArquivos(fs: File[]) {
+    if (!fs.length) return;
+    const imagens = fs.filter(ehImagemVisivel);
+    const arquivos = fs.filter((f) => !ehImagemVisivel(f));
+    if (imagens.length) void lerImagens(imagens);
+    if (arquivos.length) void subirArquivos(arquivos);
   }
 
   /* ---------------- v3.18: parar, regenerar, editar, repetir, exportar, voz, hora ---------------- */
@@ -1869,27 +1977,14 @@ export function Chat({
             e quem andava era a pagina inteira */}
         <div className="chat-msgs min-h-0 flex-1 overflow-auto" id="chatMsgs" ref={area} onScroll={medirRolagem}>
           <div className="chat-coluna">
-          {msgs.length === 0 && !rodando && (
-            semFerramenta ? (
-              <p className="dica">
-                "nenhuma ferramenta ligada — o modelo responde só com o que sabe (ligue MCP em Configurações → Ferramentas)"
-              </p>
-            ) : (
-              /* v3.22 (preview aprovado): estado vazio — boas-vindas + 4 exemplos clicáveis.
-                 O clique cai o texto no campo e foca. Textos literais da maquete aprovada. */
-              <div className="chat-vazio" id="chatVazio">
-                {/* v3.143 (dono, 31/12): o cumprimento e o briefing vêm do modelo; a tela
-                    mostra SÓ isso — sem lista de conversas e sem cartões de exemplo. */}
-                <p className="chat-vazio-titulo">
-                  {briefing?.titulo || `${saudacao(new Date().getHours())}${nome ? `, ${nome.split(" ")[0]}` : ""}.`}
-                </p>
-                {briefing ? (
-                  <div className="chat-vazio-briefing" data-testid="chatBriefing">
-                    {briefing.texto && <p className="chat-briefing-texto">{briefing.texto}</p>}
-                  </div>
-                ) : null}
-              </div>
-            )
+          {msgs.length === 0 && !rodando && (conversaId === null || historicoVazioDe === chave) && (
+            <ChatVazio
+              key={JSON.stringify([conversaId, escopo.tenant, escopo.memoria, nome, resetSinal])}
+              nome={nome}
+              tenant={escopo.tenant}
+              memoria={escopo.memoria}
+              avisoSemFerramenta={Boolean(semFerramenta)}
+            />
           )}
           {msgs.map((m, i) => {
             /* v3.81: a marca de compactação fica na costura — acima dela, o que virou resumo;
@@ -2068,8 +2163,12 @@ export function Chat({
                         {rotuloChipFerramenta(f, true)}
                       </b>{" "}
                       {f.ok ? "✓" : "✕"} · {f.ms} ms
-                      <div className="mono break-all">{JSON.stringify(f.args)}</div>
-                      <div className="sub2 break-all">{f.resumo}</div>
+                      {/* v3.147 (T099): mesma regra do rastro — ferramenta interna do agente não
+                          mostra argumentos nem o resumo da saída (instrução e UUID crus). */}
+                      {f.servidor !== "agente" && f.args && Object.keys(f.args as object).length ? (
+                        <div className="mono break-all">{JSON.stringify(f.args)}</div>
+                      ) : null}
+                      {f.servidor !== "agente" ? <div className="sub2 break-all">{f.resumo}</div> : null}
                     </div>
                   ))}
                 </details>
@@ -2216,19 +2315,16 @@ export function Chat({
                   .filter((f): f is File => Boolean(f));
                 if (!itens.length) return;
                 e.preventDefault();
-                void lerImagens(itens);
+                receberArquivos(itens);
               }}
               onDragOver={(e) => {
                 if (Array.from(e.dataTransfer?.types ?? []).includes("Files")) e.preventDefault();
               }}
               onDrop={(e) => {
                 const todos = Array.from(e.dataTransfer?.files ?? []);
-                const fs = todos.filter((f) => f.type.startsWith("image/"));
-                const grandes = todos.filter((f) => !f.type.startsWith("image/"));
-                if (!fs.length && !grandes.length) return;
+                if (!todos.length) return;
                 e.preventDefault();
-                if (fs.length) void lerImagens(fs);
-                if (grandes.length) void subirArquivos(grandes);
+                receberArquivos(todos);
               }}
             >
               {(arquivos.length > 0 || Boolean(subindo) || anexos.length > 0) && (
@@ -2354,12 +2450,7 @@ export function Chat({
                   const fs = Array.from(e.target.files ?? []);
                   e.target.value = "";
                   if (!fs.length) return;
-                  const ehImagem = (f: File) =>
-                    /^image\/(png|jpeg|webp)$/.test(f.type) && f.size <= 4 * 1024 * 1024;
-                  const imagens = fs.filter(ehImagem);
-                  const resto = fs.filter((f) => !ehImagem(f));
-                  if (imagens.length) void lerImagens(imagens);
-                  if (resto.length) void subirArquivos(resto);
+                  receberArquivos(fs);
                 }}
               />
               <button

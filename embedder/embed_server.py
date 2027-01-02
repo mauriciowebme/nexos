@@ -10,6 +10,7 @@ import base64
 import binascii
 import os
 import time
+import urllib.parse
 from typing import List, Optional
 
 from fastapi import FastAPI, HTTPException
@@ -82,8 +83,8 @@ class BuscaBody(BaseModel):
 
 
 class GatewayVozBody(BaseModel):
-    # URL do serviço central de voz (ex.: https://voice.techupsistemas.com). "" desliga e
-    # o embedder volta à cadeia local. Vale a partir da próxima chamada, sem reiniciar.
+    # URL do gateway de voz (ex.: http://100.64.0.3:8091, a SRVLLM local). "" desliga e
+    # a voz fica indisponível (503) — não há cadeia local. Vale a partir da próxima chamada.
     url: str = Field(max_length=200)
 
 
@@ -174,15 +175,20 @@ def busca_endpoint(body: BuscaBody):
 
 @app.post("/voz/gateway")
 def gateway_voz_endpoint(body: GatewayVozBody):
-    """Liga/desliga o serviço central de voz em quente (rodando, sem redeploy)."""
+    """Liga/desliga o gateway de voz em quente (rodando, sem redeploy). O env
+    NEXOS_VOZ_GATEWAY é a fonte que sobrevive ao restart; esta rota é ajuste em quente."""
     url = (body.url or "").strip().rstrip("/")
     if url and not url.startswith("https://"):
-        # http só faz sentido dentro da rede do teste (fake gateway no host do Docker)
+        # http só dentro da rede privada: loopback, RFC1918 ou a tailnet (CGNAT
+        # 100.64.0.0/10 = 100.64–100.127, onde vive a SRVLLM). Público exige https.
         privado = url.startswith("http://") and any(
             url.startswith(p) for p in ("http://localhost", "http://127.", "http://10.", "http://192.168.", "http://172.")
         )
+        if not privado and url.startswith("http://100."):
+            octetos = (urllib.parse.urlsplit(url).hostname or "").split(".")
+            privado = len(octetos) == 4 and octetos[1].isdigit() and 64 <= int(octetos[1]) <= 127
         if not privado:
-            raise HTTPException(status_code=422, detail="a URL do gateway deve começar com https://")
+            raise HTTPException(status_code=422, detail="a URL do gateway deve começar com https:// (ou http só na rede privada/tailnet)")
     if url:
         os.environ["NEXOS_VOZ_GATEWAY"] = url
     else:

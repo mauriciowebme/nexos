@@ -1,7 +1,7 @@
 # Lista de Tarefas de Teste E2E — Nexos (camada VISUAL: clique real na tela)
 
 > **Legenda**: `[ ]` pendente | `[x]` concluído | `[!]` falhou | `[-]` em progresso
-> **Última atualização**: 21/10/2026 11:26
+> **Última atualização**: 02/01/2027 01:15 (BRT)
 > **Escopo deste arquivo**: só o que exige **olho na tela** (render, ordem dos botões, clique que salva).
 > Rota, papel, isolamento e protocolo do provedor são da suíte de contrato (`tests/e2e.test.ts`,
 > alvo/modo em `docs/testes.md`) — não se repetem aqui.
@@ -49,17 +49,31 @@
 |--------|--------|-------|-----------|-----------------|-----------|
 | G3T01 | [ ] | Ferramenta de escrita repetida | o modelo chamar `criar_usuario` duas vezes na mesma rodada não deve virar dois usuários | - | **aberto por decisão do dono**, sem bloqueio implementado. O print dele (21/10, 07:52) mostra a linha `ferramentas chamadas · 2 (criar_usuario, criar_usuario)`; quantos usuários aquilo criou **não foi verificado** |
 
+## G4 - Chat > Nova conversa
+
+| Código | Status | Teste | Descrição | Última Execução | Resultado |
+|--------|--------|-------|-----------|-----------------|-----------|
+| G4T01 | [x] | Carregamento do briefing | Abrir e recarregar a Nova conversa, segurar a resposta e conferir cada estado | 01/01/2027 17:28 (BRT) | Chromium em 1440×900 e 390×844: cliques no servidor de teste 3.146.2, com IA simulada, confirmaram "Gerando briefing…", campo editável e depois saudação e briefing. O histórico salvo chegou ao provedor; sem histórico, a API não chamou o modelo. Com respostas da API controladas no navegador, conferidos também o anel em movimento, recarga, resposta vazia e HTTP 503. Em 1440×900, trocar da conversa vazia para o histórico cancelou a busca pendente. |
+
+---
+
+## G5 - Chat > rastro sem exposição interna (T099)
+
+| Código | Status | Teste | Descrição | Última Execução | Resultado |
+|--------|--------|-------|-----------|-----------------|-----------|
+| G5T01 | [x] | Rastro neutro e sem dado interno | Abrir o rastro de um pedido delegado, sozinho e depois do F5, em tela larga e estreita: rótulo sem “subagente”, sem detalhe expansível, sem instrução e sem UUID, e sem duplicar. | 02/01/2027 01:15 (BRT) | Chromium 1440×900 e 390×844 no servidor de teste (provedor falso `prova099-falso`): rastro “Encaminhando a tarefa · 1s ✓”, 0 `<details>` nas linhas de agente, 0 “subagente”, 0 instrução, 0 UUID, `RESULTADO-VISIVEL-099` visível no chat, 3 mensagens antes e depois do F5, sem rolagem lateral (1440/1440 e 390/390). |
+
 ---
 
 ## Resumo de Execução
 
 | Métrica | Valor |
 |---------|-------|
-| Total de Testes | 12 |
-| Concluídos | 3 |
-| Pendentes | 9 |
+| Total de Testes | 13 |
+| Concluídos | 5 |
+| Pendentes | 7 |
 | Falharam | 0 |
-| Taxa de Sucesso | 25% (dos rodados: 3/3) |
+| Taxa de Sucesso | 100% dos rodados (5/5); 5 de 13 executados |
 
 ---
 

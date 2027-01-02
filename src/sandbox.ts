@@ -579,6 +579,15 @@ async function anexarDoScript(caminhoBruto: string, base: string, user: Usuario,
 }
 
 /**
+ * v3.147 — a mesma regra do `nexos.anexar` do script, chamável pela ferramenta `anexar_ao_chat`:
+ * entrega na conversa um arquivo que já está na pasta de trabalho do usuário (scripts/saida ou home).
+ */
+export async function anexarArquivoDaPasta(user: Usuario, caminhoBruto: string, pastaBruta?: unknown): Promise<AnexoMeta> {
+  const base = path.join(RAIZ, pastaDe(user.tenant));
+  return anexarDoScript(caminhoBruto, base, user, pastaBruta);
+}
+
+/**
  * Roda um script Python na pasta do usuário, com as ferramentas do nexos como funções.
  * `user` é quem pediu: toda chamada de ferramenta passa por `chamarToolInterna` com ele.
  */

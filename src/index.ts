@@ -21,7 +21,7 @@ import { initMetricas } from "./dashboard";
 import { anexarHubMaquinas, initMaquinas } from "./maquinas";
 import { aquecerMetadadosCliente } from "./cliente_binario";
 import { initMcpAcesso } from "./mcp_acesso";
-import { retomarFilaSubagentes, retomarSubagentesInterrompidos } from "./tarefa";
+import { retomarFilaSubagentes, retomarSubagentesInterrompidos, entregarPendentes } from "./tarefa";
 
 let filho: ChildProcess | null = null;
 let encerrando = false;
@@ -123,6 +123,9 @@ async function main(): Promise<void> {
   anexarHubMaquinas(app.server as unknown as import("node:http").Server); // v3.6: /maquina/ws no MESMO servidor/porta
   await app.listen({ port: CONFIG.port, host: CONFIG.host });
   await retomarFilaSubagentes();
+  /* v3.140 (T094): execução concluída antes do restart mas entrega ainda não publicada —
+     o principal reentrega sobre o retorno durável, sem reexecutar nem duplicar. */
+  await entregarPendentes();
   log(`servindo em http://${CONFIG.host}:${CONFIG.port} (v${CONFIG.versao})`);
   aquecerMetadadosCliente(); // v3.100: o sha256 dos binários é lido em segundo plano no boot (a primeira máquina não paga a leitura de ~250 MB)
 

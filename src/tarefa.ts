@@ -3,7 +3,7 @@
 import { randomUUID } from "node:crypto";
 import type { PoolClient } from "pg";
 import { q, tx } from "./db";
-import { responderChat, gerarTituloAutomatico, reconstruirExecucaoSubagente, linhaEntregaFecho, decidirFechosJuntos, type SegmentoRastro, type RetratoSubagente } from "./provider";
+import { responderChat, gerarTituloAutomatico, reconstruirExecucaoSubagente, redigirEntregaPrincipal, decidirFechosJuntos, type SegmentoRastro, type RetratoSubagente } from "./provider";
 import { tenantFor, type Usuario, log } from "./config";
 import { erro404, erro422 } from "./errors";
 import { mascararTexto, type ChamadaFerramenta } from "./ferramentas";
@@ -45,28 +45,62 @@ export function notificarTarefa(id: string, e: unknown): void {
    morre junto com o processamento; cancelarTarefa aborta, responderChat preserva o parcial. */
 const controles = new Map<string, AbortController>();
 
-/* v3.42 — falas que a pessoa manda ENQUANTO a tarefa roda (steering, o jeito do Hermes).
-   Vivem na memória do processo, presas à tarefa: `provider.ts` drena no topo de cada
-   rodada e injeta como mensagem de usuário, então o modelo ajusta o rumo sem perder o
-   fio. Tarefa que não está rodando não aceita fala (vira 409 na rota). */
-const falasVivas = new Map<string, string[]>();
+/* v3.42 — falas que a pessoa/principal manda ENQUANTO a tarefa roda (steering, o jeito do Hermes).
+   v3.147 (T095): viram registro DURÁVEL em `chat_falas`, não um Map na memória do processo.
+   `estado` separa RECEBIDA (confirmada na entrada, persistida antes de confirmar) de APLICADA
+   (consumida pelo executor): reinício antes do consumo não perde o ajuste; depois do consumo
+   salvo não o aplica duas vezes. O dreno marca aplicada na MESMA transação em que lê — o
+   checkpoint é atômico. Pedido na fila também recebe ajuste (lê quando começar), sem perder a
+   posição. Teto MAX_FALAS conta só as recebidas ainda não consumidas. */
 const MAX_FALAS = 8;
 
-export function enfileirarFala(id: string, texto: string): boolean {
-  if (!controles.has(id)) return false;
+export async function enfileirarFala(id: string, texto: string): Promise<boolean> {
   const t = String(texto ?? "").trim();
   if (!t) return false;
-  const fila = falasVivas.get(id) ?? [];
-  if (fila.length >= MAX_FALAS) return false;
-  fila.push(t.slice(0, 4000));
-  falasVivas.set(id, fila);
-  return true;
+  return tx(async (c) => {
+    const { rows: [task] } = await c.query<{ status: string; tenant: string; conversa_id: string | null }>(
+      `SELECT status, tenant, conversa_id FROM chat_tarefas WHERE id = $1 AND tipo = 'subagente'`,
+      [id],
+    );
+    if (!task || (task.status !== "rodando" && task.status !== "na_fila")) return false;
+    const { rows: [n] } = await c.query<{ n: number }>(
+      `SELECT count(*)::int AS n FROM chat_falas WHERE tarefa_id = $1 AND estado = 'recebida'`,
+      [id],
+    );
+    if (n.n >= MAX_FALAS) return false;
+    await c.query(
+      `INSERT INTO chat_falas (tarefa_id, tenant, conversa_id, texto, estado) VALUES ($1, $2, $3, $4, 'recebida')`,
+      [id, task.tenant, task.conversa_id, t.slice(0, 4000)],
+    );
+    return true;
+  });
 }
 
-export function drenarFalas(id: string): string[] {
-  const fila = falasVivas.get(id) ?? [];
-  falasVivas.delete(id);
-  return fila;
+/** Dreno durável: lê as recebidas na ordem e marca APLICADA na mesma transação (checkpoint de
+ *  consumo). Reinício entre a leitura e o commit não duplica: ou a transação commitou (aplicada,
+ *  não relê) ou não commitou (recebida, relê). Devolve os textos para o laço injetar. */
+export async function drenarFalas(id: string): Promise<string[]> {
+  return tx(async (c) => {
+    const { rows } = await c.query<{ id: string; texto: string }>(
+      `SELECT id, texto FROM chat_falas WHERE tarefa_id = $1 AND estado = 'recebida' ORDER BY id`,
+      [id],
+    );
+    if (!rows.length) return [];
+    await c.query(
+      `UPDATE chat_falas SET estado = 'aplicada', aplicado_em = now() WHERE id = ANY($1::bigint[])`,
+      [rows.map((r) => r.id)],
+    );
+    return rows.map((r) => r.texto);
+  });
+}
+
+/** v3.147 (T095): tarefa que encerrou/cancelou não consome mais fala — as recebidas pendentes
+ *  viram DESCARTADA para não ficarem órfãs nem serem anunciadas como aplicadas depois. */
+export async function descartarFalasPendentes(id: string): Promise<void> {
+  await q(
+    `UPDATE chat_falas SET estado = 'descartada' WHERE tarefa_id = $1 AND estado = 'recebida'`,
+    [id],
+  );
 }
 
 /** v3.18 (T001): parar uma tarefa. A regra de dono é a mesma do reanexar (verTarefa:
@@ -193,6 +227,13 @@ export type Subagente = {
   nome?: string | null;
   /** v3.137: retrato do turno salvo antes do restart — o turno continua de onde parou */
   retrato?: RetratoSubagente | null;
+  /** v3.147 (T096): referências dos arquivos que a pessoa anexou ao pedido — persistidas na
+   *  linha da tarefa para o material sobreviver à fila/reinício (não só no Map do processo). */
+  anexos?: AnexoMeta[];
+  /** v3.147 (T098): VÍNCULO de dependência — id da tarefa desta conversa cujo RESULTADO real
+   *  este pedido precisa usar. NULL/undefined = pedido independente. B não roda antes de A
+   *  terminar; ao rodar, recebe o retorno real de A (sem repetir a pesquisa nem inventar dado). */
+  dependeDe?: string | null;
 };
 type SubagenteSalva = Subagente & { id: string };
 type ConversaSubagente = { tenant: string; conversaId: number | string };
@@ -214,15 +255,16 @@ type DetalhesSubagente = {
 
 export type ExecucaoSubagente = {
   turnoGravado: Promise<boolean>;
-  executar: (sinal: AbortSignal, id: string) => Promise<Pick<ResultadoSubagente, "resposta" | "aviso"> & DetalhesSubagente>;
-  resumir: (resultado: ResultadoSubagente) => Promise<string>;
+  executar: (sinal: AbortSignal, id: string) => Promise<Pick<ResultadoSubagente, "resposta" | "aviso"> & DetalhesSubagente & { duvida?: string }>;
+  /** v3.140 (T094): o executor NÃO redige mais o fecho — devolve o retorno durável e o PRINCIPAL
+   *  redige/publica a entrega (`redigirEntregaPrincipal`). Fica só o flag de resumo na voz. */
   /** v3.116: a conta está com o resumo ligado — o resumo do fecho é guardado em `resumo_voz`
    *  (tela e voz); desligado, o fecho não leva resumo e a voz lê a resposta inteira. */
   resumoNaVoz: boolean;
 };
 
 export type SubagenteCriada = { id: string; criada: boolean; nome: string | null; instrucao?: string } & (
-  { situacao: "rodando" } | { situacao: "na_fila"; posicao: number }
+  { situacao: "rodando" } | { situacao: "na_fila"; posicao: number } | { situacao: "impedida"; motivo: string }
 );
 
 export type ResultadoSubagente = {
@@ -291,6 +333,14 @@ async function reservarProximaSubagente(
      WHERE id = (
        SELECT id FROM chat_tarefas
        WHERE tenant = $1 AND conversa_id = $2 AND tipo = 'subagente' AND status = 'na_fila'
+         AND aguardando = false
+         /* v3.147 (T098): B com vínculo só é executável quando A (depende_de) TERMINOU com
+            sucesso. Enquanto A roda/está na fila, B espera (não bloqueia as independentes).
+            Se A falhar/cancelar, impedirDependentes marca B como impedida — não chega aqui. */
+         AND (depende_de IS NULL OR EXISTS (
+           SELECT 1 FROM chat_tarefas dep
+           WHERE dep.id = chat_tarefas.depende_de AND dep.status = 'terminou'
+         ))
          AND NOT EXISTS (
            SELECT 1 FROM chat_tarefas
            WHERE tenant = $1 AND conversa_id = $2 AND tipo = 'subagente' AND status = 'rodando'
@@ -299,7 +349,8 @@ async function reservarProximaSubagente(
      )
      RETURNING id, tenant, conversa_id AS "conversaId", turno_id AS "turnoId", memoria,
        pergunta AS instrucao, NULLIF(provedor, '') AS provedor, modelo,
-       subagente_operador AS operador, subagente_provedor_operador AS "provedorOperador", nome, retrato`,
+       subagente_operador AS operador, subagente_provedor_operador AS "provedorOperador", nome, retrato,
+       depende_de AS "dependeDe"`,
     [tenant, conversaId],
   );
   if (tarefa) return { ...tarefa, conversaId: Number(tarefa.conversaId) };
@@ -337,15 +388,46 @@ export async function criarSubagente(
         );
       }
     }
-    /* A ordem de criação segue a aquisição do lock, mesmo se o BEGIN esperou. */
+    /* A ordem de criação segue a aquisição do lock, mesmo se o BEGIN esperou.
+       v3.147 (T096): as referências dos arquivos vão na linha — o material acompanha o
+       pedido pela fila e pelo reinício, não só no Map em memória do processo. */
     await c.query(
       `INSERT INTO chat_tarefas (id, tenant, conversa_id, turno_id, memoria, pergunta, provedor, modelo,
-        tipo, status, criado_em, subagente_operador, subagente_provedor_operador, grupo_fecho, nome)
-       VALUES ($1, $2, $3, $4, $5, $6, $7, $8, 'subagente', 'na_fila', clock_timestamp(), $9, $10, $11, $12)`,
+        tipo, status, criado_em, subagente_operador, subagente_provedor_operador, grupo_fecho, nome, anexos, depende_de)
+       VALUES ($1, $2, $3, $4, $5, $6, $7, $8, 'subagente', 'na_fila', clock_timestamp(), $9, $10, $11, $12, $13::jsonb, $14)`,
       [id, tarefa.tenant, tarefa.conversaId, tarefa.turnoId, tarefa.memoria, tarefa.instrucao,
        tarefa.provedor ?? "", tarefa.modelo, tarefa.operador, tarefa.provedorOperador, grupo,
-       tarefa.nome ?? null],
+       tarefa.nome ?? null, JSON.stringify(tarefa.anexos ?? []), tarefa.dependeDe ?? null],
     );
+    /* v3.147 (T098): B nasce vinculada a A que JÁ falhou/cancelou (o principal delegou B depois
+       da falha de A). impedirDependentes roda na falha de A e só pega B que já existia; esta B
+       nova ficaria presa na fila para sempre (o gate nunca promove sem A terminou). Impede já. */
+    if (tarefa.dependeDe) {
+      const { rows: [dep] } = await c.query<{ status: string }>(
+        `SELECT status FROM chat_tarefas WHERE id = $1 AND tenant = $2 AND conversa_id = $3 AND tipo = 'subagente'`,
+        [tarefa.dependeDe, tarefa.tenant, tarefa.conversaId],
+      );
+      if (dep && (dep.status === "falhou" || dep.status === "cancelado")) {
+        const motivo = `Este pedido dependia do resultado da tarefa ${tarefa.dependeDe}, que ${dep.status === "cancelado" ? "foi cancelada" : "falhou"}. ` +
+          `Sem o dado real dela, este pedido ficou impedido e não foi executado.`;
+        const retorno = JSON.stringify({ status: "falhou", resposta: motivo, aviso: motivo, detalhes: null });
+        await c.query(
+          `UPDATE chat_tarefas SET status = 'falhou', aviso = $2, parcial = $2, terminado_em = clock_timestamp(),
+             atualizado_em = now(), retorno = $3::jsonb, entregue = true, retrato = NULL
+           WHERE id = $1 AND tenant = $4 AND conversa_id = $5 AND status = 'na_fila'`,
+          [id, motivo, retorno, tarefa.tenant, tarefa.conversaId],
+        );
+        await c.query(
+          `INSERT INTO chat_mensagens (tenant, conversa_id, turno_id, memoria, papel, texto, tarefa_subagente_id)
+           VALUES ($1, $2, $3, $4, 'assistant', $5, $6)
+           ON CONFLICT (tarefa_subagente_id) WHERE tarefa_subagente_id IS NOT NULL DO NOTHING`,
+          [tarefa.tenant, tarefa.conversaId, tarefa.turnoId, tarefa.memoria, motivo, id],
+        );
+        await c.query(`UPDATE conversas SET atualizado_em = now() WHERE id = $1 AND tenant = $2`, [tarefa.conversaId, tarefa.tenant]);
+        const proxima = await reservarProximaSubagente(c, tarefa);
+        return { proxima, criacao: { id, criada: true, situacao: "impedida", motivo, nome: tarefa.nome ?? null, instrucao: tarefa.instrucao } };
+      }
+    }
     const proxima = await reservarProximaSubagente(c, tarefa);
     if (proxima?.id === id) {
       return { proxima, criacao: { id, criada: true, situacao: "rodando", nome: tarefa.nome ?? null, instrucao: tarefa.instrucao } };
@@ -368,8 +450,10 @@ export async function criarSubagente(
 export async function estadoSubagentes(tenant: string, conversaId: number) {
   const { rows } = await q<{
     id: string; status: "rodando" | "na_fila"; instrucao: string; parcial: string; atualizado_em: Date;
+    aguardando: boolean; duvida: string | null; dependeDe: string | null;
   }>(
-    `SELECT id, status, pergunta AS instrucao, parcial, atualizado_em FROM chat_tarefas
+    `SELECT id, status, pergunta AS instrucao, parcial, atualizado_em, aguardando, duvida,
+       depende_de AS "dependeDe" FROM chat_tarefas
      WHERE tenant = $1 AND conversa_id = $2 AND tipo = 'subagente' AND status IN ('rodando', 'na_fila')
      ORDER BY ordem, id`,
     [tenant, conversaId],
@@ -380,9 +464,15 @@ export async function estadoSubagentes(tenant: string, conversaId: number) {
       id: ativa.id, status: ativa.status, instrucao: trechoSubagente(ativa.instrucao, 280),
       atividade: trechoSubagente(ativa.parcial, 320),
       desde: atividadesSubagente.get(ativa.id)?.desde ?? ativa.atualizado_em,
+      ...(ativa.dependeDe ? { dependeDe: ativa.dependeDe } : {}),
     },
     fila: rows.filter((t) => t.status === "na_fila").map((t, i) => ({
       id: t.id, instrucao: trechoSubagente(t.instrucao, 110), posicao: i + 1,
+      /* v3.147 (T095): tarefa em aguardando parou por dúvida — o principal vê a pergunta e
+         responde com subagente_falar (id desta tarefa) para ela retomar. */
+      ...(t.aguardando ? { aguardando: true, duvida: trechoSubagente(t.duvida ?? "", 320) } : {}),
+      /* v3.147 (T098): vínculo — esta tarefa usa o resultado real da tarefa dependeDe. */
+      ...(t.dependeDe ? { dependeDe: t.dependeDe } : {}),
     })),
   };
 }
@@ -618,11 +708,10 @@ async function encerrarSubagente(
   return resultado;
 }
 
-/** v3.127 (T088): o principal fala com o subagente que está RODANDO — correção, ajuste ou
- *  acréscimo sem cancelar e recomeçar. A fala entra na mesma fila do steering da pessoa
- *  (`falasVivas`, teto MAX_FALAS) e o subagente a lê no topo da próxima rodada; a ferramenta
- *  em curso termina antes. Pedido que ainda está na fila é recusado (D1, opção a): para mudar
- *  o pedido da fila, remova com subagente_remover e delegue de novo. */
+/** v3.127 (T088): o principal fala com o subagente — correção, ajuste ou acréscimo sem cancelar
+ *  e recomeçar. v3.147 (T095): a fala é DURÁVEL (`chat_falas`, recebida ≠ aplicada) e vale para
+ *  tarefa rodando OU na fila (a fila lê quando começar, sem perder a posição). O executor drena
+ *  no topo da próxima rodada; a ferramenta em curso termina antes. Registrada ≠ aplicada. */
 export async function falarSubagente(
   tenant: string,
   conversaId: number,
@@ -648,8 +737,8 @@ export async function falarSubagente(
     : typeof posicao === "number"
       ? { filtro: "AND status = 'na_fila' ORDER BY ordem, id LIMIT 1 OFFSET $3", args: [...escopo, posicao - 1] }
       : { filtro: "AND status = 'rodando'", args: escopo };
-  const { rows: [tarefa] } = await q<{ id: string; status: string }>(
-    `SELECT id, status FROM chat_tarefas
+  const { rows: [tarefa] } = await q<{ id: string; status: string; aguardando: boolean }>(
+    `SELECT id, status, aguardando FROM chat_tarefas
      WHERE tenant = $1 AND conversa_id = $2 AND tipo = 'subagente' ${busca.filtro}`,
     busca.args,
   );
@@ -658,16 +747,33 @@ export async function falarSubagente(
       : posicao !== undefined ? "Não há pedido nessa posição da fila."
       : "Não há tarefa em andamento nesta conversa para receber a fala.");
   }
-  if (tarefa.status === "na_fila") {
-    return recusar(`O pedido ${tarefa.id} ainda está na fila e não começou: a fala só chega na tarefa que está rodando. ` +
-      "Para mudar esse pedido, remova com subagente_remover e delegue de novo.");
-  }
-  if (tarefa.status !== "rodando") return recusar("Essa tarefa já foi encerrada.");
-  if (!enfileirarFala(tarefa.id, texto)) {
-    return recusar(`Não consegui entregar a fala à tarefa ${tarefa.id}: ela não está mais rodando ou já tem ` +
+  /* v3.147 (T095): pedido na FILA também recebe ajuste — fica registrado (recebida) e o executor
+     lê quando começar, sem perder a posição. Só tarefa encerrada recusa. */
+  if (tarefa.status !== "rodando" && tarefa.status !== "na_fila") return recusar("Essa tarefa já foi encerrada.");
+  if (!(await enfileirarFala(tarefa.id, texto))) {
+    return recusar(`Não consegui registrar a fala na tarefa ${tarefa.id}: ela já tem ` +
       `${MAX_FALAS} falas esperando a próxima rodada.`);
   }
-  return { ok: true, texto: `Fala entregue à tarefa ${tarefa.id} — o subagente lê no topo da próxima rodada.` };
+  /* v3.147 (T095): a fala respondeu a dúvida — limpa o aguardando e re-dispara a tarefa. A
+     resposta entra como fala recebida e o executor a consome na retomada, a partir do retrato. */
+  if (tarefa.aguardando) {
+    const proxima = await tx(async (c) => {
+      await travarConversa(c, { tenant, conversaId });
+      const r = await c.query(
+        `UPDATE chat_tarefas SET aguardando = false, duvida = NULL, atualizado_em = now()
+         WHERE id = $1 AND tenant = $2 AND conversa_id = $3 AND aguardando = true`,
+        [tarefa.id, tenant, conversaId],
+      );
+      if (!r.rowCount) return undefined;
+      return reservarProximaSubagente(c, { tenant, conversaId });
+    });
+    dispararSubagente(proxima);
+    return { ok: true, texto: `Esclarecimento registrado na tarefa ${tarefa.id} — ela retoma de onde parou (a resposta entra na próxima rodada). Registrada não quer dizer aplicada: só vale depois que o executor a consumir.` };
+  }
+  const quando = tarefa.status === "na_fila"
+    ? "o executor lê quando o pedido começar (a posição na fila não muda)"
+    : "o executor lê no topo da próxima rodada";
+  return { ok: true, texto: `Fala registrada na tarefa ${tarefa.id} — ${quando}. Registrada não quer dizer aplicada: só vale depois que o executor a consumir.` };
 }
 
 /** v3.137 — RETOMADA no boot: o subagente que estava RODANDO quando o processo morreu (troca
@@ -730,10 +836,9 @@ function dispararSubagente(tarefa?: SubagenteSalva): void {
   void rodarSubagente(tarefa, execucao)
     .catch((e) => {
       log(`subagente ${tarefa.id}: falha ao preparar ou publicar: ${String(e)}`);
-      return fecharSubagente(tarefa, { status: "falhou", resposta: "", aviso: FALHA_PUBLICACAO }, null);
+      return falharTarefa(tarefa, FALHA_PUBLICACAO);
     })
     .finally(() => atividadesSubagente.delete(tarefa.id))
-    .then(dispararSubagente)
     .catch((e) => log(`subagente ${tarefa.id}: falha ao fechar tarefa: ${String(e)}`));
 }
 
@@ -746,6 +851,7 @@ async function rodarSubagente(
   controles.set(id, controle);
   let resultado: ResultadoSubagente;
   let preparada = execucao;
+  let duvidaExecutor: string | undefined;
   try {
     /* A reserva pode ter sido cancelada entre o COMMIT e o disparo. */
     const ativa = await tx(async (c) => {
@@ -762,6 +868,9 @@ async function rodarSubagente(
       resultado = { status: "cancelado", resposta: "", aviso: null };
     } else {
       const resp = await preparada.executar(controle.signal, id);
+      /* v3.147 (T095): o executor pediu esclarecimento — a tarefa pausa (aguardando), não é
+         fecho nem falha. A pergunta volta ao principal, que esclarece com a pessoa. */
+      if (resp.duvida) duvidaExecutor = resp.duvida;
       /* v3.113 (T080): resposta de reserva (turno que terminou sem texto) não é sucesso. */
       resultado = { status: resp.sem_resposta ? "falhou" : "terminou", resposta: resp.resposta, aviso: resp.aviso, detalhes: resp };
     }
@@ -778,29 +887,271 @@ async function rodarSubagente(
   }
   if (preparada && !(await preparada.turnoGravado)) throw new Error("o turno principal não foi gravado");
 
-  const resumo = preparada ? await preparada.resumir(resultado) : "Cancelei a tarefa em andamento.";
-  /* v3.113 (T087): a conversa (e o histórico do principal) recebe a resposta COMPLETA do
-     subagente; o resumo de 1–2 frases fica guardado só para a voz do fone. */
-  const texto = preparada ? textoDoFecho(resultado, resumo) : resumo;
-  return fecharSubagente(tarefa, resultado, texto, preparada?.resumoNaVoz ? mascararTexto(resumo) : null);
+  /* v3.147 (T095): pausa por dúvida — a tarefa volta para a fila em AGUARDANDO (não ocupa a
+     vaga), a pergunta é publicada na conversa e a próxima tarefa roda. A resposta da pessoa
+     chega por falarSubagente, que limpa o aguardando e re-dispara; o retrato retoma do ponto. */
+  if (duvidaExecutor) {
+    const proxima = await pausarPorDuvida(tarefa, duvidaExecutor);
+    dispararSubagente(proxima);
+    return undefined;
+  }
+
+  /* v3.140 (T094) — EXECUÇÃO CONCLUÍDA ≠ ENTREGA PUBLICADA. Fase 1: grava o retorno durável,
+     marca o estado terminal e SOLTA A VAGA — a próxima tarefa começa sem esperar o texto final
+     desta nem o navegador. Fase 2: o PRINCIPAL redige e publica a entrega sobre o retorno. */
+  const proxima = await concluirExecucao(tarefa, resultado, preparada?.resumoNaVoz ?? true);
+  dispararSubagente(proxima);
+  await entregarTarefa(tarefa, resultado, preparada?.resumoNaVoz ?? true);
+  return undefined;
 }
 
-/** v3.113 (T087+T083): texto publicado no fecho — a resposta inteira do subagente (quando
- *  terminou) e, embaixo, a linha factual do que ele entregou (anexos e telas com id).
- *  O corpo passa por mascararTexto (segredo que o modelo escreveu não vai para a conversa);
- *  a linha `[entregou: …]` fica FORA da máscara de propósito: o id do anexo é hexadecimal de
- *  24 caracteres e tem cara de segredo — mascarado, nem o dono nem o principal leem o arquivo. */
-function textoDoFecho(resultado: ResultadoSubagente, resumo: string): string {
-  const entrega = linhaEntregaFecho(resultado.detalhes?.anexos, resultado.detalhes?.telas);
-  const completa = String(resultado.resposta ?? "").trim();
-  /* v3.115 — quando o turno falhou DEPOIS de ferramenta, a conversa recebe o que o subagente
-     já tinha achado (o texto parcial é o mesmo que o principal antigo mostrava) + o resumo do
-     motivo. Antes o fecho escondia o achado e mostrava só a frase de falha. */
-  const achado = resultado.status !== "terminou" && (resultado.detalhes?.ferramentas?.length ?? 0) > 0 ? completa : "";
-  const base = mascararTexto(
-    resultado.status === "terminou" ? (completa || resumo) : achado ? `${achado}\n\n${resumo}` : resumo,
+/** v3.140 (T094) — Fase 1: conclusão da execução. Persiste o retorno COMPLETO do executor
+ *  (estado, resposta, aviso, fatos/fontes, arquivos, telas, erro) antes de anunciar, marca o
+ *  estado terminal e reserva a próxima (solta a vaga). Não redige texto nem publica mensagem. */
+async function concluirExecucao(
+  tarefa: SubagenteSalva,
+  resultado: ResultadoSubagente,
+  resumoNaVoz: boolean,
+): Promise<SubagenteSalva | undefined> {
+  return tx(async (c) => {
+    await travarConversa(c, tarefa);
+    const detalhes = resultado.detalhes;
+    const ferramentas = JSON.stringify(detalhes?.ferramentas ?? []);
+    const retorno = JSON.stringify({
+      status: resultado.status, resposta: resultado.resposta, aviso: resultado.aviso,
+      detalhes: detalhes ?? null, resumoNaVoz,
+    });
+    const r = await c.query(
+      `UPDATE chat_tarefas SET status = $2, parcial = $3, aviso = $4, atualizado_em = now(),
+         terminado_em = clock_timestamp(), ferramentas = $7::jsonb, retorno = $8::jsonb, retrato = NULL
+       WHERE id = $1 AND tenant = $5 AND conversa_id = $6 AND tipo = 'subagente' AND status = 'rodando'`,
+      [tarefa.id, resultado.status, resultado.resposta, resultado.aviso, tarefa.tenant, tarefa.conversaId, ferramentas, retorno],
+    );
+    if (!r.rowCount) return undefined;
+    /* v3.147 (T098): A falhou/cancelou → quem depende do resultado dela fica IMPEDIDO (não roda
+       com dado inexistente). O principal explica por quê numa mensagem factual por dependente. */
+    if (resultado.status !== "terminou") {
+      const motivo = `Este pedido dependia do resultado da tarefa ${tarefa.id}, que ${resultado.status === "cancelado" ? "foi cancelada" : "falhou"}. ` +
+        `Sem o dado real dela, este pedido ficou impedido e não foi executado.`;
+      await impedirDependentes(c, tarefa, motivo);
+    }
+    return reservarProximaSubagente(c, tarefa);
+  });
+}
+
+/** v3.147 (T098): marca as tarefas na fila que dependem desta (que não concluiu com sucesso) como
+ *  impedidas — estado terminal `falhou` com retorno durável e uma mensagem factual do principal
+ *  explicando o porquê. Não inventa dado nem reexecuta A. */
+async function impedirDependentes(
+  c: PoolClient,
+  tarefa: { id: string; tenant: string; conversaId: number | string },
+  motivo: string,
+): Promise<void> {
+  const retorno = JSON.stringify({ status: "falhou", resposta: motivo, aviso: motivo, detalhes: null });
+  const { rows: dependentes } = await c.query<{ id: string; turnoId: string; memoria: string }>(
+    `UPDATE chat_tarefas SET status = 'falhou', aviso = $2, parcial = $2, terminado_em = clock_timestamp(),
+       atualizado_em = now(), retorno = $3::jsonb, entregue = true, retrato = NULL
+     WHERE depende_de = $1 AND tenant = $4 AND conversa_id = $5 AND tipo = 'subagente' AND status = 'na_fila'
+     RETURNING id, turno_id AS "turnoId", memoria`,
+    [tarefa.id, motivo, retorno, tarefa.tenant, tarefa.conversaId],
   );
-  return entrega ? `${base}\n\n${entrega}` : base;
+  for (const dep of dependentes) {
+    await c.query(
+      `INSERT INTO chat_mensagens (tenant, conversa_id, turno_id, memoria, papel, texto, tarefa_subagente_id)
+       VALUES ($1, $2, $3, $4, 'assistant', $5, $6)
+       ON CONFLICT (tarefa_subagente_id) WHERE tarefa_subagente_id IS NOT NULL DO NOTHING`,
+      [tarefa.tenant, tarefa.conversaId, dep.turnoId, dep.memoria, motivo, dep.id],
+    );
+  }
+  if (dependentes.length) {
+    await c.query(`UPDATE conversas SET atualizado_em = now() WHERE id = $1 AND tenant = $2`, [tarefa.conversaId, tarefa.tenant]);
+  }
+}
+
+/** v3.147 (T098): o RESULTADO real de uma tarefa concluída (resposta + fontes + arquivos), para o
+ *  principal encaminhar a B que depende dela. Null se a tarefa não terminou com sucesso. */
+export async function dadoRealDaTarefa(tenant: string, id: string): Promise<string | null> {
+  const { rows: [t] } = await q<{ retorno: { status?: string; resposta?: string; detalhes?: { fontes?: string[] } } | null; anexos: AnexoMeta[] | null }>(
+    `SELECT retorno, anexos FROM chat_tarefas WHERE id = $1 AND tenant = $2 AND tipo = 'subagente'`,
+    [id, tenant],
+  );
+  if (!t?.retorno || t.retorno.status !== "terminou") return null;
+  const partes: string[] = [];
+  if (t.retorno.resposta) partes.push(t.retorno.resposta);
+  const fontes = t.retorno.detalhes?.fontes ?? [];
+  if (fontes.length) partes.push(`Fontes consultadas: ${fontes.join(" | ")}`);
+  const nomes = (t.anexos ?? []).map((a) => a.nome).filter(Boolean);
+  if (nomes.length) partes.push(`Arquivos produzidos: ${nomes.join(", ")}`);
+  return partes.length ? partes.join("\n") : null;
+}
+
+/** v3.147 (T095) — pausa por dúvida: a tarefa volta para a fila em AGUARDANDO (status na_fila,
+ *  aguardando=true, duvida gravada), publica a pergunta na conversa e SOLTA A VAGA (reserva a
+ *  próxima). Não é fecho: `entregue` fica false e o retrato do turno é preservado para retomar.
+ *  A resposta chega por `falarSubagente`, que limpa o aguardando e re-dispara a tarefa. */
+async function pausarPorDuvida(
+  tarefa: SubagenteSalva,
+  duvida: string,
+): Promise<SubagenteSalva | undefined> {
+  return tx(async (c) => {
+    await travarConversa(c, tarefa);
+    const r = await c.query(
+      `UPDATE chat_tarefas SET status = 'na_fila', aguardando = true, duvida = $2,
+         atualizado_em = now(), terminado_em = NULL
+       WHERE id = $1 AND tenant = $3 AND conversa_id = $4 AND tipo = 'subagente' AND status = 'rodando'`,
+      [tarefa.id, duvida, tarefa.tenant, tarefa.conversaId],
+    );
+    if (!r.rowCount) return undefined;
+    const nome = tarefa.nome ? `«${tarefa.nome}»` : "A tarefa";
+    await c.query(
+      `INSERT INTO chat_mensagens (tenant, conversa_id, turno_id, memoria, papel, texto)
+       VALUES ($1, $2, $3, $4, 'assistant', $5)`,
+      [tarefa.tenant, tarefa.conversaId, tarefa.turnoId, tarefa.memoria,
+       `❓ ${nome} precisa de um esclarecimento para continuar:\n\n${duvida}`],
+    );
+    await c.query(`UPDATE conversas SET atualizado_em = now() WHERE id = $1 AND tenant = $2`, [tarefa.conversaId, tarefa.tenant]);
+    return reservarProximaSubagente(c, tarefa);
+  });
+}
+
+/** v3.140 (T094) — Fase 2: a entrega pelo PRINCIPAL. Redige em primeira pessoa sobre o retorno
+ *  durável (cfg do principal, não do executor) e publica a mensagem na conversa, com chave de
+ *  deduplicação por tarefa/grupo. Não segura a fila. Falha do modelo da entrega → o resultado
+ *  fica intacto e sai uma saída factual segura no mesmo canal (ver `redigirEntregaPrincipal`). */
+async function entregarTarefa(
+  tarefa: SubagenteSalva,
+  resultado: ResultadoSubagente,
+  resumoNaVoz: boolean,
+): Promise<void> {
+  const { texto, resumoVoz } = await redigirEntregaPrincipal(tarefa.tenant, tarefa.provedorOperador, {
+    instrucao: tarefa.instrucao, resultado, resumoNaVoz,
+    provedor: tarefa.provedor, modelo: tarefa.modelo,
+  });
+  await tx(async (c) => {
+    await travarConversa(c, tarefa);
+    await publicarEntrega(c, tarefa, resultado, texto, resumoVoz);
+  });
+}
+
+/** v3.140 (T094) — publicação da entrega com deduplicação por tarefa/grupo. O grupo de anúncio
+ *  segura a mensagem até a última tarefa terminar e publica UMA só (o resultado de cada uma);
+ *  cancelamento sai na hora (é recado de gestão, tratado em `registrarFechoSubagente`). */
+async function publicarEntrega(
+  c: PoolClient,
+  tarefa: SubagenteSalva,
+  resultado: ResultadoSubagente,
+  texto: string,
+  resumoVoz: string | null,
+): Promise<void> {
+  const { rows: [atual] } = await c.query<{ entregue: boolean }>(
+    `SELECT entregue FROM chat_tarefas WHERE id = $1 AND tenant = $2`, [tarefa.id, tarefa.tenant],
+  );
+  if (atual?.entregue) return;
+  let detalhes = resultado.detalhes;
+  const r = await c.query<{ grupo: string | null }>(
+    `UPDATE chat_tarefas SET texto_fecho = COALESCE($3, texto_fecho),
+       resumo_voz_fecho = COALESCE($4, resumo_voz_fecho), atualizado_em = now()
+     WHERE id = $1 AND tenant = $2 AND tipo = 'subagente'
+     RETURNING grupo_fecho::text AS grupo`,
+    [tarefa.id, tarefa.tenant, texto, resumoVoz],
+  );
+  const grupo = r.rows[0]?.grupo ?? null;
+  const ehResultado = resultado.status === "terminou" || resultado.status === "falhou";
+  let pubId = tarefa.id;
+  let pubTexto = texto;
+  let pubResumo = resumoVoz;
+  let membros: string[] = [tarefa.id];
+  if (grupo && ehResultado) {
+    const { rows: [aberto] } = await c.query<{ n: number }>(
+      `SELECT count(*)::int AS n FROM chat_tarefas
+       WHERE tenant = $1 AND conversa_id = $2 AND tipo = 'subagente' AND grupo_fecho = $3
+         AND status IN ('rodando', 'na_fila')`,
+      [tarefa.tenant, tarefa.conversaId, grupo],
+    );
+    if (aberto && aberto.n > 0) return;
+    const pendente = await resultadoDoGrupo(c, tarefa, grupo);
+    if (pendente) { pubTexto = pendente.texto; pubId = pendente.id; }
+    pubResumo = null;
+    const { rows: ms } = await c.query<{ id: string }>(
+      `SELECT id FROM chat_tarefas WHERE tenant = $1 AND conversa_id = $2 AND tipo = 'subagente' AND grupo_fecho = $3`,
+      [tarefa.tenant, tarefa.conversaId, grupo],
+    );
+    membros = ms.map((m) => m.id);
+    /* v3.147 (T097): a mensagem do grupo leva os entregáveis de TODAS as tarefas, por ID. */
+    detalhes = await detalhesDoGrupo(c, tarefa, grupo, detalhes);
+  }
+  const ferramentas = JSON.stringify(detalhes?.ferramentas ?? []);
+  const custo = detalhes?.custo ? JSON.stringify({ ...detalhes.custo, ms: detalhes.ms }) : null;
+  const mensagem = await c.query(
+    `INSERT INTO chat_mensagens (
+       tenant, conversa_id, turno_id, memoria, papel, texto, tarefa_subagente_id,
+       rastro, ferramentas, fontes, telas, anexos, raciocinio, custo, provedor, modelo, resumo_voz
+     ) VALUES (
+       $1, $2, $3, $4, 'assistant', $5, $6,
+       $7::jsonb, $8::jsonb, $9::jsonb, $10::jsonb, $11::jsonb, $12, $13::jsonb, $14, $15, $16
+     )
+     ON CONFLICT (tarefa_subagente_id) WHERE tarefa_subagente_id IS NOT NULL DO NOTHING`,
+    [
+      tarefa.tenant, tarefa.conversaId, tarefa.turnoId, tarefa.memoria, pubTexto, pubId,
+      JSON.stringify(detalhes?.rastro ?? []), ferramentas,
+      JSON.stringify(detalhes?.fontes ?? []), JSON.stringify(detalhes?.telas ?? []), JSON.stringify(detalhes?.anexos ?? []),
+      detalhes?.raciocinio || null, custo, detalhes?.provedor ?? null, detalhes?.modelo ?? "",
+      pubResumo || null,
+    ],
+  );
+  if (mensagem.rowCount) {
+    await c.query(`UPDATE conversas SET atualizado_em = now() WHERE id = $1 AND tenant = $2`, [tarefa.conversaId, tarefa.tenant]);
+  }
+  await c.query(`UPDATE chat_tarefas SET entregue = true WHERE id = ANY($1::text[]) AND tenant = $2`, [membros, tarefa.tenant]);
+}
+
+/** v3.140 (T094) — falha ao preparar/executar: conclui a execução como falha (retorno durável),
+ *  solta a vaga e publica a saída factual segura pelo principal. O resultado não some. */
+async function falharTarefa(tarefa: SubagenteSalva, aviso: string): Promise<void> {
+  const resultado: ResultadoSubagente = { status: "falhou", resposta: "", aviso };
+  const proxima = await concluirExecucao(tarefa, resultado, true);
+  dispararSubagente(proxima);
+  await entregarTarefa(tarefa, resultado, true);
+}
+
+/** v3.140 (T094) — REENTREGA no boot: a execução concluiu (retorno durável gravado) mas o
+ *  processo morreu antes de o principal publicar a entrega. Reprocessa só a ENTREGA — não
+ *  reexecuta a tarefa. A chave `entregue` + o ON CONFLICT da mensagem garantem que não duplica.
+ *  Chamada depois de `retomarFilaSubagentes`, com o servidor já no ar. */
+export async function entregarPendentes(): Promise<number> {
+  const { rows } = await q<{
+    id: string; tenant: string; conversaId: string; turnoId: string; memoria: string;
+    instrucao: string; provedor: string | null; modelo: string; operador: boolean; provedorOperador: boolean;
+    retorno: { status: ResultadoSubagente["status"]; resposta: string; aviso: string | null; detalhes: DetalhesSubagente | null; resumoNaVoz?: boolean };
+  }>(
+    `SELECT id, tenant, conversa_id AS "conversaId", turno_id AS "turnoId", memoria,
+       pergunta AS instrucao, NULLIF(provedor, '') AS provedor, modelo,
+       subagente_operador AS operador, subagente_provedor_operador AS "provedorOperador", retorno
+     FROM chat_tarefas
+     WHERE tipo = 'subagente' AND status IN ('terminou', 'falhou', 'cancelado')
+       AND retorno IS NOT NULL AND entregue = false AND conversa_id IS NOT NULL
+     ORDER BY terminado_em, id`,
+  );
+  let n = 0;
+  for (const r of rows) {
+    const tarefa: SubagenteSalva = {
+      id: r.id, tenant: r.tenant, conversaId: Number(r.conversaId), turnoId: r.turnoId, memoria: r.memoria,
+      instrucao: r.instrucao, provedor: r.provedor, modelo: r.modelo,
+      operador: r.operador, provedorOperador: r.provedorOperador,
+    };
+    const resultado: ResultadoSubagente = {
+      status: r.retorno.status, resposta: r.retorno.resposta ?? "", aviso: r.retorno.aviso ?? null,
+      detalhes: r.retorno.detalhes ?? undefined,
+    };
+    try {
+      await entregarTarefa(tarefa, resultado, r.retorno.resumoNaVoz ?? true);
+      n++;
+    } catch (e) {
+      log(`entrega pendente ${r.id} falhou: ${String(e)}`);
+    }
+  }
+  if (n) log(`entrega: ${n} tarefa(s) reentregue(s) pelo principal após reinício`);
+  return n;
 }
 
 /** v3.129.0 — o texto de UM fecho para o grupo do anúncio: uma tarefa só devolve o texto
@@ -812,18 +1163,41 @@ function textoDoGrupo(membros: { nome: string | null; texto: string }[]): string
     .join("\n\n---\n\n");
 }
 
-async function fecharSubagente(
-  tarefa: SubagenteSalva,
-  resultado: ResultadoSubagente,
-  texto: string | null,
-  resumoVoz: string | null = null,
-): Promise<SubagenteSalva | undefined> {
-  return tx(async (c) => {
-    await travarConversa(c, tarefa);
-    if (await registrarFechoSubagente(c, tarefa, "rodando", resultado, texto, resumoVoz)) {
-      return reservarProximaSubagente(c, tarefa);
-    }
-  });
+/** v3.147 (T097) — a entrega conjunta reúne os ENTREGÁVEIS de todas as tarefas do grupo, não só
+ *  os da que fechou por último. Lê o `retorno.detalhes` durável de cada membro (gravado antes de
+ *  publicar) e agrega anexos/telas por ID e fontes por valor: dois arquivos homônimos de IDs
+ *  diferentes sobrevivem ambos; o mesmo ID não duplica. Rastro/ferramentas concatenam na ordem
+ *  da fila; raciocínio/custo/provedor/modelo ficam os da última (o fecho é dela). Falhar ou
+ *  cancelar uma tarefa não apaga o que as demais entregaram — o membro sem retorno é ignorado. */
+async function detalhesDoGrupo(
+  c: PoolClient,
+  tarefa: ConversaSubagente,
+  grupo: string,
+  fallback: DetalhesSubagente | undefined,
+): Promise<DetalhesSubagente | undefined> {
+  const { rows } = await c.query<{ detalhes: DetalhesSubagente | null }>(
+    `SELECT retorno->'detalhes' AS detalhes FROM chat_tarefas
+     WHERE tenant = $1 AND conversa_id = $2 AND tipo = 'subagente' AND grupo_fecho = $3
+       AND status IN ('terminou', 'falhou') AND retorno IS NOT NULL
+     ORDER BY ordem, id`,
+    [tarefa.tenant, tarefa.conversaId, grupo],
+  );
+  const todos = rows.map((r) => r.detalhes).filter((d): d is DetalhesSubagente => Boolean(d));
+  if (!todos.length) return fallback;
+  const anexos = new Map<string, AnexoMeta>();
+  const telas = new Map<string, Tela>();
+  const fontes = new Set<string>();
+  const rastro: SegmentoRastro[] = [];
+  const ferramentas: ChamadaFerramenta[] = [];
+  for (const d of todos) {
+    for (const a of d.anexos ?? []) if (a?.id && !anexos.has(a.id)) anexos.set(a.id, a);
+    for (const t of d.telas ?? []) if (t?.id && !telas.has(t.id)) telas.set(t.id, t);
+    for (const f of d.fontes ?? []) if (f) fontes.add(f);
+    rastro.push(...(d.rastro ?? []));
+    ferramentas.push(...(d.ferramentas ?? []));
+  }
+  const ultimo = todos[todos.length - 1];
+  return { ...ultimo, anexos: [...anexos.values()], telas: [...telas.values()], fontes: [...fontes], rastro, ferramentas };
 }
 
 async function registrarFechoSubagente(
@@ -834,18 +1208,27 @@ async function registrarFechoSubagente(
   texto: string | null,
   resumoVoz: string | null = null,
 ): Promise<boolean> {
-  const detalhes = resultado.detalhes;
-  const ferramentas = JSON.stringify(detalhes?.ferramentas ?? []);
+  let detalhes = resultado.detalhes;
+  let ferramentas = JSON.stringify(detalhes?.ferramentas ?? []);
+  const retorno = JSON.stringify({
+    status: resultado.status, resposta: resultado.resposta, aviso: resultado.aviso, detalhes: detalhes ?? null,
+  });
   const r = await c.query<{ grupo: string | null }>(
     `UPDATE chat_tarefas SET status = $2, parcial = $3, aviso = $4, atualizado_em = now(),
        terminado_em = clock_timestamp(), ferramentas = $8::jsonb,
        texto_fecho = COALESCE($9, texto_fecho), resumo_voz_fecho = COALESCE($10, resumo_voz_fecho),
-       retrato = NULL
+       retorno = $11::jsonb, entregue = true, retrato = NULL
      WHERE id = $1 AND tenant = $5 AND conversa_id = $6 AND tipo = 'subagente' AND status = $7
      RETURNING grupo_fecho::text AS grupo`,
-    [tarefa.id, resultado.status, resultado.resposta, resultado.aviso, tarefa.tenant, tarefa.conversaId, estadoAnterior, ferramentas, texto, resumoVoz],
+    [tarefa.id, resultado.status, resultado.resposta, resultado.aviso, tarefa.tenant, tarefa.conversaId, estadoAnterior, ferramentas, texto, resumoVoz, retorno],
   );
   if (!r.rowCount) return false;
+  /* v3.147 (T098): cancelamento/remoção de A impede quem depende do resultado dela. */
+  if (resultado.status !== "terminou") {
+    const motivo = `Este pedido dependia do resultado da tarefa ${tarefa.id}, que foi cancelada/removida. ` +
+      `Sem o dado real dela, este pedido ficou impedido e não foi executado.`;
+    await impedirDependentes(c, tarefa, motivo);
+  }
   if (texto !== null) {
     /* v3.129.0 — grupo do anúncio no TEXTO: as tarefas do mesmo `grupo_fecho` seguram a
        mensagem até a última terminar e então sai UMA só, com o resultado de cada uma.
@@ -864,6 +1247,9 @@ async function registrarFechoSubagente(
       const pendente = await resultadoDoGrupo(c, tarefa, grupo);
       if (pendente) { texto = pendente.texto; tarefa = { ...tarefa, id: pendente.id }; }
       resumoVoz = null;
+      /* v3.147 (T097): o fecho do grupo leva os entregáveis de todas as tarefas, por ID. */
+      detalhes = await detalhesDoGrupo(c, tarefa, grupo, detalhes);
+      ferramentas = JSON.stringify(detalhes?.ferramentas ?? []);
     }
     /* v3.109 — o fecho leva os detalhes da execução para o histórico.
        v3.113 (T087) — o texto é a resposta completa; o resumo curto (voz) vai em `resumo_voz`. */
@@ -893,14 +1279,30 @@ async function registrarFechoSubagente(
     if (grupo && !ehResultado) {
       const pendente = await resultadoDoGrupo(c, tarefa, grupo);
       if (pendente) {
+        /* v3.147 (T097): cancelar a última aberta não apaga o que as demais entregaram —
+           a mensagem liberada leva os anexos/telas/fontes agregados por ID das que terminaram. */
+        const detGrupo = await detalhesDoGrupo(c, tarefa, grupo, undefined);
         await c.query(
           `INSERT INTO chat_mensagens (
-             tenant, conversa_id, turno_id, memoria, papel, texto, tarefa_subagente_id
-           ) VALUES ($1, $2, $3, $4, 'assistant', $5, $6)
+             tenant, conversa_id, turno_id, memoria, papel, texto, tarefa_subagente_id,
+             rastro, ferramentas, fontes, telas, anexos, raciocinio
+           ) VALUES ($1, $2, $3, $4, 'assistant', $5, $6, $7::jsonb, $8::jsonb, $9::jsonb, $10::jsonb, $11::jsonb, $12)
            ON CONFLICT (tarefa_subagente_id) WHERE tarefa_subagente_id IS NOT NULL DO NOTHING`,
-          [tarefa.tenant, tarefa.conversaId, tarefa.turnoId, tarefa.memoria, pendente.texto, pendente.id],
+          [
+            tarefa.tenant, tarefa.conversaId, tarefa.turnoId, tarefa.memoria, pendente.texto, pendente.id,
+            JSON.stringify(detGrupo?.rastro ?? []), JSON.stringify(detGrupo?.ferramentas ?? []),
+            JSON.stringify(detGrupo?.fontes ?? []), JSON.stringify(detGrupo?.telas ?? []), JSON.stringify(detGrupo?.anexos ?? []),
+            detGrupo?.raciocinio || null,
+          ],
         );
         await c.query(`UPDATE conversas SET atualizado_em = now() WHERE id = $1 AND tenant = $2`, [tarefa.conversaId, tarefa.tenant]);
+        /* v3.140 (T094): os resultados segurados do grupo foram publicados — marca os membros
+           como entregues para o boot não reprocessar nem duplicar. */
+        await c.query(
+          `UPDATE chat_tarefas SET entregue = true
+           WHERE tenant = $1 AND conversa_id = $2 AND tipo = 'subagente' AND grupo_fecho = $3`,
+          [tarefa.tenant, tarefa.conversaId, grupo],
+        );
       }
     }
   }
@@ -984,9 +1386,15 @@ export async function consultarFechoVoz(
      LIMIT 12`,
     [opts.conversaId, tenant, opts.depoisDe],
   );
-  const ehFinal = (status: string) => status === "terminou" || status === "falhou" || status === "cancelado";
-  const pendentes = rows.filter((r) => !ehFinal(r.status));
-  const feitos = rows.filter((r) => ehFinal(r.status));
+  /* v3.140 (T094): execução concluída ≠ entrega publicada. Tarefa terminal cujo texto o principal
+     ainda não publicou (Fase 2 em curso) NÃO é fecho pronto — segue aguardando. Senão o cursor de
+     voz pegaria a janela entre concluir e publicar e entregaria "erro" com texto vazio. O texto
+     publicado (texto_fecho/mensagem) é o sinal de que a entrega existe, não só o estado terminal;
+     no grupo, cada membro recebe texto_fecho mesmo enquanto o anúncio espera os demais. */
+  const ehFinal = (r: { status: string; texto: string | null }) =>
+    (r.status === "terminou" || r.status === "falhou" || r.status === "cancelado") && r.texto !== null;
+  const pendentes = rows.filter((r) => !ehFinal(r));
+  const feitos = rows.filter((r) => ehFinal(r));
   /* v3.122.1: todas as tarefas de voz ainda abertas nesta conversa (rodando ou na fila),
      fora da janela do cursor. O cliente usa esta lista para soltar id fantasma: tarefa
      local que o servidor já não tem (linha terminada limpa no boot, aba restaurada) cujo
@@ -1100,6 +1508,18 @@ export async function verTarefa(u: Usuario, id: string, tenantArg?: string | nul
   return r.rows[0] ?? null;
 }
 
+/** v3.147 (T095): localiza um SUBAGENTE pelo id no tenant — a rota de fala usa para
+ *  responder a dúvida (ou ajustar) quando o id não é o do turno principal. Devolve o
+ *  conversa_id para escopar `falarSubagente`; null se não existe ou é de outro tenant. */
+export async function verSubagentePorId(tenant: string, id: string): Promise<{ id: string; conversa_id: number } | null> {
+  const { rows } = await q<{ id: string; conversa_id: number }>(
+    `SELECT id, conversa_id FROM chat_tarefas
+     WHERE id = $1 AND tenant = $2 AND tipo = 'subagente'`,
+    [id, tenant],
+  );
+  return rows[0] ?? null;
+}
+
 /** Executa a tarefa: upsert de parcial a cada delta; responderChat já grava
  *  chat_mensagens no fim (provider.ts:750) — aqui só fechamos a tarefa.
  *  `tenant: t.tenant` (o da linha): operador criou para outro tenant → o arg é
@@ -1197,6 +1617,7 @@ export async function rodarTarefa(id: string, u: Usuario): Promise<void> {
     notificarTarefa(id, { tipo: "erro", detalhe: String((e as Error).message ?? "a tarefa falhou") });
   } finally {
     controles.delete(id);
-    falasVivas.delete(id);
+    /* v3.147 (T095): tarefa encerrada não consome mais fala — descarta as recebidas pendentes. */
+    void descartarFalasPendentes(id).catch(() => {});
   }
 }

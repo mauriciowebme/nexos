@@ -166,8 +166,9 @@ const roteiroDelegacao = String.raw`
   const pergunta = String(mensagens.filter(m => m.role === 'user').at(-1)?.content || '');
   const fecho = String(mensagens[0]?.content || '').startsWith('Dê o fecho para ser falado em voz alta')
     ? JSON.parse(pergunta) : null;
-  const delegar = (instrucao = pergunta) => ({id:'delegacao',type:'function',
-    function:{name:'delegar',arguments:JSON.stringify({instrucao})}});
+  // Desde a v3.139.2 o nome vem do modelo e é obrigatório para criar a tarefa.
+  const delegar = (instrucao = pergunta, nome = 'Executar pedido do teste') => ({id:'delegacao',type:'function',
+    function:{name:'delegar',arguments:JSON.stringify({instrucao,nome})}});
   /* v3.128.0 — rodada do fecho da delegação: a última mensagem do usuário é a instrução com o
      estado real da tarefa. O falso responde com a frase do estado que ela traz. */
   const pedidoDeFecho = /^A tarefa [0-9a-f-]{36}/.test(pergunta);
@@ -681,7 +682,7 @@ test("nexos v2 — suíte completa", async (t) => {
     f.fechar("v1.8");
   });
 
-  await bloco(t, "MCP: JSON-RPC stateless com as 70 tools", async () => {
+  await bloco(t, "MCP: JSON-RPC stateless com as 71 tools", async () => {
     const f = fiscal();
     const rpc = (id: unknown, method: string, params?: unknown, key: string | null = TESTKEY) =>
       call("POST", "/mcp", {
@@ -707,6 +708,8 @@ test("nexos v2 — suíte completa", async (t) => {
     const nomes = (r.json?.result?.tools ?? []).map((x: any) => x.name).sort();
     const ESPERADAS = [
       "analisar_imagem",
+      /* v3.147 (T101): o agente entrega arquivo na conversa (pasta de trabalho ou anexo que já existe) */
+      "anexar_ao_chat",
       "apagar_usuario",
       "archive_doc",
       "chat",
@@ -767,7 +770,7 @@ test("nexos v2 — suíte completa", async (t) => {
     /* v3.36 — a lista passou a dizer a verdade da CONTA: as 5 de operador saem para o comum */
     const SO_OPERADOR_336 = ["listar_usuarios", "criar_usuario", "apagar_usuario", "esquecimento", "gerir_mcp"];
     const ESPERADAS_COMUM = ESPERADAS.filter((n) => !SO_OPERADOR_336.includes(n)).sort();
-    f.check("tools/list da conta comum traz as 64", JSON.stringify(nomes) === JSON.stringify(ESPERADAS_COMUM), `${nomes.length}: ${nomes.filter((n: string) => !ESPERADAS_COMUM.includes(n)).join(", ")}`);
+    f.check("tools/list da conta comum traz as 65", JSON.stringify(nomes) === JSON.stringify(ESPERADAS_COMUM), `${nomes.length}: ${nomes.filter((n: string) => !ESPERADAS_COMUM.includes(n)).join(", ")}`);
 
     r = await rpc(5, "tools/call", { name: "health" }, null);
     f.check("tools/call sem Bearer -> 401", r.status === 401 && "error" in (r.json ?? {}), r.texto.slice(0, 150));
@@ -963,12 +966,12 @@ test("nexos v2 — suíte completa", async (t) => {
     r = await call("PATCH", "/config/mcp/usuarios", { key: OPKEY, corpo: { ativo: false } });
     f.check("operador desliga o MCP das contas", r.status === 200 && r.json?.usuarios_habilitado === false, r.texto.slice(0, 160));
     f.check("com o MCP desligado a conta comum não vê ferramenta nenhuma", (await lista(TESTKEY)).length === 0, (await lista(TESTKEY)).length);
-    f.check("o operador continua entrando (para poder reverter)", (await lista(OPKEY)).length === 70, (await lista(OPKEY)).length);
+    f.check("o operador continua entrando (para poder reverter)", (await lista(OPKEY)).length === 71, (await lista(OPKEY)).length);
     r = await call("POST", "/mcp", { key: TESTKEY, corpo: { jsonrpc: "2.0", id: 8, method: "tools/call", params: { name: "health", arguments: {} } } });
     f.check("chamada da conta comum com MCP desligado: 403 com o motivo", r.status === 403 && /desligado/.test(r.texto), r.texto.slice(0, 160));
 
     r = await call("PATCH", "/config/mcp/usuarios", { key: OPKEY, corpo: { ativo: true } });
-    f.check("religado, a conta comum volta a ver as 64", r.status === 200 && (await lista(TESTKEY)).length === 64, (await lista(TESTKEY)).length);
+    f.check("religado, a conta comum volta a ver as 65", r.status === 200 && (await lista(TESTKEY)).length === 65, (await lista(TESTKEY)).length);
     r = await call("GET", "/config/mcp", { key: OPKEY });
     f.check("a config do admin mostra o interruptor", r.json?.usuarios_habilitado === true, JSON.stringify(r.json).slice(0, 120));
 
@@ -2596,9 +2599,8 @@ test("nexos v2 — suíte completa", async (t) => {
     f.check("usuário comum não grava o padrão global", r.status === 403, r.status);
 
     /* ---------------------------------------------- limpeza (não contamina os blocos seguintes) */
-    /* a linha do usuario comum tambem: ela ficou completa durante os testes de escopo e passaria a
-       ter prioridade sobre o padrao nos blocos que rodam depois deste (v3.4: limpeza pela mão do operador) */
-    await call("PUT", "/config/provider", { key: OPKEY, corpo: { ...semGlobal, tenant: "teste", base_url: "http://127.0.0.1:1/v1", modelo: "", ativo: false } });
+    /* A conta `teste` só fez tentativas recusadas. Não grave nela na limpeza: isso
+       substituiria o limite de rodadas da conta por 1 e afetaria os próximos blocos. */
     await call("PUT", "/config/provider", { key: OPKEY, corpo: { ...semGlobal, tenant: CLI, system_prompt: "", ativo: false, contexto_tokens: 4000 } });
     await call("PUT", "/config/provider", { key: OPKEY, corpo: { ...base, system_prompt: "", memoria_turnos: 12, verbatim_turnos: 4, reserva_tokens: 1024, contexto_tokens: 0, ativo: false } });
     await call("DELETE", `/chat?memoria=${GAV}`, { key: OPKEY });
@@ -2770,7 +2772,7 @@ test("nexos v2 — suíte completa", async (t) => {
       "const s=http.createServer((req,res)=>{let b='';req.on('data',c=>b+=c);req.on('end',()=>{",
       "let j={};try{j=JSON.parse(b||'{}');}catch(e){}",
       roteiroDelegacao,
-      "const comFerramenta=mensagens.some(x=>x.role==='tool');",
+      "const comFerramenta=mensagens.some(resultadoDaExecucao);",
       "if(fecho)return responder(fecho.resultado);",
       "if(pedidoDeFecho)return responder(ackDoFecho());",
       "const sse=(pecas,fim)=>{res.setHeader('content-type','text/event-stream');let k=0;",
@@ -2783,6 +2785,8 @@ test("nexos v2 — suíte completa", async (t) => {
       "res.write('data: [DONE]\\n\\n');res.end();});",
       "return;}",
       "if(principal)return responder('',[delegar()]);",
+      "const descoberta=descobrirSeFaltar(nomesTools,'search','search documentos');",
+      "if(descoberta)return responder('',[descoberta]);",
       "res.setHeader('content-type','application/json');",
       "if(comFerramenta)return res.end(JSON.stringify({choices:[{message:{role:'assistant',content:'A nota 5512 da Beta soma R$ 9.876,54 com vencimento em 05/12/2026 [tarefa].'}}]}));",
       "res.end(JSON.stringify({choices:[{message:{role:'assistant',content:'',tool_calls:[{id:'f1',type:'function',function:{name:'search',arguments:JSON.stringify({query:'nota fiscal',k:3})}}]}}]}));",
@@ -2840,7 +2844,8 @@ test("nexos v2 — suíte completa", async (t) => {
     const fecho = await lerFecho(TESTKEY, turno.json ?? {});
     f.check("parcial da tarefa de chat confirma a delegação; fecho entrega o valor",
       parcial === ACK_RODANDO && /9\.876,54/.test(fecho.texto ?? "") && !/Thinking:/.test(fecho.texto) &&
-      fecho.ferramentas?.[0]?.nome === "search" && fecho.ferramentas[0].ok === true, { parcial, fecho: fecho.texto });
+      fecho.ferramentas?.some((x: any) => x.nome === "search" && x.ok === true),
+      { parcial, fecho: fecho.texto, ferramentas: fecho.ferramentas });
 
     console.log("-- SSE reanexável (Task 4): abre, lê o replay, ABORTA no meio, reanexa do zero");
     const rt = await call("POST", "/chat/tarefa", { key: TESTKEY, corpo: { pergunta: "reanexa por favor", memoria: GAV, conversa_id: 0 } });
@@ -3926,7 +3931,7 @@ await bloco(t, "v3.6: máquinas por usuário — hub WS, pareamento, run, escopo
       "http.createServer((req,res)=>{let b='';req.on('data',c=>b+=c);req.on('end',()=>{",
       "let j={};try{j=JSON.parse(b||'{}');}catch(e){}",
       roteiroDelegacao,
-      "const m=mensagens;const comTool=m.some(x=>x.role==='tool');",
+      "const m=mensagens;const comTool=m.some(resultadoDaExecucao);",
       "if(fecho)return responder(fecho.resultado);",
       "if(pedidoDeFecho)return responder(ackDoFecho());",
       "if(j.stream){res.setHeader('content-type','text/event-stream');const base=['A ','nota ','5512 ','da ','Beta ','somou ','R$9.876,54 ','e ','fechou ','o ','teste ','parar. '];const longo=(j.messages||[]).some(x=>String(x.content||'').includes('devagar-lento'));const pecas=longo?base.concat(Array.from({length:200},()=>'devagar ')):base;let k=0;",
@@ -3934,6 +3939,8 @@ await bloco(t, "v3.6: máquinas por usuário — hub WS, pareamento, run, escopo
       "res.setHeader('content-type','application/json');",
       "if(JSON.stringify(m).includes('apenas o titulo'))return res.end(JSON.stringify({choices:[{message:{role:'assistant',content:'conta da nota 5512'}}]}));",
       "if(principal)return pergunta.startsWith('quanto é a nota 5512')?responder('',[delegar()]):responder('A nota 5512 da Beta soma R$ 9.876,54.');",
+      "const descoberta=descobrirSeFaltar(nomesTools,'search','search documentos');",
+      "if(descoberta)return responder('',[descoberta]);",
       "if(!comTool)return res.end(JSON.stringify({choices:[{message:{role:'assistant',content:'',tool_calls:[{id:'f1',type:'function',function:{name:'search',arguments:JSON.stringify({query:'nota 5512',k:3,min_score:0,memoria:'suite-v318'})}}]}}]}));",
       "res.end(JSON.stringify({choices:[{message:{role:'assistant',content:'A nota 5512 da Beta soma R$ 9.876,54 [tarefa 18].'}}]}));",
       "});}).listen(" + PORTF + ",'127.0.0.1');setTimeout(()=>process.exit(0),240000);",
@@ -3981,9 +3988,10 @@ await bloco(t, "v3.6: máquinas por usuário — hub WS, pareamento, run, escopo
     console.log("-- POST /chat (sync): fontes reais + custo na resposta");
     const rs = await call("POST", "/chat", { key: TESTKEY, corpo: { pergunta: "quanto é a nota 5512 da Beta?", memoria: GAV, conversa_id: 0 } });
     const fecho = await lerFecho(TESTKEY, rs.json ?? {});
-    f.check("resposta chegou com ferramentas", rs.status === 200 && String(fecho.texto ?? "").includes("9.876,54") && fecho.ferramentas?.[0]?.ok === true, rs.texto.slice(0, 160));
+    f.check("resposta chegou com a busca de documentos executada", rs.status === 200 && String(fecho.texto ?? "").includes("9.876,54") &&
+      fecho.ferramentas?.some((x: any) => x.nome === "search" && x.ok === true), fecho.ferramentas ?? rs.texto.slice(0, 160));
     f.check("T004 fontes: search devolveu o doc e a resposta anotou a fonte", Array.isArray(fecho.fontes) && fecho.fontes.includes("suite18-doc"), JSON.stringify(fecho.fontes ?? null));
-    f.check("T018 custo: tok_out medido (número)", typeof fecho.custo?.tok_out === "number" && fecho.custo.tok_out > 0, JSON.stringify(fecho.custo ?? null));
+    f.check("T018 custo: estimativa de tokens de saída registrada", typeof fecho.custo?.tok_out === "number" && fecho.custo.tok_out > 0, JSON.stringify(fecho.custo ?? null));
     f.check("T004 coluna fontes deixou de ser morta no banco", psql(`SELECT fontes::text FROM chat_mensagens WHERE memoria='${GAV}' AND papel='assistant' ORDER BY id DESC LIMIT 1`).includes("suite18-doc"), "psql fontes");
 
     console.log("-- T001: criar tarefa, parar no meio, parcial preservado");
@@ -4312,8 +4320,10 @@ await bloco(t, "v3.6: máquinas por usuário — hub WS, pareamento, run, escopo
       "if(fecho)return responder(fecho.resultado+(fecho.aviso?' | '+fecho.aviso:''));",
       "if(pedidoDeFecho)return responder(ackDoFecho());",
       "if(principal)return responder('',[delegar()]);",
+      "const descoberta=descobrirSeFaltar(nomesTools,'mostrar_tela');",
+      "if(descoberta)return responder('',[descoberta]);",
       "let out;",
-      "if(!mensagens.some(m=>m.role==='tool')){const calls=[1,2,3,4].map(i=>({id:'c'+i,type:'function',function:{name:'mostrar_tela',arguments:JSON.stringify({titulo:'Tela '+i,html:'<h2>tela '+i+'</h2><button id=\"b'+i+'\">ok</button>'})}}));",
+      "if(!mensagens.some(resultadoDaExecucao)){const calls=[1,2,3,4].map(i=>({id:'c'+i,type:'function',function:{name:'mostrar_tela',arguments:JSON.stringify({titulo:'Tela '+i,html:'<h2>tela '+i+'</h2><button id=\"b'+i+'\">ok</button>'})}}));",
       "out={choices:[{message:{role:'assistant',content:'',tool_calls:calls}}]};}",
       "else out={choices:[{message:{role:'assistant',content:'PRONTO-V323'}}]};",
       "res.end(JSON.stringify(out));",
@@ -4336,7 +4346,7 @@ await bloco(t, "v3.6: máquinas por usuário — hub WS, pareamento, run, escopo
     const telas: any[] = fecho.telas ?? [];
     f.check("teto do turno: 3 telas exibidas das 4 geradas", telas.length === 3, `${telas.length} telas`);
     f.check("quem ficou de fora é DITO (aviso), não engolido", /PRONTO-V323 \| .*3/.test(resumoTelas), String(resumoTelas || "sem fecho").slice(0, 140));
-    f.check("cada tela chega com id, título e HTML de página inteira", telas.every((x) => x.id && x.titulo && /^<!doctype html>/i.test(String(x.html))), JSON.stringify(telas.map((x) => x.titulo)));
+    f.check("cada tela chega com id, título e HTML de página inteira", telas.length === 3 && telas.every((x) => x.id && x.titulo && /^<!doctype html>/i.test(String(x.html))), JSON.stringify(telas.map((x) => x.titulo)));
     f.check("as telas exibidas são as três primeiras, na ordem", telas.map((x) => x.titulo).join(",") === "Tela 1,Tela 2,Tela 3", telas.map((x) => x.titulo).join(","));
 
     r = await call("GET", `/chat?memoria=${GAV}`, { key: TESTKEY });
@@ -4376,12 +4386,14 @@ await bloco(t, "v3.6: máquinas por usuário — hub WS, pareamento, run, escopo
       roteiroDelegacao,
       "if(fecho)return responder(fecho.resultado);",
       "if(pedidoDeFecho)return responder(ackDoFecho());",
-      "if(!principal){if(mensagens.some(m=>m.role==='tool'))return responder('PRONTO-V324');",
+      "if(!principal){const descoberta=descobrirSeFaltar(nomesTools,'mostrar_tela');",
+      "if(descoberta)return responder('',[descoberta]);",
+      "if(mensagens.some(resultadoDaExecucao))return responder('PRONTO-V324');",
       "return responder('',[{id:'tela',type:'function',function:{name:'mostrar_tela',arguments:pergunta}}]);}",
       "res.setHeader('content-type','text/event-stream');",
       "const envia=(o)=>res.write('data: '+JSON.stringify(o)+'\\n\\n');",
       "envia({choices:[{delta:{tool_calls:[{index:0,id:'c1',type:'function',function:{name:'delegar',arguments:''}}]}}]});",
-      "const args=delegar(instrucao).function.arguments;const passo=Math.ceil(args.length/7);",
+      "const args=delegar(instrucao,'Gerar tela com botão').function.arguments;const passo=Math.ceil(args.length/7);",
       "for(let i=0;i<args.length;i+=passo)envia({choices:[{delta:{tool_calls:[{index:0,function:{arguments:args.slice(i,i+passo)}}]}}]});",
       "envia({choices:[{delta:{},finish_reason:'tool_calls'}]});",
       "res.write('data: [DONE]\\n\\n');res.end();",
@@ -4413,8 +4425,11 @@ await bloco(t, "v3.6: máquinas por usuário — hub WS, pareamento, run, escopo
     const [card] = fecho.telas ?? [];
     f.check("argumentos fragmentados formam uma única delegação válida",
       fim.ferramentas?.length === 1 && fim.ferramentas[0].nome === "delegar" &&
-      fim.ferramentas[0].ok === true && UUID.test(fim.tarefa_id ?? ""), tipos);
-    f.check("HTML reconstituído no card preserva quebras, aspas e acentos", String(card?.html ?? "").includes(HTML_ALVO),
+      // O evento expõe uma prévia; o card abaixo prova que o HTML integral foi executado.
+      fim.ferramentas[0].ok === true && fim.ferramentas[0].args?.instrucao === ARGS.slice(0, 120) + "…" &&
+      fim.ferramentas[0].args?.nome === "Gerar tela com botão" && UUID.test(fim.tarefa_id ?? ""), fim.ferramentas ?? tipos);
+    f.check("HTML reconstituído no card preserva título, quebras, aspas e acentos",
+      card?.titulo === "Tela viva" && String(card?.html ?? "").includes(HTML_ALVO),
       { tamanho: card?.html?.length, titulo: card?.titulo });
     f.check("o card só aparece no fecho; a confirmação vem no fluxo principal",
       !tipos.includes("tela") && !tipos.includes("codigo") && fim.telas?.length === 0 &&
@@ -4454,7 +4469,9 @@ await bloco(t, "v3.6: máquinas por usuário — hub WS, pareamento, run, escopo
       "if(principal){",
       "if(pergunta.includes('falou enquanto você trabalhava'))return responder('',[delegar(alvo)]);",
       "return setTimeout(()=>responder('Vou verificar agora.'),2500);}",
-      "if(!mensagens.some(m=>m.role==='tool'))return responder('',[{id:'t1',type:'function',function:{name:'search',arguments:JSON.stringify({query:'nota Gama',k:2})}}]);",
+      "const descoberta=descobrirSeFaltar(nomesTools,'search','search documentos');",
+      "if(descoberta)return responder('',[descoberta]);",
+      "if(!mensagens.some(resultadoDaExecucao))return responder('',[{id:'t1',type:'function',function:{name:'search',arguments:JSON.stringify({query:'nota Gama',k:2})}}]);",
       "responder('AJUSTEI: '+pergunta);",
       "});});",
       "s.listen(9917,'127.0.0.1');setTimeout(()=>process.exit(0),240000);",
@@ -5719,7 +5736,23 @@ await bloco(t, "v3.6: máquinas por usuário — hub WS, pareamento, run, escopo
 
     /* ================= T056: a MESMA chamada, com os MESMOS argumentos ================= */
     console.log("-- v3.74 REPETE: list_gavetas idêntica 3x no mesmo turno");
-    let { r, pedidos, fecho } = await doTurno("REPETE suite v374", "suite-v374-repete", TESTKEY);
+    // O limite vem da conta, não da linha do provedor. Com 3 rodadas restam só a
+    // descoberta e as duas execuções, e o guarda nunca recebe a terceira tentativa.
+    const rodadasAnteriores = psql("SELECT max_rodadas FROM provider_config WHERE escopo='teste'");
+    const turnoRepetido = await (async () => {
+      const preparo = await call("PUT", "/config/instrucoes", { key: OPKEY, corpo: { tenant: "teste", max_rodadas: 8 } });
+      assert.equal(preparo.status, 200, "preparo v3.74: limite de rodadas da conta de teste");
+      try {
+        return await doTurno("REPETE suite v374", "suite-v374-repete", TESTKEY);
+      } finally {
+        if (rodadasAnteriores === "") psql("DELETE FROM provider_config WHERE escopo='teste'");
+        else {
+          const restaura = await call("PUT", "/config/instrucoes", { key: OPKEY, corpo: { tenant: "teste", max_rodadas: Number(rodadasAnteriores) } });
+          assert.equal(restaura.status, 200, "limpeza v3.74: restaurar limite de rodadas da conta de teste");
+        }
+      }
+    })();
+    let { r, pedidos, fecho } = turnoRepetido;
     let d = fecho;
     f.check("v3.74 /chat respondeu JSON (não HTML do SPA)", r.status === 200 && !!r.json, r.status + " " + r.texto.slice(0, 160));
     /* se o falso não atendeu (porta ocupada), TODAS as contas abaixo falham confusas;
@@ -5746,9 +5779,8 @@ await bloco(t, "v3.6: máquinas por usuário — hub WS, pareamento, run, escopo
       ultimoPayload.filter((x: any) => x.role === "tool").map((x: any) => String(x.content ?? "").slice(0, 80)));
     f.check("v3.118.1: a resposta não mostra JSON cru de ferramenta nem diz que falhou",
       !/\{"/.test(respostaRepete) && !/busquei, mas o modelo parou/.test(respostaRepete), respostaRepete);
-    /* o modelo recebeu o lembrete DENTRO do resultado da 2ª chamada. A 3ª nunca foi enviada
-       como executada: o guarda encerrou o turno ANTES de rodá-la, então o pedido que saiu
-       para o provedor nunca ficou manco (chamada sem resposta `tool` derruba provedor). */
+    /* A 2ª chamada inclui um lembrete; a 3ª não executa e recebe um aviso como resposta
+       `tool`. Assim o modelo pode concluir com um histórico de chamadas completo. */
     const ultimoRep = pedidos[pedidos.length - 1]?.messages ?? [];
     f.check("v3.74 o resultado da 2ª vez traz o lembrete ao modelo", ultimoRep.some((x: any) => x.role === "tool" && /\[guarda do laço\]/.test(String(x.content ?? ""))), ultimoRep.filter((x: any) => x.role === "tool").map((x: any) => String(x.content ?? "").slice(-90)));
     const dangling = pedidos.map((p: any) => {
@@ -9067,17 +9099,17 @@ await bloco(t, "v3.6: máquinas por usuário — hub WS, pareamento, run, escopo
           if (pergunta === "PROMETE SEMPRE" || pergunta === "PROMETE UMA VEZ") return responder("Já estou checando isso agora.");
           if (pergunta.includes("prometeu checar sem chamar delegar")) {
             if (j.messages.some(m => m.role === "user" && m.content === "PROMETE SEMPRE")) return responder("Vou verificar agora.");
-            if (!resultados.length) return responder("", [tool("delegacao", "delegar", { instrucao: "Executar: PROMETE UMA VEZ" })]);
+            if (!resultados.length) return responder("", [tool("delegacao", "delegar", { instrucao: "Executar: PROMETE UMA VEZ", nome: "Verificar promessa do teste" })]);
           }
           if (pergunta === "VAZIA UMA VEZ") return responder("");
           if (pergunta.startsWith("Sua última resposta chegou VAZIA")) {
-            return responder("", [tool("delegacao", "delegar", { instrucao: "Executar: VAZIA UMA VEZ" })]);
+            return responder("", [tool("delegacao", "delegar", { instrucao: "Executar: VAZIA UMA VEZ", nome: "Verificar resposta vazia" })]);
           }
           if (resultados.length && !pergunta.includes("SEGUNDO")) {
             return responder(resultados.at(-1).startsWith("Na fila,")
               ? "Anotei. Faço assim que chegar a vez." : "Vou cuidar disso.");
           }
-          return responder("", [tool("delegacao", "delegar", { instrucao: "Executar: " + pergunta })]);
+          return responder("", [tool("delegacao", "delegar", { instrucao: "Executar: " + pergunta, nome: "Consultar gaveta de teste" })]);
         }
         if (!pergunta.startsWith("Executar: ")) return responder("O provedor recebeu ferramentas inesperadas.");
         if (pergunta.includes("FALHAR")) {
@@ -9346,7 +9378,7 @@ await bloco(t, "v3.6: máquinas por usuário — hub WS, pareamento, run, escopo
         executor.nomes.includes(mcp + "__eco") && !executor.nomes.includes("criar_usuario") &&
         FERRAMENTAS_EXCLUSIVAS_PRINCIPAL.every(nome => !executor.nomes.includes(nome)) &&
         executor.resultados.some(r => r.includes(memoria)) && executor.resultados.includes("MCP externo confirmou"), executor ?? {});
-      const fechamento = pedidos.filter(p => p.nomes.length === 0 && !p.pergunta.startsWith("DECISAO_GRUPO ") &&
+      const fechamento = pedidos.filter(p => p.sistema.startsWith("Dê o fecho para ser falado em voz alta") &&
         p.pergunta.includes("Executar: " + pergunta));
       f.check("um só pedido de resumo sem ferramentas recebe instrução e resultado", fechamento.length === 1 &&
         fechamento[0].pergunta.includes("Resultado exclusivo do subagente.") && !fechamento[0].stream, fechamento);
@@ -9496,10 +9528,11 @@ await bloco(t, "v3.6: máquinas por usuário — hub WS, pareamento, run, escopo
     f.fechar(blocoVozServidor);
   });
 
-  /* v3.122 (dono, 26/12): voz pelo serviço central (voice-server) — o embedder chama o gateway
-     primeiro e a cadeia antiga (Google direto / whisper / edge / piper) fica de reserva.
+  /* v3.122 (dono, 26/12; v3.147/T100: gateway é o provider ÚNICO): o embedder chama o gateway de
+     voz (formato OpenAI) e não há mais cadeia antiga nem reserva local — gateway fora do ar é
+     503. Sem gateway, sobra só o motor falso da suíte.
      Gateway falso DENTRO do container (127.0.0.1:9912), como o provider falso do chat. */
-  const blocoVozGateway = "v3.122: voz pelo gateway central — prioridade, reserva e liga/desliga";
+  const blocoVozGateway = "v3.122: voz pelo gateway central — gateway único, sem reserva e liga/desliga";
   await bloco(t, blocoVozGateway, async () => {
     const f = fiscal();
     const CONTAINER = process.env.CONTAINER ?? "";
@@ -9524,10 +9557,13 @@ await bloco(t, "v3.6: máquinas por usuário — hub WS, pareamento, run, escopo
     };
     const codigo = [
       "const http=require('http');",
+      "let tts='';let stt='';", // T100: guarda o corpo dos pedidos para conferir a voz
       "const s=http.createServer((req,res)=>{let b='';req.on('data',c=>b+=c);req.on('end',()=>{",
-      "if(req.url.includes('transcriptions')){res.setHeader('content-type','application/json');",
+      "if(req.url==='/vistos'){res.setHeader('content-type','application/json');",
+      "res.end(JSON.stringify({tts:tts,stt:stt}));return;}",
+      "if(req.url.includes('transcriptions')){stt=b;res.setHeader('content-type','application/json');",
       "res.end(JSON.stringify({text:'Marcador do gateway central [suite-vozgw].'}));}else{",
-      "res.setHeader('content-type','audio/mpeg');res.end(Buffer.from('ID3suitemp3falso'));}});});",
+      "tts=b;res.setHeader('content-type','audio/mpeg');res.end(Buffer.from('ID3suitemp3falso'));}});});",
       "s.listen(9912,'127.0.0.1');",
       "setTimeout(()=>process.exit(0),120000);",
     ].join("");
@@ -9541,6 +9577,11 @@ await bloco(t, "v3.6: máquinas por usuário — hub WS, pareamento, run, escopo
     const httpPublico = await call("POST", "/voz/gateway", { key: OPKEY, corpo: { url: "http://exemplo.com" } });
     f.check("http fora da rede privada é recusado", httpPublico.status === 422, httpPublico.status);
 
+    /* T100: o gateway da conversa é a SRVLLM na tailnet (100.64.0.0/10) — a rota aceita */
+    const tailnet = await call("POST", "/voz/gateway", { key: OPKEY, corpo: { url: "http://100.64.0.3:8091" } });
+    f.check("T100 a rota aceita o gateway da SRVLLM na tailnet (100.64.x, sem 422)", tailnet.status === 200 &&
+      tailnet.json?.gateway === "http://100.64.0.3:8091" && tailnet.json?.stt === true && tailnet.json?.tts === true, tailnet.json);
+
     const liga = await call("POST", "/voz/gateway", { key: OPKEY, corpo: { url: GW } });
     f.check("operador liga o gateway de voz", liga.status === 200 && liga.json?.gateway === GW, liga.json);
 
@@ -9553,21 +9594,40 @@ await bloco(t, "v3.6: máquinas por usuário — hub WS, pareamento, run, escopo
       fala.json?.mime === "audio/mpeg" && mp3.toString("ascii", 0, 3) === "ID3", [fala.status, fala.json?.mime, mp3.length]);
     const invalido = await call("POST", "/voz/transcrever", { key: TESTKEY, corpo: { audio_base64: Buffer.from("nao e wav").toString("base64") } });
     f.check("com gateway ligado, WAV inválido continua 422", invalido.status === 422, invalido.status);
+    /* T100: o TTS sai com a voz cadu (a única que o servidor da SRVLLM aceita: a antiga dava 400) */
+    const vistos = JSON.parse(execFileSync("docker", ["exec", CONTAINER, "node", "-e",
+      "fetch('http://127.0.0.1:9912/vistos').then(r=>r.text()).then(t=>process.stdout.write(t))",
+    ], { encoding: "utf8", timeout: 5000 }));
+    f.check("T100 o pedido de fala sai com a voz padrão cadu e o formato do gateway",
+      String(vistos.tts ?? "").includes('"voice": "cadu"') && String(vistos.tts ?? "").includes('"response_format": "mp3"'),
+      String(vistos.tts ?? "").slice(0, 200));
 
     const morto = await call("POST", "/voz/gateway", { key: OPKEY, corpo: { url: "http://127.0.0.1:9" } });
     f.check("operador redireciona para um gateway morto", morto.status === 200, morto.status);
     const reserva = await call("POST", "/voz/transcrever", { key: TESTKEY, corpo: { audio_base64: wav(8000) } });
-    f.check("gateway fora do ar cai na reserva da máquina", reserva.status === 200 &&
-      reserva.json?.texto === "Nexos, oi teste.", reserva.json);
+    f.check("gateway fora do ar: 503, sem reserva local", reserva.status === 503,
+      [reserva.status, reserva.json?.detail]);
     const reservaFala = await call("POST", "/voz/falar", { key: TESTKEY, corpo: { texto: "Oi." } });
-    f.check("falar sem gateway cai na reserva local (WAV)", reservaFala.status === 200 &&
-      reservaFala.json?.mime === "audio/wav", [reservaFala.status, reservaFala.json?.mime]);
+    f.check("falar com gateway fora do ar: 503, sem reserva local", reservaFala.status === 503,
+      [reservaFala.status, reservaFala.json?.detail]);
 
     const desliga = await call("POST", "/voz/gateway", { key: OPKEY, corpo: { url: "" } });
     f.check("operador desliga o gateway", desliga.status === 200 && desliga.json?.gateway === null, desliga.json);
     const deNovo = await call("POST", "/voz/transcrever", { key: TESTKEY, corpo: { audio_base64: wav(8000) } });
-    f.check("desligado, a voz volta à cadeia antiga", deNovo.status === 200 &&
+    f.check("desligado, sobra só o motor falso da suíte (texto fixo)", deNovo.status === 200 &&
       deNovo.json?.texto === "Nexos, oi teste.", deNovo.json);
+    /* T100: a limpeza é no CÓDIGO — nenhum motor local sobrou e o env vive no compose */
+    const audioPy = readFileSync(join(__dirname, "..", "embedder", "audio.py"), "utf8");
+    const motores = audioPy.split("\n").filter((l) => /^\s*(import|from)\s+(faster_whisper|whisper|piper|edge_tts|gtts|pyttsx3)/.test(l));
+    f.check("T100 o embedder não importa motor local de voz (whisper/piper/edge/google removidos)",
+      motores.length === 0 && !/faster_whisper|edge_tts|piper_tts/.test(audioPy), motores);
+    const req = readFileSync(join(__dirname, "..", "requirements.txt"), "utf8");
+    f.check("T100 requirements sem faster-whisper, edge-tts e piper-tts",
+      !/faster-whisper|edge-tts|piper-tts/.test(req), req.split("\n").filter((l) => /whisper|piper|edge/i.test(l)));
+    const compose = readFileSync(join(__dirname, "..", "docker-compose.yml"), "utf8");
+    f.check("T100 o compose declara o gateway e a voz cadu (sobrevivem a deploy/restart)",
+      /NEXOS_VOZ_GATEWAY:\s*\$\{NEXOS_VOZ_GATEWAY:-/.test(compose) && /NEXOS_TTS_VOZ:\s*\$\{NEXOS_TTS_VOZ:-cadu\}/.test(compose),
+      compose.split("\n").filter((l) => /NEXOS_VOZ_GATEWAY|NEXOS_TTS_VOZ/.test(l)));
     f.fechar(blocoVozGateway);
   });
 
@@ -11456,6 +11516,23 @@ await bloco(t, "v3.6: máquinas por usuário — hub WS, pareamento, run, escopo
         /não invente número de série/.test(conteudoQual) && /conferir se a resposta HTTP/.test(conteudoQual) &&
         /nexos\.anexar/.test(conteudoQual), conteudoQual.length);
 
+      /* ---- v3.147 (T101): imagem anexada chega ao modelo marcada como imagem, com o caminho
+         para OLHAR (analisar_imagem + olhar=true) — antes ela chegava como arquivo mudo ---- */
+      const pngNota = Buffer.from("iVBORw0KGgoAAAANSUhEUgAAAAgAAAAICAIAAABLbSncAAAAD0lEQVR4nGP4jwMwDC0JALoev0Ewkwr8AAAAAElFTkSuQmCC", "base64");
+      const idFoto = await subir("foto-t101.png", "image/png", pngNota);
+      const antesFoto = lerPedidos().length;
+      const rFoto = await enviar("Veja a foto anexada", 0, { anexos: [{ id: idFoto, nome: "foto-t101.png", bytes: pngNota.length }] });
+      f.check("T101 imagem anexada sobe pelo canal normal e entra no turno", /^[0-9a-f]{24}$/.test(idFoto) && rFoto.status === 200, [idFoto, rFoto.status]);
+      const ehPedidoFoto = (p: PedidoFalso) => p.papel === "principal" && p.pergunta.startsWith("Veja a foto anexada");
+      const esperadosFoto = await esperar(() => lerPedidos().slice(antesFoto), ps => ps.some(ehPedidoFoto));
+      const pedFoto = esperadosFoto.find(ehPedidoFoto);
+      const textoFoto = (pedFoto?.mensagens ?? []).map(m => m.content).join("\n");
+      f.check("T101 a nota do anexo de imagem diz \", imagem\" e manda olhar com analisar_imagem (olhar=true)",
+        textoFoto.includes(`- foto-t101.png — id: ${idFoto} (`) && textoFoto.includes(" MB, imagem)") &&
+        textoFoto.includes("[Imagem anexada: para VER, chame analisar_imagem com esse id e olhar=true.]"),
+        textoFoto.slice(-400));
+      await aguardarFecho(chave, Number(rFoto.json?.conversa_id ?? 0)).catch(() => null);
+
       /* ---- T085: ler_anexo no servidor (texto, fatias, base64, outro dono) ---- */
       const rpc = (nome: string, argumentos: Record<string, unknown>, id = 1, key = chave) => call("POST", "/mcp", {
         key, corpo: { jsonrpc: "2.0", id, method: "tools/call", params: { name: nome, arguments: argumentos } },
@@ -11848,6 +11925,22 @@ await bloco(t, "v3.6: máquinas por usuário — hub WS, pareamento, run, escopo
     f.fechar(blocoV3116);
   });
 
+  // Mantém a ordem das tarefas sob controle do teste, não do relógio do provedor.
+  const roteiroFilaFecho = String.raw`
+    const liberadas = new Set();
+    const retidas = new Map();
+    const soltar = pedido => {
+      liberadas.add(pedido);
+      retidas.get(pedido)?.();
+      retidas.delete(pedido);
+    };
+    const executar = (res, pedido) => {
+      const concluir = () => responder(res, "Resposta completa: " + pedido);
+      if (liberadas.has(pedido)) return concluir();
+      retidas.set(pedido, concluir);
+      res.once("close", () => retidas.delete(pedido));
+    };
+  `;
   const blocoV31205 = "v3.120.5: fecho juntado — o principal avalia se as tarefas são do mesmo trabalho e fala um resumo só";
   await bloco(t, blocoV31205, async () => {
     const f = fiscal();
@@ -11859,14 +11952,20 @@ await bloco(t, "v3.6: máquinas por usuário — hub WS, pareamento, run, escopo
     const provedor = "suite-v31205";
     const memoria = "suite-v31205";
     const resumoJunto = "Juntei as duas: a pesquisa e o gráfico que saiu dela.";
+    const pesquisa = "Pesquisa sobre energia solar";
+    const grafico = "Gráfico demorado da pesquisa";
+    const avulsaA = "Tarefa avulsa A";
+    const avulsaB = "Tarefa avulsa B demorada";
     const codigo = String.raw`
       const http = require("node:http");
       const pedidos = [];
       const json = (res, dado) => { res.setHeader("content-type", "application/json"); res.end(JSON.stringify(dado)); };
       const responder = (res, content, tool_calls) => json(res, { choices: [{ message: { role: "assistant", content, tool_calls } }] });
+      ${roteiroFilaFecho}
       http.createServer(async (req, res) => {
         const url = new URL(req.url, "http://localhost");
         if (url.pathname === "/estado") return json(res, { pedidos });
+        if (url.pathname === "/soltar") { soltar(url.searchParams.get("pedido")); return json(res, { ok: true }); }
         let corpo = "";
         for await (const parte of req) corpo += parte;
         const j = JSON.parse(corpo || "{}");
@@ -11874,6 +11973,7 @@ await bloco(t, "v3.6: máquinas por usuário — hub WS, pareamento, run, escopo
         const nomes = (j.tools || []).map(t => t.function.name);
         const sistema = String(mensagens[0] && mensagens[0].content || "");
         const ult = String((mensagens.filter(m => m.role === "user").at(-1) || {}).content || "");
+        if (sistema.startsWith("Chegou um pedido novo para você delegar")) return responder(res, JSON.stringify({ juntar_com: [] }));
         if (sistema.startsWith("Você é o assistente principal")) {
           const d = JSON.parse(ult);
           const todo = [...d.feitos.map(x => x.pedido), ...d.pendentes.map(x => x.pedido)].join(" | ").toLowerCase();
@@ -11884,17 +11984,14 @@ await bloco(t, "v3.6: máquinas por usuário — hub WS, pareamento, run, escopo
             : { juntar: false }));
         }
         if (sistema.startsWith("Dê o fecho para ser falado em voz alta")) return responder(res, "Fecho: resumo curto da entrega.");
+        if (/^A tarefa [0-9a-f-]{36}/.test(ult)) return responder(res, "Delegado e recebido.");
         if (nomes.includes("delegar")) {
           if (mensagens.some(m => m.role === "tool")) return responder(res, "Delegado e recebido.");
           return responder(res, "", [{ id: "delegacao", type: "function",
-            function: { name: "delegar", arguments: JSON.stringify({ instrucao: ult }) } }]);
+            function: { name: "delegar", arguments: JSON.stringify({ instrucao: ult, nome: "Executar pedido do teste" }) } }]);
         }
         pedidos.push({ tipo: "subagente", pedido: ult });
-        if (/demor/i.test(ult)) {
-          setTimeout(() => responder(res, "Resposta completa: " + ult), 3000);
-          return;
-        }
-        return responder(res, "Resposta completa: " + ult);
+        return executar(res, ult);
       }).listen(${porta}, "127.0.0.1");
       setTimeout(() => process.exit(0), 120000);
     `;
@@ -11908,6 +12005,7 @@ await bloco(t, "v3.6: máquinas por usuário — hub WS, pareamento, run, escopo
     ], { encoding: "utf8", timeout: 5000 }));
     type PedidoV31205 = { tipo: string; juntou?: boolean; pendentes?: number; feito?: number; pedido?: string };
     const lerPedidos = () => noFalso("/estado").pedidos as PedidoV31205[];
+    const soltar = (pedido: string) => noFalso("/soltar?pedido=" + encodeURIComponent(pedido));
     const dormir = (ms: number) => new Promise((r) => setTimeout(r, ms));
     const esperar = async <T>(ler: () => T, pronto: (v: T) => boolean, teto = 20_000) => {
       const prazo = Date.now() + teto;
@@ -11939,13 +12037,14 @@ await bloco(t, "v3.6: máquinas por usuário — hub WS, pareamento, run, escopo
       f.check("v3.120.5 gaveta de teste criada", gaveta.status === 201, gaveta.texto);
 
       /* ---- A: pesquisa -> gráfico (uma depende da outra): espera e fala UM resumo ---- */
-      const a1 = await enviar("Pesquisa sobre energia solar");
+      const a1 = await enviar(pesquisa);
       const convA = Number(a1.json?.conversa_id);
       const idPesquisa = String(a1.json?.tarefa_id ?? "");
-      const a2 = await enviar("Gráfico demorado da pesquisa", convA);
+      const a2 = await enviar(grafico, convA);
       const idGrafico = String(a2.json?.tarefa_id ?? "");
       f.check("v3.120.5 A: dois pedidos encadeados na conversa recebem UUID próprio",
         convA > 0 && UUID.test(idPesquisa) && UUID.test(idGrafico) && idPesquisa !== idGrafico, [idPesquisa, idGrafico]);
+      soltar(pesquisa);
       const eA = await esperar(() => estadosConv(convA),
         (s) => s.includes(idPesquisa + "|terminou") && s.includes(idGrafico + "|rodando"));
       f.check("v3.120.5 A: a primeira termina e a segunda (demorada) segue rodando",
@@ -11957,6 +12056,7 @@ await bloco(t, "v3.6: máquinas por usuário — hub WS, pareamento, run, escopo
       f.check("v3.122.1 A: o fecho informa quais tarefas continuam abertas (a segunda na lista)",
         Array.isArray(fAguardando.json?.pendentes) && fAguardando.json.pendentes.includes(idGrafico) &&
         !fAguardando.json.pendentes.includes(idPesquisa), fAguardando.json);
+      soltar(grafico);
       const fA = await aguardarFecho(chave, convA);
       const idsA = Array.isArray(fA.json?.ids) ? [...(fA.json.ids as string[])].sort().join(",") : "";
       f.check("v3.120.5 A: quando a segunda termina sai UM anúncio com o resumo juntado das duas",
@@ -11974,11 +12074,12 @@ await bloco(t, "v3.6: máquinas por usuário — hub WS, pareamento, run, escopo
         Array.isArray(fDepois.json?.pendentes) && fDepois.json.pendentes.length === 0, fDepois.json);
 
       /* ---- B: pedidos independentes seguem um anúncio por tarefa ---- */
-      const b1 = await enviar("Tarefa avulsa A");
+      const b1 = await enviar(avulsaA);
       const convB = Number(b1.json?.conversa_id);
       const idAvulsaA = String(b1.json?.tarefa_id ?? "");
-      const b2 = await enviar("Tarefa avulsa B demorada", convB);
+      const b2 = await enviar(avulsaB, convB);
       const idAvulsaB = String(b2.json?.tarefa_id ?? "");
+      soltar(avulsaA);
       const eB = await esperar(() => estadosConv(convB),
         (s) => s.includes(idAvulsaA + "|terminou") && s.includes(idAvulsaB + "|rodando"));
       f.check("v3.120.5 B: independentes — a primeira termina com a segunda rodando",
@@ -11988,6 +12089,7 @@ await bloco(t, "v3.6: máquinas por usuário — hub WS, pareamento, run, escopo
         fB1.status === 200 && fB1.json?.estado === "pronto" && fB1.json?.tarefa_id === idAvulsaA &&
         !fB1.json?.juntou && !fB1.json?.ids && String(fB1.json?.texto ?? "").length > 0,
         fB1.json);
+      soltar(avulsaB);
       const fB2 = await aguardarFecho(chave, convB, idAvulsaA);
       f.check("v3.120.5 B: a segunda sai no fecho próprio, depois do cursor",
         fB2.status === 200 && fB2.json?.estado === "pronto" && fB2.json?.tarefa_id === idAvulsaB && !fB2.json?.juntou, fB2.json);
@@ -12023,14 +12125,22 @@ await bloco(t, "v3.6: máquinas por usuário — hub WS, pareamento, run, escopo
     const provedor = "suite-v31210";
     const memoria = "suite-v31210";
     const resumoJunto = "Juntei as duas: a pesquisa e o gráfico que saiu dela.";
+    const pesquisa = "Pesquisa lenta sobre vento";
+    const grafico = "Gráfico demorado da pesquisa";
+    const avulsaA = "Avulsa lenta A";
+    const avulsaB = "Avulsa B demorada";
+    const relatorio = "Relatório lento que desisto";
+    const planilha = "Planilha demorada do relatório";
     const codigo = String.raw`
       const http = require("node:http");
       const pedidos = [];
       const json = (res, dado) => { res.setHeader("content-type", "application/json"); res.end(JSON.stringify(dado)); };
       const responder = (res, content, tool_calls) => json(res, { choices: [{ message: { role: "assistant", content, tool_calls } }] });
+      ${roteiroFilaFecho}
       http.createServer(async (req, res) => {
         const url = new URL(req.url, "http://localhost");
         if (url.pathname === "/estado") return json(res, { pedidos });
+        if (url.pathname === "/soltar") { soltar(url.searchParams.get("pedido")); return json(res, { ok: true }); }
         let corpo = "";
         for await (const parte of req) corpo += parte;
         const j = JSON.parse(corpo || "{}");
@@ -12059,15 +12169,14 @@ await bloco(t, "v3.6: máquinas por usuário — hub WS, pareamento, run, escopo
             : { juntar: false }));
         }
         if (sistema.startsWith("Dê o fecho para ser falado em voz alta")) return responder(res, "Fecho: resumo curto da entrega.");
+        if (/^A tarefa [0-9a-f-]{36}/.test(ult)) return responder(res, "Delegado e recebido.");
         if (nomes.includes("delegar")) {
           if (mensagens.some(m => m.role === "tool")) return responder(res, "Delegado e recebido.");
           return responder(res, "", [{ id: "delegacao", type: "function",
-            function: { name: "delegar", arguments: JSON.stringify({ instrucao: ult }) } }]);
+            function: { name: "delegar", arguments: JSON.stringify({ instrucao: ult, nome: "Executar pedido do teste" }) } }]);
         }
         pedidos.push({ tipo: "subagente", pedido: ult });
-        const pausa = /lent[oa]/i.test(ult) ? 5000 : /demor/i.test(ult) ? 3000 : 0;
-        if (pausa) { setTimeout(() => responder(res, "Resposta completa: " + ult), pausa); return; }
-        return responder(res, "Resposta completa: " + ult);
+        return executar(res, ult);
       }).listen(${porta}, "127.0.0.1");
       setTimeout(() => process.exit(0), 180000);
     `;
@@ -12081,6 +12190,7 @@ await bloco(t, "v3.6: máquinas por usuário — hub WS, pareamento, run, escopo
     ], { encoding: "utf8", timeout: 5000 }));
     type PedidoV31210 = { tipo: string; nova?: string; outras?: number; respondeu?: number[]; juntou?: boolean; junto?: number; pendentes?: number; feito?: number; pedido?: string };
     const lerPedidos = () => noFalso("/estado").pedidos as PedidoV31210[];
+    const soltar = (pedido: string) => noFalso("/soltar?pedido=" + encodeURIComponent(pedido));
     const dormir = (ms: number) => new Promise((r) => setTimeout(r, ms));
     const esperar = async <T>(ler: () => T, pronto: (v: T) => boolean, teto = 20_000) => {
       const prazo = Date.now() + teto;
@@ -12115,10 +12225,10 @@ await bloco(t, "v3.6: máquinas por usuário — hub WS, pareamento, run, escopo
       f.check("v3.121.0 gaveta de teste criada", gaveta.status === 201, gaveta.texto);
 
       /* ---- A: entrada marca o grupo (pesquisa + gráfico); saída confirma e sai UM anúncio ---- */
-      const a1 = await enviar("Pesquisa lenta sobre vento");
+      const a1 = await enviar(pesquisa);
       const convA = Number(a1.json?.conversa_id);
       const idPesquisa = String(a1.json?.tarefa_id ?? "");
-      const a2 = await enviar("Gráfico demorado da pesquisa", convA);
+      const a2 = await enviar(grafico, convA);
       const idGrafico = String(a2.json?.tarefa_id ?? "");
       const gA = await esperar(() => gruposConv(convA),
         (g) => Boolean(g[idPesquisa] && g[idGrafico] && g[idPesquisa] === g[idGrafico] && g[idPesquisa] !== "-"));
@@ -12127,6 +12237,7 @@ await bloco(t, "v3.6: máquinas por usuário — hub WS, pareamento, run, escopo
       const volta = lerPedidos().find((p) => p.tipo === "grupo");
       f.check("v3.121.0 A: a decisão da entrada recebeu a tarefa aberta na fila (outras=1) e devolveu o número dela",
         Boolean(volta) && volta?.outras === 1 && Array.isArray(volta?.respondeu) && volta?.respondeu?.[0] === 1, volta);
+      soltar(pesquisa);
       const eA = await esperar(() => estadosConv(convA),
         (s) => s.includes(idPesquisa + "|terminou") && s.includes(idGrafico + "|rodando"));
       f.check("v3.121.0 A: a primeira termina e a segunda (demorada) segue rodando",
@@ -12135,6 +12246,7 @@ await bloco(t, "v3.6: máquinas por usuário — hub WS, pareamento, run, escopo
       f.check("v3.121.0 A: na SAÍDA, com a do mesmo grupo ainda rodando, o fecho ESPERA (aguardando, juntando, sem texto)",
         fAguardando.status === 200 && fAguardando.json?.estado === "aguardando" &&
         fAguardando.json?.juntando === true && fAguardando.json?.texto === null, fAguardando.json);
+      soltar(grafico);
       const fA = await aguardarFecho(chave, convA);
       const idsA = Array.isArray(fA.json?.ids) ? [...(fA.json.ids as string[])].sort().join(",") : "";
       f.check("v3.121.0 A: quando a segunda termina sai UM anúncio com o resumo juntado das duas",
@@ -12149,10 +12261,10 @@ await bloco(t, "v3.6: máquinas por usuário — hub WS, pareamento, run, escopo
         assertConfirma, lerPedidos().filter((p) => p.tipo === "decisao"));
 
       /* ---- B: entrada diz independente (outras=1, resposta vazia) — cada uma sai sozinha ---- */
-      const b1 = await enviar("Avulsa lenta A");
+      const b1 = await enviar(avulsaA);
       const convB = Number(b1.json?.conversa_id);
       const idAvulsaA = String(b1.json?.tarefa_id ?? "");
-      const b2 = await enviar("Avulsa B demorada", convB);
+      const b2 = await enviar(avulsaB, convB);
       const idAvulsaB = String(b2.json?.tarefa_id ?? "");
       const gB = await esperar(() => gruposConv(convB),
         (g) => Boolean(g[idAvulsaA] && g[idAvulsaB]));
@@ -12160,6 +12272,7 @@ await bloco(t, "v3.6: máquinas por usuário — hub WS, pareamento, run, escopo
         gB[idAvulsaA] === "-" && gB[idAvulsaB] === "-" &&
         lerPedidos().some((p) => p.tipo === "grupo" && p.outras === 1 && Array.isArray(p.respondeu) && p.respondeu.length === 0),
         [gB, lerPedidos().filter((p) => p.tipo === "grupo")]);
+      soltar(avulsaA);
       await esperar(() => estadosConv(convB),
         (s) => s.includes(idAvulsaA + "|terminou") && s.includes(idAvulsaB + "|rodando"));
       const fB1 = await consultarFecho(chave, convB);
@@ -12167,26 +12280,29 @@ await bloco(t, "v3.6: máquinas por usuário — hub WS, pareamento, run, escopo
         fB1.status === 200 && fB1.json?.estado === "pronto" && fB1.json?.tarefa_id === idAvulsaA &&
         !fB1.json?.juntou && !fB1.json?.ids && String(fB1.json?.texto ?? "").length > 0,
         fB1.json);
+      soltar(avulsaB);
       const fB2 = await aguardarFecho(chave, convB, idAvulsaA);
       f.check("v3.121.0 B: a segunda sai no fecho próprio, depois do cursor",
         fB2.status === 200 && fB2.json?.estado === "pronto" && fB2.json?.tarefa_id === idAvulsaB && !fB2.json?.juntou, fB2.json);
 
       /* ---- C: entrada marca o grupo, mas a SAÍDA desfaz (resultado mostra que não é o mesmo trabalho) ---- */
-      const c1 = await enviar("Relatório lento que desisto");
+      const c1 = await enviar(relatorio);
       const convC = Number(c1.json?.conversa_id);
       const idRel = String(c1.json?.tarefa_id ?? "");
-      const c2 = await enviar("Planilha demorada do relatório", convC);
+      const c2 = await enviar(planilha, convC);
       const idPlan = String(c2.json?.tarefa_id ?? "");
       const gC = await esperar(() => gruposConv(convC),
         (g) => Boolean(g[idRel] && g[idPlan] && g[idRel] === g[idPlan] && g[idRel] !== "-"));
       f.check("v3.121.0 C: na ENTRADA os dois foram marcados no mesmo grupo",
         Boolean(gC[idRel]) && gC[idRel] === gC[idPlan] && gC[idRel] !== "-", gC);
+      soltar(relatorio);
       await esperar(() => estadosConv(convC),
         (s) => s.includes(idRel + "|terminou") && s.includes(idPlan + "|rodando"));
       const fCaguardando = await consultarFecho(chave, convC);
       f.check("v3.121.0 C: com a do grupo ainda rodando o fecho espera (o grupo da entrada vale na saída)",
         fCaguardando.status === 200 && fCaguardando.json?.estado === "aguardando" &&
         fCaguardando.json?.juntando === true, fCaguardando.json);
+      soltar(planilha);
       await esperar(() => estadosConv(convC),
         (s) => s.includes(idRel + "|terminou") && s.includes(idPlan + "|terminou"));
       const fC = await aguardarFecho(chave, convC);
@@ -12209,6 +12325,1346 @@ await bloco(t, "v3.6: máquinas por usuário — hub WS, pareamento, run, escopo
       } catch { /* falso já expirado */ }
     }
     f.fechar(blocoV31210);
+  });
+
+  /* T094 — o Maestro: o executor devolve um retorno DURÁVEL e o PRINCIPAL redige/publica a
+     entrega. Execução concluída ≠ entrega publicada: a fila solta a vaga e a próxima tarefa
+     começa sem esperar o texto final nem o navegador. A entrega tem chave de deduplicação
+     (`entregue` + ON CONFLICT), volta a ser processável no boot SEM reexecutar, e se o modelo
+     da entrega falhar o resultado fica intacto com uma saída factual segura (sem fecho cru). */
+  const blocoT094 = "T094: entrega pelo principal — retorno durável, fila livre, reinício e falha do provedor";
+  await bloco(t, blocoT094, async () => {
+    const f = fiscal();
+    const container = process.env.CONTAINER ?? "";
+    const db = process.env.DBCONTAINER ?? container.replace("-api-", "-db-");
+    const porta = 9977;
+    const endereco = `http://127.0.0.1:${porta}`;
+    const conta = `chat094-${randomBytes(4).toString("hex")}`;
+    const provedor = "suite-t094";
+    const memoria = "suite-t094";
+    const tarefaA = "Tarefa A demorada do maestro";
+    const tarefaB = "Tarefa B independente do maestro";
+    const tarefaR = "Tarefa R reinício do maestro";
+    const tarefaF = "Tarefa F falha de entrega do maestro";
+    const perguntaRapida = "Pergunta rápida: quanto é dois mais dois?";
+    const perguntaStatus = "O que você está fazendo e o que está na fila?";
+    const codigo = String.raw`
+      const http = require("node:http");
+      const pedidos = [];
+      const execucoes = {};
+      const json = (res, dado) => { res.setHeader("content-type", "application/json"); res.end(JSON.stringify(dado)); };
+      const responder = (res, content, tool_calls) => json(res, { choices: [{ message: { role: "assistant", content, tool_calls } }] });
+      /* execução segurada por pedido (soltar libera) — conta as rodadas de execução */
+      const liberadas = new Set(); const retidas = new Map();
+      const soltar = pedido => { liberadas.add(pedido); retidas.get(pedido)?.(); retidas.delete(pedido); };
+      const executar = (res, pedido) => {
+        execucoes[pedido] = (execucoes[pedido] || 0) + 1;
+        const concluir = () => responder(res, "Resposta completa: " + pedido);
+        if (liberadas.has(pedido)) return concluir();
+        retidas.set(pedido, concluir);
+        res.once("close", () => retidas.delete(pedido));
+      };
+      /* ENTREGA (rodada do principal que redige o resumo): segura por instrução, falha por instrução */
+      const entregaSegura = new Set(); const entregaLiberada = new Set(); const entregaFalha = new Set(); const entregaRetida = new Map();
+      const segurarEntrega = i => entregaSegura.add(i);
+      const soltarEntrega = i => { entregaLiberada.add(i); entregaRetida.get(i)?.(); entregaRetida.delete(i); };
+      const falharEntrega = i => { entregaFalha.add(i); entregaRetida.get(i)?.(); entregaRetida.delete(i); };
+      http.createServer(async (req, res) => {
+        const url = new URL(req.url, "http://localhost");
+        if (url.pathname === "/estado") return json(res, { pedidos, execucoes, retidas: [...retidas.keys()], entregaRetida: [...entregaRetida.keys()] });
+        if (url.pathname === "/soltar") { soltar(url.searchParams.get("pedido")); return json(res, { ok: true }); }
+        if (url.pathname === "/segurarEntrega") { segurarEntrega(url.searchParams.get("instrucao")); return json(res, { ok: true }); }
+        if (url.pathname === "/soltarEntrega") { soltarEntrega(url.searchParams.get("instrucao")); return json(res, { ok: true }); }
+        if (url.pathname === "/falharEntrega") { falharEntrega(url.searchParams.get("instrucao")); return json(res, { ok: true }); }
+        let corpo = ""; for await (const p of req) corpo += p;
+        const j = JSON.parse(corpo || "{}");
+        const mensagens = j.messages || [];
+        const nomes = (j.tools || []).map(t => t.function.name);
+        const sistema = String(mensagens[0] && mensagens[0].content || "");
+        const ult = String((mensagens.filter(m => m.role === "user").at(-1) || {}).content || "");
+        if (sistema.startsWith("Chegou um pedido novo para você delegar")) return responder(res, JSON.stringify({ juntar_com: [] }));
+        if (sistema.startsWith("Você é o assistente principal")) return responder(res, JSON.stringify({ juntar: false }));
+        if (sistema.startsWith("Dê o fecho para ser falado em voz alta")) {
+          const d = JSON.parse(ult);
+          pedidos.push({ tipo: "entrega", instrucao: d.instrucao, estado: d.estado });
+          if (entregaFalha.has(d.instrucao)) { res.statusCode = 500; return res.end("provedor da entrega fora do ar"); }
+          const concluir = () => responder(res, "Resumo falado: " + d.instrucao);
+          if (!entregaSegura.has(d.instrucao) || entregaLiberada.has(d.instrucao)) return concluir();
+          entregaRetida.set(d.instrucao, concluir);
+          res.once("close", () => entregaRetida.delete(d.instrucao));
+          return;
+        }
+        if (/^A tarefa [0-9a-f-]{36}/.test(ult)) return responder(res, "Delegado e recebido.");
+        if (nomes.includes("delegar")) {
+          const tools = mensagens.filter(m => m.role === "tool");
+          if (ult === ${JSON.stringify(perguntaStatus)}) {
+            if (tools.length) return responder(res, String(tools.at(-1).content));
+            return responder(res, "", [{ id: "gestao", type: "function", function: { name: "subagente_status", arguments: "{}" } }]);
+          }
+          if (tools.length) return responder(res, "Delegado e recebido.");
+          if (ult === ${JSON.stringify(perguntaRapida)}) return responder(res, "Resposta rápida: 4.");
+          return responder(res, "", [{ id: "delegacao", type: "function",
+            function: { name: "delegar", arguments: JSON.stringify({ instrucao: ult, nome: "Executar pedido do teste" }) } }]);
+        }
+        pedidos.push({ tipo: "subagente", pedido: ult });
+        return executar(res, ult);
+      }).listen(${porta}, "127.0.0.1");
+      setTimeout(() => process.exit(0), 300000);
+    `;
+    const psql = (sql: string) => execFileSync("docker", [
+      "exec", db, "sh", "-c", 'psql -v ON_ERROR_STOP=1 -U "$POSTGRES_USER" -d "$POSTGRES_DB" -tAc "$1"', "sh", sql,
+    ], { encoding: "utf8" }).trim();
+    const noFalso = (caminho: string) => JSON.parse(execFileSync("docker", [
+      "exec", container, "node", "-e",
+      "fetch(process.argv[1]).then(r=>r.text()).then(t=>process.stdout.write(t)).catch(e=>{console.error(e);process.exitCode=1;})",
+      endereco + caminho,
+    ], { encoding: "utf8", timeout: 5000 }));
+    const soltar = (pedido: string) => noFalso("/soltar?pedido=" + encodeURIComponent(pedido));
+    const segurarEntrega = (i: string) => noFalso("/segurarEntrega?instrucao=" + encodeURIComponent(i));
+    const soltarEntrega = (i: string) => noFalso("/soltarEntrega?instrucao=" + encodeURIComponent(i));
+    const falharEntrega = (i: string) => noFalso("/falharEntrega?instrucao=" + encodeURIComponent(i));
+    const esperar = async <T>(ler: () => T, pronto: (v: T) => boolean, teto = 20_000) => {
+      const prazo = Date.now() + teto;
+      let v = ler();
+      while (!pronto(v) && Date.now() < prazo) { await dormir(150); v = ler(); }
+      return v;
+    };
+    let chave = "";
+    const enviar = (pergunta: string, conversa_id = 0) => call("POST", "/chat", { key: chave, corpo: { pergunta, memoria, provedor, conversa_id } });
+    const estados = (id: number) => psql(`SELECT string_agg(id||'|'||status, ',' ORDER BY ordem, id) FROM chat_tarefas
+      WHERE tenant='${conta}' AND conversa_id=${id} AND tipo='subagente'`);
+    const statusDe = (id: string) => psql(`SELECT status FROM chat_tarefas WHERE id='${id}' AND tenant='${conta}'`);
+    const entregueDe = (id: string) => psql(`SELECT entregue::text FROM chat_tarefas WHERE id='${id}' AND tenant='${conta}'`);
+    const terminadoEm = (id: string) => psql(`SELECT terminado_em::text FROM chat_tarefas WHERE id='${id}' AND tenant='${conta}'`);
+    const turnoDe = (id: string) => psql(`SELECT turno_id::text FROM chat_tarefas WHERE id='${id}' AND tenant='${conta}'`);
+    const retornoResposta = (id: string) => psql(`SELECT retorno->>'resposta' FROM chat_tarefas WHERE id='${id}' AND tenant='${conta}'`);
+    const msgCount = (id: string) => Number(psql(`SELECT count(*) FROM chat_mensagens WHERE tenant='${conta}' AND tarefa_subagente_id='${id}'`));
+    const msgRow = (id: string) => {
+      const s = psql(`SELECT row_to_json(t) FROM (SELECT texto, resumo_voz, papel, turno_id::text, conversa_id FROM chat_mensagens
+        WHERE tenant='${conta}' AND tarefa_subagente_id='${id}') t`);
+      return s ? JSON.parse(s) as { texto: string; resumo_voz: string | null; papel: string; turno_id: string; conversa_id: number } : null;
+    };
+
+    const subiu = Boolean(container && db && subirFalso(codigo, porta));
+    f.check("T094 provedor falso no ar com banco de teste configurado", subiu, { porta, container, db });
+    if (!subiu) return f.fechar(blocoT094);
+
+    try {
+      const criada = await call("POST", "/usuarios", { key: OPKEY, corpo: { nome: conta, papel: "usuario" } });
+      chave = String(criada.json?.chave ?? "");
+      f.check("T094 conta isolada criada", criada.status === 201 && Boolean(chave), criada.status);
+      if (!chave) return f.fechar(blocoT094);
+      psql(`INSERT INTO provider_config (escopo, base_url, modelo, max_rodadas, memoria_turnos, ferramentas_internas)
+        VALUES ('${conta}', '', '', 4, 0, true)`);
+      psql(`INSERT INTO provedores (escopo, nome, tipo, base_url, modelo, mcp_interno, ativo, contexto_tokens)
+        VALUES ('${conta}', '${provedor}', 'openai', '${endereco}/v1', 't094-falso', true, true, 32768)`);
+      const gaveta = await call("POST", "/gavetas", { key: chave, corpo: { memoria } });
+      f.check("T094 gaveta de teste criada", gaveta.status === 201, gaveta.texto);
+
+      /* ---- 1: A roda (segurada); o principal responde pergunta independente, relata status e aceita B ---- */
+      const a1 = await enviar(tarefaA);
+      const convA = Number(a1.json?.conversa_id);
+      const idA = String(a1.json?.tarefa_id ?? "");
+      f.check("T094 A delegada entra rodando", convA > 0 && UUID.test(idA) && a1.json?.resposta === "Delegado e recebido.", a1.texto);
+      await esperar(() => estados(convA), (s) => s.includes(idA + "|rodando"));
+      const rapida = await enviar(perguntaRapida, convA);
+      f.check("T094 principal LIVRE: responde pergunta independente na hora enquanto A roda (sem delegar, sem esperar A)",
+        rapida.status === 200 && rapida.json?.resposta === "Resposta rápida: 4." &&
+        estados(convA) === idA + "|rodando", { resposta: rapida.json?.resposta, estados: estados(convA) });
+      const b1 = await enviar(tarefaB, convA);
+      const idB = String(b1.json?.tarefa_id ?? "");
+      await esperar(() => estados(convA), (s) => s.includes(idB + "|na_fila"));
+      f.check("T094 principal aceita B na fila sem esperar A (uma em execução, B na_fila)",
+        UUID.test(idB) && estados(convA).includes(idA + "|rodando") && estados(convA).includes(idB + "|na_fila"), estados(convA));
+      const status = await enviar(perguntaStatus, convA);
+      const txtStatus = String(status.json?.resposta ?? "");
+      f.check("T094 principal relata status VERDADEIRO (A em andamento, B na fila) sem travar",
+        status.status === 200 && txtStatus.includes(tarefaA) && txtStatus.includes(tarefaB) && /Fila \(1\)/.test(txtStatus) &&
+        estados(convA).includes(idA + "|rodando"), txtStatus.slice(0, 240));
+
+      /* ---- 2: solta a EXECUÇÃO de A → B roda e é entregue enquanto a ENTREGA de A ainda está segurada ---- */
+      segurarEntrega(tarefaA);
+      soltar(tarefaA);
+      await esperar(() => estados(convA), (s) => s.includes(idA + "|terminou") && (s.includes(idB + "|rodando") || s.includes(idB + "|terminou")));
+      soltar(tarefaB);
+      await esperar(() => entregueDe(idB), (e) => e === "true");
+      f.check("T094 execução concluída ≠ entrega publicada: B conclui e é entregue, A terminou mas a entrega segue segurada (fila não espera o texto de A)",
+        statusDe(idA) === "terminou" && entregueDe(idA) === "false" && msgCount(idA) === 0 &&
+        statusDe(idB) === "terminou" && entregueDe(idB) === "true" && msgCount(idB) === 1,
+        { A: [statusDe(idA), entregueDe(idA), msgCount(idA)], B: [statusDe(idB), entregueDe(idB), msgCount(idB)] });
+      f.check("T094 retorno durável de A gravado antes de anunciar (resposta completa no banco, ainda não entregue)",
+        retornoResposta(idA) === "Resposta completa: " + tarefaA, retornoResposta(idA));
+
+      /* ---- 3: solta a ENTREGA de A → o principal publica UMA mensagem com o resultado completo + resumo da mesma entrega ---- */
+      soltarEntrega(tarefaA);
+      await esperar(() => entregueDe(idA), (e) => e === "true");
+      const mA = msgRow(idA);
+      f.check("T094 principal publica UMA mensagem em primeira pessoa com o resultado completo, no turno/conversa certos",
+        msgCount(idA) === 1 && mA?.papel === "assistant" && String(mA?.texto ?? "").includes("Resposta completa: " + tarefaA) &&
+        Number(mA?.conversa_id) === convA && mA?.turno_id === turnoDe(idA), mA);
+      f.check("T094 o resumo que a voz lê deriva da MESMA entrega do principal (não é resposta paralela do executor)",
+        String(mA?.resumo_voz ?? "").includes("Resumo falado: " + tarefaA), mA?.resumo_voz);
+      const fv = await consultarFecho(chave, convA);
+      f.check("T094 fecho de voz de A é o resumo da entrega do principal",
+        fv.json?.estado === "pronto" && fv.json?.tarefa_id === idA && String(fv.json?.texto ?? "").includes("Resumo falado: " + tarefaA), fv.json);
+
+      /* ---- 4: falha do provedor da ENTREGA → resultado preservado, saída factual segura, sem fecho cru ---- */
+      const f1 = await enviar(tarefaF);
+      const convF = Number(f1.json?.conversa_id);
+      const idF = String(f1.json?.tarefa_id ?? "");
+      await esperar(() => estados(convF), (s) => s.includes(idF + "|rodando"));
+      falharEntrega(tarefaF);
+      soltar(tarefaF);
+      await esperar(() => entregueDe(idF), (e) => e === "true");
+      const mF = msgRow(idF);
+      f.check("T094 provedor da entrega falha (500): o resultado NÃO some e sai saída factual segura no mesmo canal, sem fecho cru",
+        msgCount(idF) === 1 && mF?.papel === "assistant" && String(mF?.texto ?? "").includes("Resposta completa: " + tarefaF) &&
+        String(mF?.resumo_voz ?? "").includes("não consegui resumir") && retornoResposta(idF) === "Resposta completa: " + tarefaF &&
+        Number(mF?.conversa_id) === convF, mF);
+
+      /* ---- 5: reinício entre RESULTADO e PUBLICAÇÃO → boot reentrega UMA vez, sem reexecutar nem duplicar ---- */
+      const r1 = await enviar(tarefaR);
+      const convR = Number(r1.json?.conversa_id);
+      const idR = String(r1.json?.tarefa_id ?? "");
+      await esperar(() => estados(convR), (s) => s.includes(idR + "|rodando"));
+      segurarEntrega(tarefaR);
+      soltar(tarefaR);
+      await esperar(() => statusDe(idR), (s) => s === "terminou");
+      const terminadoAntes = terminadoEm(idR);
+      const turnoR = turnoDe(idR);
+      f.check("T094 antes do reinício: R terminou com retorno durável, entrega segurada (entregue=false, sem mensagem)",
+        statusDe(idR) === "terminou" && entregueDe(idR) === "false" && msgCount(idR) === 0 &&
+        retornoResposta(idR) === "Resposta completa: " + tarefaR && Boolean(terminadoAntes),
+        { status: statusDe(idR), entregue: entregueDe(idR), msgs: msgCount(idR) });
+      /* o processo morre com a entrega pendente; o provedor falso morre junto (docker exec -d) */
+      execFileSync("docker", ["restart", container], { stdio: "ignore" });
+      let vivo = 0;
+      for (let i = 0; i < 50; i++) {
+        try { const p = await fetch(BASE + "/health"); if (p.status === 200) { vivo = i + 1; break; } } catch { /* subindo */ }
+        await dormir(2000);
+      }
+      f.check("T094 serviço volta ao ar após o reinício", vivo > 0, "health nunca respondeu");
+      /* boot: entregarPendentes reprocessa só a ENTREGA (modelo fora → saída factual), não reexecuta */
+      await esperar(() => entregueDe(idR), (e) => e === "true", 60_000);
+      const mR = msgRow(idR);
+      f.check("T094 reinício entre resultado e publicação: UMA mensagem do principal, resultado completo preservado, turno/conversa certos",
+        msgCount(idR) === 1 && mR?.papel === "assistant" && String(mR?.texto ?? "").includes("Resposta completa: " + tarefaR) &&
+        Number(mR?.conversa_id) === convR && mR?.turno_id === turnoR && entregueDe(idR) === "true", mR);
+      f.check("T094 reinício NÃO reexecuta a tarefa (terminado_em intacto, status terminou, retorno durável igual)",
+        terminadoEm(idR) === terminadoAntes && statusDe(idR) === "terminou" &&
+        retornoResposta(idR) === "Resposta completa: " + tarefaR, { antes: terminadoAntes, depois: terminadoEm(idR) });
+      f.check("T094 reinício NÃO duplica a entrega (chave entregue + ON CONFLICT: exatamente uma mensagem)",
+        msgCount(idR) === 1, msgCount(idR));
+    } finally {
+      if (chave) await call("DELETE", `/usuarios/${conta}`, { key: OPKEY });
+      psql(`DELETE FROM chat_mensagens WHERE tenant='${conta}';
+        DELETE FROM chat_tarefas WHERE tenant='${conta}';
+        DELETE FROM conversas WHERE tenant='${conta}';
+        DELETE FROM gavetas WHERE tenant='${conta}';
+        DELETE FROM provider_config WHERE escopo='${conta}';
+        DELETE FROM provedores WHERE escopo='${conta}'`);
+      try { execFileSync("docker", ["exec", container, "sh", "-c", pkill(porta)], { stdio: "ignore" }); } catch { /* falso já expirado */ }
+    }
+    f.fechar(blocoT094);
+  });
+
+  /* v3.147 (T098): uma etapa usa o resultado REAL da anterior. O principal vincula B a A
+     (depende_de); o portão segura B até A terminar e injeta o dado real de A na execução de B
+     (sem reexecutar A). Se A falha, B fica impedida — tanto quando B já esperava na fila
+     (impedirDependentes) quanto quando B é delegada depois da falha de A (criarSubagente). */
+  const blocoT098 = "T098: vínculo B usa o resultado real de A — portão, injeção do dado, sem reexecutar e falha de A impede B";
+  await bloco(t, blocoT098, async () => {
+    const f = fiscal();
+    const container = process.env.CONTAINER ?? "";
+    const db = process.env.DBCONTAINER ?? container.replace("-api-", "-db-");
+    const porta = 9979;
+    const endereco = `http://127.0.0.1:${porta}`;
+    const conta = `chat098-${randomBytes(4).toString("hex")}`;
+    const provedor = "suite-t098";
+    const memoria = "suite-t098";
+    const apurar = "Apurar o valor X";
+    const usar = "Usar o valor apurado";
+    const apurarFalha = "Apurar valor FALHA";
+    const dadoA = "O valor apurado é 42. RESULTADO-A-42";
+    const okB = "Cálculo com o dado real 42. RESULTADO-B-OK";
+    const semDado = "RESULTADO-B-SEM-DADO";
+    const codigo = String.raw`
+      const http = require("node:http");
+      const pedidos = []; const execucoes = {};
+      const json = (res, dado) => { res.setHeader("content-type", "application/json"); res.end(JSON.stringify(dado)); };
+      const responder = (res, content, tool_calls) => json(res, { choices: [{ message: { role: "assistant", content, tool_calls } }] });
+      const liberadas = new Set(); const retidas = new Map(); const falhaSet = new Set();
+      const soltar = p => { liberadas.add(p); retidas.get(p)?.(); retidas.delete(p); };
+      const falhar = p => falhaSet.add(p);
+      const executar = (res, pedido, temDado) => {
+        const base = pedido.split("\n")[0];
+        execucoes[base] = (execucoes[base] || 0) + 1;
+        const concluir = () => {
+          if (falhaSet.has(base)) { res.statusCode = 500; return res.end("falha simulada do executor"); }
+          if (base.startsWith("Usar")) return responder(res, temDado ? ${JSON.stringify(okB)} : ${JSON.stringify(semDado)});
+          return responder(res, ${JSON.stringify(dadoA)});
+        };
+        if (liberadas.has(base)) return concluir();
+        retidas.set(base, concluir);
+        res.once("close", () => retidas.delete(base));
+      };
+      http.createServer(async (req, res) => {
+        const url = new URL(req.url, "http://localhost");
+        if (url.pathname === "/estado") return json(res, { pedidos, execucoes });
+        if (url.pathname === "/soltar") { soltar(url.searchParams.get("pedido")); return json(res, { ok: true }); }
+        if (url.pathname === "/falhar") { falhar(url.searchParams.get("pedido")); return json(res, { ok: true }); }
+        let corpo = ""; for await (const p of req) corpo += p;
+        const j = JSON.parse(corpo || "{}");
+        const mensagens = j.messages || [];
+        const nomes = (j.tools || []).map(t => t.function.name);
+        const sistema = String(mensagens[0] && mensagens[0].content || "");
+        const ult = String((mensagens.filter(m => m.role === "user").at(-1) || {}).content || "");
+        if (sistema.startsWith("Chegou um pedido novo para você delegar")) return responder(res, JSON.stringify({ juntar_com: [] }));
+        if (sistema.startsWith("Você é o assistente principal")) return responder(res, JSON.stringify({ juntar: false }));
+        if (sistema.startsWith("Dê o fecho para ser falado em voz alta")) return responder(res, "Resumo falado.");
+        if (/^A tarefa [0-9a-f-]{36}/.test(ult)) return responder(res, "Delegado e recebido.");
+        if (nomes.includes("delegar")) {
+          if (mensagens.some(m => m.role === "tool")) return responder(res, "Delegado e recebido.");
+          if (ult.includes("gráfico")) {
+            const m = ult.match(/[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}/);
+            return responder(res, "", [{ id: "dB", type: "function", function: { name: "delegar",
+              arguments: JSON.stringify({ instrucao: ${JSON.stringify(usar)}, nome: "Calcular Y", depende_de: m ? m[0] : "" }) } }]);
+          }
+          const inst = ult.includes("FALHA") ? ${JSON.stringify(apurarFalha)} : ${JSON.stringify(apurar)};
+          return responder(res, "", [{ id: "dA", type: "function", function: { name: "delegar",
+            arguments: JSON.stringify({ instrucao: inst, nome: "Apurar valor" }) } }]);
+        }
+        pedidos.push({ tipo: "subagente", pedido: ult });
+        const temDado = mensagens.filter(m => m.role === "user").some(m => String(m.content).includes("RESULTADO-A-42"));
+        return executar(res, ult, temDado);
+      }).listen(${porta}, "127.0.0.1");
+      setTimeout(() => process.exit(0), 300000);
+    `;
+    const psql = (sql: string) => execFileSync("docker", [
+      "exec", db, "sh", "-c", 'psql -v ON_ERROR_STOP=1 -U "$POSTGRES_USER" -d "$POSTGRES_DB" -tAc "$1"', "sh", sql,
+    ], { encoding: "utf8" }).trim();
+    const noFalso = (caminho: string) => JSON.parse(execFileSync("docker", [
+      "exec", container, "node", "-e",
+      "fetch(process.argv[1]).then(r=>r.text()).then(t=>process.stdout.write(t)).catch(e=>{console.error(e);process.exitCode=1;})",
+      endereco + caminho,
+    ], { encoding: "utf8", timeout: 5000 }));
+    const soltar = (pedido: string) => noFalso("/soltar?pedido=" + encodeURIComponent(pedido));
+    const falhar = (pedido: string) => noFalso("/falhar?pedido=" + encodeURIComponent(pedido));
+    const esperar = async <T>(ler: () => T, pronto: (v: T) => boolean, teto = 20_000) => {
+      const prazo = Date.now() + teto;
+      let v = ler();
+      while (!pronto(v) && Date.now() < prazo) { await dormir(150); v = ler(); }
+      return v;
+    };
+    let chave = "";
+    const enviar = (pergunta: string, conversa_id = 0) => call("POST", "/chat", { key: chave, corpo: { pergunta, memoria, provedor, conversa_id } });
+    const estados = (id: number) => psql(`SELECT string_agg(id||'|'||status, ',' ORDER BY ordem, id) FROM chat_tarefas
+      WHERE tenant='${conta}' AND conversa_id=${id} AND tipo='subagente'`);
+    const statusDe = (id: string) => psql(`SELECT status FROM chat_tarefas WHERE id='${id}' AND tenant='${conta}'`);
+    const dependeDe = (id: string) => psql(`SELECT coalesce(depende_de,'') FROM chat_tarefas WHERE id='${id}' AND tenant='${conta}'`);
+    const retornoResposta = (id: string) => psql(`SELECT coalesce(retorno->>'resposta','') FROM chat_tarefas WHERE id='${id}' AND tenant='${conta}'`);
+    const avisoDe = (id: string) => psql(`SELECT coalesce(aviso,'') FROM chat_tarefas WHERE id='${id}' AND tenant='${conta}'`);
+
+    const subiu = Boolean(container && db && subirFalso(codigo, porta));
+    f.check("T098 provedor falso no ar com banco de teste configurado", subiu, { porta, container, db });
+    if (!subiu) return f.fechar(blocoT098);
+
+    try {
+      const criada = await call("POST", "/usuarios", { key: OPKEY, corpo: { nome: conta, papel: "usuario" } });
+      chave = String(criada.json?.chave ?? "");
+      f.check("T098 conta isolada criada", criada.status === 201 && Boolean(chave), criada.status);
+      if (!chave) return f.fechar(blocoT098);
+      psql(`INSERT INTO provider_config (escopo, base_url, modelo, max_rodadas, memoria_turnos, ferramentas_internas)
+        VALUES ('${conta}', '', '', 6, 0, true)`);
+      psql(`INSERT INTO provedores (escopo, nome, tipo, base_url, modelo, mcp_interno, ativo, contexto_tokens)
+        VALUES ('${conta}', '${provedor}', 'openai', '${endereco}/v1', 't098-falso', true, true, 32768)`);
+      const gaveta = await call("POST", "/gavetas", { key: chave, corpo: { memoria } });
+      f.check("T098 gaveta de teste criada", gaveta.status === 201, gaveta.texto);
+
+      /* ---- 1: sucesso — A roda (segurada), B vinculada fica na fila (portão), A termina e B recebe o dado REAL ---- */
+      const a1 = await enviar("Apure o valor X.");
+      const convA = Number(a1.json?.conversa_id);
+      const idA = String(a1.json?.tarefa_id ?? "");
+      f.check("T098 A delegada entra rodando", convA > 0 && UUID.test(idA), a1.texto);
+      await esperar(() => estados(convA), (s) => s.includes(idA + "|rodando"));
+      const b1 = await enviar(`Monte o gráfico com o resultado da tarefa ${idA}.`, convA);
+      const idB = String(b1.json?.tarefa_id ?? "");
+      await esperar(() => estados(convA), (s) => s.includes(idB + "|na_fila"));
+      f.check("T098 B criada com vínculo depende_de = id de A", UUID.test(idB) && dependeDe(idB) === idA, { dep: dependeDe(idB), idA });
+      f.check("T098 portão: B fica na_fila enquanto A roda (não executa antes do dado)",
+        estados(convA).includes(idA + "|rodando") && estados(convA).includes(idB + "|na_fila"), estados(convA));
+      soltar(apurar);
+      await esperar(() => estados(convA), (s) => s.includes(idA + "|terminou") && s.includes(idB + "|rodando"));
+      f.check("T098 A terminou com o dado real e o portão liberou B para rodar",
+        statusDe(idA) === "terminou" && retornoResposta(idA) === dadoA && statusDe(idB) === "rodando",
+        { A: retornoResposta(idA), B: statusDe(idB) });
+      soltar(usar);
+      await esperar(() => statusDe(idB), (s) => s === "terminou");
+      f.check("T098 B recebeu o dado REAL de A injetado (RESULTADO-B-OK, não SEM-DADO)",
+        retornoResposta(idB) === okB, retornoResposta(idB));
+      const exec1 = noFalso("/estado").execucoes as Record<string, number>;
+      f.check("T098 B NÃO reexecutou A (A chamada 1x, B chamada 1x)",
+        exec1[apurar] === 1 && exec1[usar] === 1, exec1);
+
+      /* ---- 2: A falha ENQUANTO B espera na fila → impedirDependentes marca B impedida ---- */
+      const f1 = await enviar("Apure o valor FALHA.");
+      const convF = Number(f1.json?.conversa_id);
+      const idA2 = String(f1.json?.tarefa_id ?? "");
+      await esperar(() => estados(convF), (s) => s.includes(idA2 + "|rodando"));
+      const b2 = await enviar(`Monte o gráfico com o resultado da tarefa ${idA2}.`, convF);
+      const idB2 = String(b2.json?.tarefa_id ?? "");
+      await esperar(() => estados(convF), (s) => s.includes(idB2 + "|na_fila"));
+      falhar(apurarFalha);
+      soltar(apurarFalha);
+      await esperar(() => estados(convF), (s) => s.includes(idA2 + "|falhou") && s.includes(idB2 + "|falhou"));
+      f.check("T098 A falhou e B (que esperava) ficou impedida — falhou sem rodar",
+        statusDe(idA2) === "falhou" && statusDe(idB2) === "falhou", estados(convF));
+      f.check("T098 B impedida explica que não recebeu o dado real",
+        /impedido|não foi executado|dependia|não recebeu/i.test(avisoDe(idB2) + " " + retornoResposta(idB2)),
+        { aviso: avisoDe(idB2), retorno: retornoResposta(idB2) });
+      const exec2 = noFalso("/estado").execucoes as Record<string, number>;
+      f.check("T098 B impedida NÃO executou (contador de B inalterado)", exec2[usar] === 1, exec2);
+
+      /* ---- 3: B delegada DEPOIS de A já falhar → criarSubagente impede na hora (não fica presa na fila) ---- */
+      const b3 = await enviar(`Monte o gráfico com o resultado da tarefa ${idA2}.`, convF);
+      const idB3 = String(b3.json?.tarefa_id ?? "");
+      await esperar(() => statusDe(idB3), (s) => s === "falhou" || s === "terminou");
+      f.check("T098 B criada após a falha de A é impedida na criação (falhou, não fica na_fila)",
+        UUID.test(idB3) && statusDe(idB3) === "falhou" && dependeDe(idB3) === idA2, { status: statusDe(idB3), dep: dependeDe(idB3) });
+      f.check("T098 B impedida na criação explica o motivo",
+        /impedido|não foi executado|dependia/i.test(avisoDe(idB3) + " " + retornoResposta(idB3)),
+        { aviso: avisoDe(idB3), retorno: retornoResposta(idB3) });
+    } finally {
+      if (chave) await call("DELETE", `/usuarios/${conta}`, { key: OPKEY });
+      psql(`DELETE FROM chat_mensagens WHERE tenant='${conta}';
+        DELETE FROM chat_tarefas WHERE tenant='${conta}';
+        DELETE FROM conversas WHERE tenant='${conta}';
+        DELETE FROM gavetas WHERE tenant='${conta}';
+        DELETE FROM provider_config WHERE escopo='${conta}';
+        DELETE FROM provedores WHERE escopo='${conta}'`);
+      try { execFileSync("docker", ["exec", container, "sh", "-c", pkill(porta)], { stdio: "ignore" }); } catch { /* falso já expirado */ }
+    }
+    f.fechar(blocoT098);
+  });
+
+  /* v3.147 (T099): uma só voz no chat. O principal é o único que fala com a pessoa —
+     confirmação, resposta direta, status e entrega final saem do mesmo assistente. O rastro
+     gravado não expõe papel interno, instrução entre agentes nem UUID (o rótulo neutro é
+     decisão do painel, provada por clique); texto e voz leem a MESMA entrega (mesma mensagem,
+     mesmo resumo); reabrir e reconectar não duplicam mensagem nem fala. */
+  const blocoT099 = "T099: uma só voz no chat — mesma autoria, mesma entrega em texto e voz, sem exposição interna e sem duplicar";
+  await bloco(t, blocoT099, async () => {
+    const f = fiscal();
+    const container = process.env.CONTAINER ?? "";
+    const db = process.env.DBCONTAINER ?? container.replace("-api-", "-db-");
+    const porta = 9980;
+    const endereco = `http://127.0.0.1:${porta}`;
+    const conta = `chat099-${randomBytes(4).toString("hex")}`;
+    const provedor = "suite-t099";
+    const memoria = "suite-t099";
+    const tarefaA = "Tarefa A longa do t099";
+    const tarefaB = "Tarefa B independente do t099";
+    const perguntaRapida = "Pergunta rápida: quanto é dois mais dois?";
+    const perguntaStatus = "O que você está fazendo e o que está na fila?";
+    const codigo = String.raw`
+      const http = require("node:http");
+      const pedidos = []; const execucoes = {};
+      const json = (res, dado) => { res.setHeader("content-type", "application/json"); res.end(JSON.stringify(dado)); };
+      const responder = (res, content, tool_calls) => json(res, { choices: [{ message: { role: "assistant", content, tool_calls } }] });
+      const liberadas = new Set(); const retidas = new Map();
+      const soltar = p => { liberadas.add(p); retidas.get(p)?.(); retidas.delete(p); };
+      const executar = (res, pedido) => {
+        execucoes[pedido] = (execucoes[pedido] || 0) + 1;
+        const concluir = () => responder(res, "Resposta completa: " + pedido);
+        if (liberadas.has(pedido)) return concluir();
+        retidas.set(pedido, concluir);
+        res.once("close", () => retidas.delete(pedido));
+      };
+      http.createServer(async (req, res) => {
+        const url = new URL(req.url, "http://localhost");
+        if (url.pathname === "/estado") return json(res, { pedidos, execucoes });
+        if (url.pathname === "/soltar") { soltar(url.searchParams.get("pedido")); return json(res, { ok: true }); }
+        let corpo = ""; for await (const p of req) corpo += p;
+        const j = JSON.parse(corpo || "{}");
+        const mensagens = j.messages || [];
+        const nomes = (j.tools || []).map(t => t.function.name);
+        const sistema = String(mensagens[0] && mensagens[0].content || "");
+        const ult = String((mensagens.filter(m => m.role === "user").at(-1) || {}).content || "");
+        if (sistema.startsWith("Chegou um pedido novo para você delegar")) return responder(res, JSON.stringify({ juntar_com: [] }));
+        if (sistema.startsWith("Você é o assistente principal")) return responder(res, JSON.stringify({ juntar: false }));
+        if (sistema.startsWith("Dê o fecho para ser falado em voz alta")) {
+          const d = JSON.parse(ult);
+          pedidos.push({ tipo: "entrega", instrucao: d.instrucao });
+          return responder(res, "Resumo falado: " + d.instrucao);
+        }
+        if (/^A tarefa [0-9a-f-]{36}/.test(ult)) return responder(res, "Delegado e recebido.");
+        if (nomes.includes("delegar")) {
+          const tools = mensagens.filter(m => m.role === "tool");
+          if (ult === ${JSON.stringify(perguntaStatus)}) {
+            if (tools.length) return responder(res, String(tools.at(-1).content));
+            return responder(res, "", [{ id: "gestao", type: "function", function: { name: "subagente_status", arguments: "{}" } }]);
+          }
+          if (tools.length) return responder(res, "Delegado e recebido.");
+          if (ult === ${JSON.stringify(perguntaRapida)}) return responder(res, "Resposta rápida: 4.");
+          return responder(res, "", [{ id: "delegacao", type: "function",
+            function: { name: "delegar", arguments: JSON.stringify({ instrucao: ult, nome: "Executar pedido do teste" }) } }]);
+        }
+        pedidos.push({ tipo: "subagente", pedido: ult });
+        return executar(res, ult);
+      }).listen(${porta}, "127.0.0.1");
+      setTimeout(() => process.exit(0), 300000);
+    `;
+    const psql = (sql: string) => execFileSync("docker", [
+      "exec", db, "sh", "-c", 'psql -v ON_ERROR_STOP=1 -U "$POSTGRES_USER" -d "$POSTGRES_DB" -tAc "$1"', "sh", sql,
+    ], { encoding: "utf8" }).trim();
+    const noFalso = (caminho: string) => JSON.parse(execFileSync("docker", [
+      "exec", container, "node", "-e",
+      "fetch(process.argv[1]).then(r=>r.text()).then(t=>process.stdout.write(t)).catch(e=>{console.error(e);process.exitCode=1;})",
+      endereco + caminho,
+    ], { encoding: "utf8", timeout: 5000 }));
+    const soltar = (pedido: string) => noFalso("/soltar?pedido=" + encodeURIComponent(pedido));
+    const esperar = async <T>(ler: () => T, pronto: (v: T) => boolean, teto = 20_000) => {
+      const prazo = Date.now() + teto;
+      let v = ler();
+      while (!pronto(v) && Date.now() < prazo) { await dormir(150); v = ler(); }
+      return v;
+    };
+    let chave = "";
+    const enviar = (pergunta: string, conversa_id = 0) => call("POST", "/chat", { key: chave, corpo: { pergunta, memoria, provedor, conversa_id } });
+    const estados = (id: number) => psql(`SELECT string_agg(id||'|'||status, ',' ORDER BY ordem, id) FROM chat_tarefas
+      WHERE tenant='${conta}' AND conversa_id=${id} AND tipo='subagente'`);
+    const statusDe = (id: string) => psql(`SELECT status FROM chat_tarefas WHERE id='${id}' AND tenant='${conta}'`);
+    const entregueDe = (id: string) => psql(`SELECT entregue::text FROM chat_tarefas WHERE id='${id}' AND tenant='${conta}'`);
+    const turnoDe = (id: string) => psql(`SELECT turno_id::text FROM chat_tarefas WHERE id='${id}' AND tenant='${conta}'`);
+    const msgCount = (id: string) => Number(psql(`SELECT count(*) FROM chat_mensagens WHERE tenant='${conta}' AND tarefa_subagente_id='${id}'`));
+    const msgRow = (id: string) => {
+      const s = psql(`SELECT row_to_json(t) FROM (SELECT texto, resumo_voz, papel, turno_id::text, conversa_id FROM chat_mensagens
+        WHERE tenant='${conta}' AND tarefa_subagente_id='${id}') t`);
+      return s ? JSON.parse(s) as { texto: string; resumo_voz: string | null; papel: string; turno_id: string; conversa_id: number } : null;
+    };
+    const mensagensDoAssistente = (conversa: number) => Number(psql(`SELECT count(*) FROM chat_mensagens
+      WHERE tenant='${conta}' AND conversa_id=${conversa} AND papel='assistant'`));
+    const rastroDaConversa = (conversa: number) => psql(`SELECT coalesce(string_agg(rastro::text, E'\n'), '') FROM chat_mensagens
+      WHERE tenant='${conta}' AND conversa_id=${conversa} AND papel='assistant'`);
+    const ferramentasDaConversa = (conversa: number) => psql(`SELECT coalesce(string_agg(ferramentas::text, E'\n'), '') FROM chat_mensagens
+      WHERE tenant='${conta}' AND conversa_id=${conversa} AND papel='assistant'`);
+
+    const subiu = Boolean(container && db && subirFalso(codigo, porta));
+    f.check("T099 provedor falso no ar com banco de teste configurado", subiu, { porta, container, db });
+    if (!subiu) return f.fechar(blocoT099);
+
+    try {
+      const criada = await call("POST", "/usuarios", { key: OPKEY, corpo: { nome: conta, papel: "usuario" } });
+      chave = String(criada.json?.chave ?? "");
+      f.check("T099 conta isolada criada", criada.status === 201 && Boolean(chave), criada.status);
+      if (!chave) return f.fechar(blocoT099);
+      psql(`INSERT INTO provider_config (escopo, base_url, modelo, max_rodadas, memoria_turnos, ferramentas_internas)
+        VALUES ('${conta}', '', '', 4, 0, true)`);
+      psql(`INSERT INTO provedores (escopo, nome, tipo, base_url, modelo, mcp_interno, ativo, contexto_tokens)
+        VALUES ('${conta}', '${provedor}', 'openai', '${endereco}/v1', 't099-falso', true, true, 32768)`);
+      const gaveta = await call("POST", "/gavetas", { key: chave, corpo: { memoria } });
+      f.check("T099 gaveta de teste criada", gaveta.status === 201, gaveta.texto);
+
+      /* ---- 0: pergunta DIRETA numa conversa (sem delegar) não entra no fecho de voz ---- */
+      const direta = await enviar(perguntaRapida);
+      const convDireta = Number(direta.json?.conversa_id);
+      f.check("T099 resposta direta: o assistente responde sem passar pela fila",
+        direta.status === 200 && direta.json?.resposta === "Resposta rápida: 4." && !direta.json?.tarefa_id, direta.texto.slice(0, 160));
+      const fechoDireta = await consultarFecho(chave, convDireta);
+      f.check("T099 fila de áudio não pega fala de chat direto (fecho de voz fica aguardando, sem texto)",
+        fechoDireta.status === 200 && fechoDireta.json?.estado === "aguardando" && (fechoDireta.json?.texto ?? null) === null, fechoDireta.json);
+
+      /* ---- 1: A delegada (segurada); confirmação, pergunta independente, B na fila e status ---- */
+      const a1 = await enviar(tarefaA);
+      const convA = Number(a1.json?.conversa_id);
+      const idA = String(a1.json?.tarefa_id ?? "");
+      f.check("T099 A delegada entra rodando e o principal confirma",
+        convA > 0 && UUID.test(idA) && a1.json?.resposta === "Delegado e recebido.", a1.texto.slice(0, 200));
+      await esperar(() => estados(convA), (s) => s.includes(idA + "|rodando"));
+      const rapida = await enviar(perguntaRapida, convA);
+      f.check("T099 pergunta independente enquanto A roda: mesma autoria (principal), resposta na hora e A não sai da execução",
+        rapida.status === 200 && rapida.json?.resposta === "Resposta rápida: 4." &&
+        estados(convA) === idA + "|rodando", { resposta: rapida.json?.resposta, estados: estados(convA) });
+      f.check("T099 até aqui só o principal falou: 2 mensagens do assistente, nenhuma entrega publicada ainda",
+        mensagensDoAssistente(convA) === 2 && msgCount(idA) === 0,
+        { assistente: mensagensDoAssistente(convA), entregues: msgCount(idA) });
+      const b1 = await enviar(tarefaB, convA);
+      const idB = String(b1.json?.tarefa_id ?? "");
+      await esperar(() => estados(convA), (s) => s.includes(idB + "|na_fila"));
+      f.check("T099 B entra na fila da mesma conversa sem esperar A",
+        UUID.test(idB) && estados(convA) === `${idA}|rodando,${idB}|na_fila`, estados(convA));
+      const status = await enviar(perguntaStatus, convA);
+      const txtStatus = String(status.json?.resposta ?? "");
+      f.check("T099 progresso vem do mesmo assistente com status verdadeiro (A rodando, B na fila)",
+        status.status === 200 && txtStatus.includes(tarefaA) && txtStatus.includes(tarefaB) && /Fila \(1\)/.test(txtStatus),
+        txtStatus.slice(0, 240));
+
+      /* ---- 2: A termina e o principal publica UMA entrega; texto e voz leem essa MESMA mensagem ---- */
+      soltar(tarefaA);
+      await esperar(() => entregueDe(idA), (e) => e === "true");
+      const mA = msgRow(idA);
+      f.check("T099 entrega de A: UMA mensagem do assistente vinculada à tarefa, no turno e na conversa certos",
+        msgCount(idA) === 1 && mA?.papel === "assistant" && String(mA?.texto ?? "").includes("Resposta completa: " + tarefaA) &&
+        Number(mA?.conversa_id) === convA && mA?.turno_id === turnoDe(idA), mA);
+      const fechoA = await consultarFecho(chave, convA);
+      f.check("T099 voz lê a MESMA entrega publicada (fecho é o resumo da mensagem do principal, não outra resposta)",
+        fechoA.status === 200 && fechoA.json?.estado === "pronto" && fechoA.json?.tarefa_id === idA &&
+        String(fechoA.json?.texto ?? "").includes("Resumo falado: " + tarefaA) &&
+        String(fechoA.json?.texto ?? "") === String(mA?.resumo_voz ?? ""),
+        { fecho: fechoA.json, resumo: mA?.resumo_voz });
+
+      /* ---- 3: reabrir / reconectar não duplica nem re-fala ---- */
+      const hist1 = await call("GET", `/conversas/${convA}`, { key: chave });
+      const hist2 = await call("GET", `/conversas/${convA}`, { key: chave });
+      const ids1 = (hist1.json?.mensagens ?? []).map((m: any) => m.id).join(",");
+      const ids2 = (hist2.json?.mensagens ?? []).map((m: any) => m.id).join(",");
+      const entregasA = (hist2.json?.mensagens ?? []).filter((m: any) => m.tarefa_subagente_id === idA).length;
+      f.check("T099 reabrir (GET /conversas/:id duas vezes) devolve a mesma lista, com UMA entrega de A",
+        hist1.status === 200 && hist2.status === 200 && ids1 === ids2 && entregasA === 1, { ids1, ids2, entregasA });
+      const fechoDepois = await consultarFecho(chave, convA, idA);
+      f.check("T099 cursor de voz depois_de=A não repete a fala de A",
+        fechoDepois.status === 200 && fechoDepois.json?.tarefa_id !== idA && !String(fechoDepois.json?.texto ?? "").includes("Resumo falado: " + tarefaA),
+        fechoDepois.json);
+
+      /* ---- 4: o rastro gravado não expõe papel interno, instrução entre agentes nem UUID; o cru fica no diagnóstico ---- */
+      const rastroTxt = rastroDaConversa(convA);
+      const ferramentasTxt = ferramentasDaConversa(convA);
+      f.check("T099 rastro gravado não traz a instrução entre agentes nem o UUID da tarefa (só tipo/servidor/nome/tempo)",
+        rastroTxt.includes("delegar") && !rastroTxt.includes("instrucao") &&
+        !rastroTxt.includes(tarefaA) && !rastroTxt.includes(idA), rastroTxt.slice(0, 300));
+      f.check("T099 diagnóstico separado: o argumento cru da delegação continua guardado em chat_mensagens.ferramentas",
+        ferramentasTxt.includes("instrucao") && ferramentasTxt.includes(tarefaA), ferramentasTxt.slice(0, 200));
+    } finally {
+      if (chave) await call("DELETE", `/usuarios/${conta}`, { key: OPKEY });
+      psql(`DELETE FROM chat_mensagens WHERE tenant='${conta}';
+        DELETE FROM chat_tarefas WHERE tenant='${conta}';
+        DELETE FROM conversas WHERE tenant='${conta}';
+        DELETE FROM gavetas WHERE tenant='${conta}';
+        DELETE FROM provider_config WHERE escopo='${conta}';
+        DELETE FROM provedores WHERE escopo='${conta}'`);
+      try { execFileSync("docker", ["exec", container, "sh", "-c", pkill(porta)], { stdio: "ignore" }); } catch { /* falso já expirado */ }
+    }
+    f.fechar(blocoT099);
+  });
+
+  /* v3.147 (T095): dúvidas e correções voltam à mesma tarefa. A fala é DURÁVEL
+     (chat_falas: recebida ≠ aplicada) e vale para tarefa rodando E na fila; a dúvida do
+     executor pausa a tarefa em aguardando (solta a vaga) e a resposta retoma o MESMO pedido. */
+  const blocoT095 = "T095: dúvidas e correções voltam à mesma tarefa — fala durável na fila e no andamento, aguardando sem vaga, retoma e reinício";
+  await bloco(t, blocoT095, async () => {
+    const f = fiscal();
+    const container = process.env.CONTAINER ?? "";
+    const db = process.env.DBCONTAINER ?? container.replace("-api-", "-db-");
+    const porta = 9981;
+    const endereco = `http://127.0.0.1:${porta}`;
+    const conta = `chat095-${randomBytes(4).toString("hex")}`;
+    const provedor = "suite-t095";
+    const memoria = "suite-t095";
+    const tarefaA = "Tarefa A do ajuste em andamento";
+    const tarefaB = "Tarefa B do ajuste na fila";
+    const tarefaC = "Tarefa C reinicio com fala";
+    const tarefaD = "Tarefa D duvida do mes";
+    const tarefaE = "Tarefa E independente segue";
+    const falaA = "use julho, não junho (AJUSTE-A)";
+    const falaB = "use julho, não junho (AJUSTE-B)";
+    const falaC = "use julho, não junho (AJUSTE-C)";
+    const falaD = "use julho (AJUSTE-D)";
+    const duvidaD = "Qual mês usar no relatório? (PORQUE-D-095)";
+    const respostaDuvida = "Use julho no relatório";
+    /* o mesmo falso nas duas pontas: `liberarC` prepara a rodada seguinte ao reinício (a
+       tarefa C retomada tem de responder sem esperar soltura — o processo novo não guarda estado). */
+    const montarCodigo = (liberarC: boolean) => String.raw`
+      const http = require("node:http");
+      const execucoes = {}; const comFala = {};
+      const json = (res, dado) => { res.setHeader("content-type", "application/json"); res.end(JSON.stringify(dado)); };
+      const responder = (res, content, tool_calls) => json(res, { choices: [{ message: { role: "assistant", content, tool_calls } }] });
+      const liberadas = new Set([${liberarC ? JSON.stringify(tarefaC) : ""}]);
+      const retidas = new Map();
+      const soltar = p => { liberadas.add(p); retidas.get(p)?.(); retidas.delete(p); };
+      /* prefixo que o servidor põe na fala do ajuste, dentro do payload do executor */
+      const FALA = "ajustou o pedido enquanto você trabalhava";
+      const executar = (res, pedido, mensagens) => {
+        const base = pedido.split("\n")[0];
+        execucoes[base] = (execucoes[base] || 0) + 1;
+        const falas = mensagens.filter(m => m.role === "user" && String(m.content).includes(FALA));
+        if (falas.length) comFala[base] = (comFala[base] || 0) + 1;
+        const achado = falas.length ? String(falas[0].content).match(/AJUSTE-[A-Z]/) : null;
+        const marcador = achado ? achado[0] : "?";
+        const concluir = () => {
+          if (base.startsWith("Tarefa D")) {
+            if (falas.length) return responder(res, "RESPOSTA-D-APLICADA " + marcador + " concluida no mesmo pedido");
+            if (!mensagens.some(m => m.role === "tool" && String(m.content).includes("Pergunta enviada ao principal")))
+              return responder(res, "", [{ id: "esc", type: "function", function: { name: "pedir_esclarecimento", arguments: JSON.stringify({ pergunta: ${JSON.stringify(duvidaD)} }) } }]);
+            return responder(res, "RESPOSTA-D-SEM-ESCLARECIMENTO");
+          }
+          if (falas.length) return responder(res, "APLICADO " + base + " — " + marcador + " aplicado no mesmo pedido");
+          return responder(res, "Resposta completa: " + pedido);
+        };
+        if (liberadas.has(base)) return concluir();
+        /* só A e C seguram a execução: as outras respondem na hora (fila/duvida/independente) */
+        if (base.startsWith("Tarefa A") || base.startsWith("Tarefa C")) {
+          retidas.set(base, concluir);
+          res.once("close", () => retidas.delete(base));
+          return;
+        }
+        return concluir();
+      };
+      http.createServer(async (req, res) => {
+        const url = new URL(req.url, "http://localhost");
+        if (url.pathname === "/estado") return json(res, { execucoes, comFala });
+        if (url.pathname === "/soltar") { soltar(url.searchParams.get("pedido")); return json(res, { ok: true }); }
+        let corpo = ""; for await (const p of req) corpo += p;
+        const j = JSON.parse(corpo || "{}");
+        const mensagens = j.messages || [];
+        const nomes = (j.tools || []).map(t => t.function.name);
+        const sistema = String(mensagens[0] && mensagens[0].content || "");
+        const ult = String((mensagens.filter(m => m.role === "user").at(-1) || {}).content || "");
+        if (sistema.startsWith("Chegou um pedido novo para você delegar")) return responder(res, JSON.stringify({ juntar_com: [] }));
+        if (sistema.startsWith("Você é o assistente principal")) return responder(res, JSON.stringify({ juntar: false }));
+        if (sistema.startsWith("Dê o fecho para ser falado em voz alta")) {
+          const d = JSON.parse(ult);
+          return responder(res, "Resumo falado: " + String(d.instrucao || "").slice(0, 160));
+        }
+        if (/^A tarefa [0-9a-f-]{36}/.test(ult)) return responder(res, "Delegado e recebido.");
+        if (nomes.includes("delegar")) {
+          const tools = mensagens.filter(m => m.role === "tool");
+          /* a resposta à dúvida chega como fala da pessoa: o principal confere o estado e
+             manda a resposta ao MESMO pedido por subagente_falar */
+          if (/^Use julho/i.test(ult)) {
+            if (tools.some(m => String(m.content).includes("Esclarecimento registrado")))
+              return responder(res, "Anotado — mandei o mês para o mesmo pedido.");
+            const aviso = tools.map(m => String(m.content)).find(c => c.includes("aguardando esclarecimento"));
+            if (!aviso) {
+              if (tools.length) return responder(res, "Não achei o pedido aguardando.");
+              return responder(res, "", [{ id: "st", type: "function", function: { name: "subagente_status", arguments: "{}" } }]);
+            }
+            const idD = (aviso.match(/[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}/) || [""])[0];
+            return responder(res, "", [{ id: "fd", type: "function", function: { name: "subagente_falar",
+              arguments: JSON.stringify({ id: idD, texto: ${JSON.stringify(falaD)} }) } }]);
+          }
+          if (tools.length) return responder(res, "Delegado e recebido.");
+          if (/^Tarefa [A-E] /.test(ult)) {
+            const nome = "Tarefa " + ult.slice(7, 8);
+            return responder(res, "", [{ id: "d" + nome, type: "function", function: { name: "delegar",
+              arguments: JSON.stringify({ instrucao: ult.split("\n")[0], nome }) } }]);
+          }
+          return responder(res, "Certo.");
+        }
+        /* executor: o pedido é a instrução (a última mensagem user pode ser a fala do ajuste) */
+        const instr = (mensagens.find(m => m.role === "user" && String(m.content).startsWith("Tarefa ")) || {}).content || ult;
+        return executar(res, String(instr), mensagens);
+      }).listen(${porta}, "127.0.0.1");
+      setTimeout(() => process.exit(0), 900000);
+    `;
+    const psql = (sql: string) => execFileSync("docker", [
+      "exec", db, "sh", "-c", 'psql -v ON_ERROR_STOP=1 -U "$POSTGRES_USER" -d "$POSTGRES_DB" -tAc "$1"', "sh", sql,
+    ], { encoding: "utf8" }).trim();
+    const noFalso = (caminho: string) => JSON.parse(execFileSync("docker", [
+      "exec", container, "node", "-e",
+      "fetch(process.argv[1]).then(r=>r.text()).then(t=>process.stdout.write(t)).catch(e=>{console.error(e);process.exitCode=1;})",
+      endereco + caminho,
+    ], { encoding: "utf8", timeout: 5000 }));
+    const soltar = (pedido: string) => noFalso("/soltar?pedido=" + encodeURIComponent(pedido));
+    const estadoFalso = () => noFalso("/estado");
+    const esperar = async <T>(ler: () => T, pronto: (v: T) => boolean, teto = 25_000) => {
+      const prazo = Date.now() + teto;
+      let v = ler();
+      while (!pronto(v) && Date.now() < prazo) { await dormir(150); v = ler(); }
+      return v;
+    };
+    let chave = "";
+    const enviar = (pergunta: string, conversa_id = 0) => call("POST", "/chat", { key: chave, corpo: { pergunta, memoria, provedor, conversa_id } });
+    const falar = (id: string, texto: string) => call("POST", `/chat/tarefa/${id}/fala`, { key: chave, corpo: { texto } });
+    const estados = (id: number) => psql(`SELECT string_agg(id||'|'||status, ',' ORDER BY ordem, id) FROM chat_tarefas
+      WHERE tenant='${conta}' AND conversa_id=${id} AND tipo='subagente'`);
+    const statusDe = (id: string) => psql(`SELECT status FROM chat_tarefas WHERE id='${id}' AND tenant='${conta}'`);
+    const entregueDe = (id: string) => psql(`SELECT entregue::text FROM chat_tarefas WHERE id='${id}' AND tenant='${conta}'`);
+    const aguardandoDe = (id: string) => psql(`SELECT aguardando::text FROM chat_tarefas WHERE id='${id}' AND tenant='${conta}'`);
+    const duvidaDe = (id: string) => psql(`SELECT coalesce(duvida,'') FROM chat_tarefas WHERE id='${id}' AND tenant='${conta}'`);
+    const ordemDe = (id: string) => psql(`SELECT ordem FROM chat_tarefas WHERE id='${id}' AND tenant='${conta}'`);
+    const falas = (id: string) => psql(`SELECT string_agg(estado||'|'||texto, ' ~ ' ORDER BY id) FROM chat_falas WHERE tarefa_id='${id}' AND tenant='${conta}'`);
+    const falasAplicadas = (id: string) => Number(psql(`SELECT count(*) FROM chat_falas WHERE tarefa_id='${id}' AND tenant='${conta}' AND estado='aplicada'`));
+    const msgDe = (id: string) => psql(`SELECT coalesce(string_agg(texto, ' ~ '), '') FROM chat_mensagens WHERE tenant='${conta}' AND tarefa_subagente_id='${id}'`);
+    const msgCount = (id: string) => Number(psql(`SELECT count(*) FROM chat_mensagens WHERE tenant='${conta}' AND tarefa_subagente_id='${id}'`));
+    const tasksDaConversa = (id: number) => Number(psql(`SELECT count(*) FROM chat_tarefas WHERE tenant='${conta}' AND conversa_id=${id} AND tipo='subagente'`));
+
+    const subiu = Boolean(container && db && subirFalso(montarCodigo(false), porta));
+    f.check("T095 provedor falso no ar com banco de teste configurado", subiu, { porta, container, db });
+    if (!subiu) return f.fechar(blocoT095);
+
+    try {
+      const criada = await call("POST", "/usuarios", { key: OPKEY, corpo: { nome: conta, papel: "usuario" } });
+      chave = String(criada.json?.chave ?? "");
+      f.check("T095 conta isolada criada", criada.status === 201 && Boolean(chave), criada.status);
+      if (!chave) return f.fechar(blocoT095);
+      psql(`INSERT INTO provider_config (escopo, base_url, modelo, max_rodadas, memoria_turnos, ferramentas_internas)
+        VALUES ('${conta}', '', '', 6, 0, true)`);
+      psql(`INSERT INTO provedores (escopo, nome, tipo, base_url, modelo, mcp_interno, ativo, contexto_tokens)
+        VALUES ('${conta}', '${provedor}', 'openai', '${endereco}/v1', 't095-falso', true, true, 32768)`);
+      const gaveta = await call("POST", "/gavetas", { key: chave, corpo: { memoria } });
+      f.check("T095 gaveta de teste criada", gaveta.status === 201, gaveta.texto);
+
+      /* ---- 1: A roda (segurada), B entra na fila; a fala é registrada nas DUAS, sem mexer na ordem ---- */
+      const a1 = await enviar(tarefaA);
+      const conv = Number(a1.json?.conversa_id);
+      const idA = String(a1.json?.tarefa_id ?? "");
+      await esperar(() => estados(conv), (s) => s.includes(idA + "|rodando"));
+      const b1 = await enviar(tarefaB, conv);
+      const idB = String(b1.json?.tarefa_id ?? "");
+      await esperar(() => estados(conv), (s) => s.includes(idB + "|na_fila"));
+      const ordemB = ordemDe(idB);
+      const fB = await falar(idB, falaB);
+      f.check("T095 fala no pedido da FILA aceita (200) e gravada como recebida (não aplicada), sem perder a posição",
+        fB.status === 200 && fB.json?.ok === true && falas(idB) === "recebida|" + falaB &&
+        statusDe(idB) === "na_fila" && ordemDe(idB) === ordemB, { status: fB.status, falas: falas(idB), ordem: ordemDe(idB) });
+      const fA = await falar(idA, falaA);
+      f.check("T095 fala no pedido EM ANDAMENTO aceita (200), gravada como recebida e o executor ainda não a consumiu",
+        fA.status === 200 && fA.json?.ok === true && falas(idA) === "recebida|" + falaA &&
+        !estadoFalso().comFala?.[tarefaA], { status: fA.status, falas: falas(idA), falso: estadoFalso() });
+
+      /* ---- 2: solta A: o texto sai, a fala chega antes de fechar → a MESMA tarefa ajusta e entrega ---- */
+      soltar(tarefaA);
+      await esperar(() => entregueDe(idA), (e) => e === "true", 30_000);
+      const txtA = msgDe(idA);
+      f.check("T095 a fala em ANDAMENTO é aplicada no MESMO pedido (A) e a entrega sai já ajustada",
+        statusDe(idA) === "terminou" && entregueDe(idA) === "true" && msgCount(idA) === 1 &&
+        txtA.includes("APLICADO " + tarefaA) && txtA.includes("AJUSTE-A"), txtA.slice(0, 240));
+      f.check("T095 fala de A marcada como aplicada (com hora) e consumida UMA vez",
+        falas(idA) === "aplicada|" + falaA && falasAplicadas(idA) === 1 &&
+        Number(psql(`SELECT count(*) FROM chat_falas WHERE tarefa_id='${idA}' AND tenant='${conta}' AND aplicado_em IS NOT NULL`)) === 1 &&
+        estadoFalso().comFala?.[tarefaA] === 1, { falas: falas(idA), falso: estadoFalso() });
+      await esperar(() => entregueDe(idB), (e) => e === "true", 30_000);
+      const txtB = msgDe(idB);
+      f.check("T095 o pedido que estava na FILA lê o ajuste ao COMEÇAR, no mesmo id, e entrega ajustado",
+        statusDe(idB) === "terminou" && msgCount(idB) === 1 && txtB.includes("APLICADO " + tarefaB) &&
+        txtB.includes("AJUSTE-B") && falasAplicadas(idB) === 1, txtB.slice(0, 240));
+      f.check("T095 ajuste da fila não criou tarefa nova nem duplicou (A e B, um pedido cada)",
+        tasksDaConversa(conv) === 2, estados(conv));
+
+      /* ---- 3: dúvida do executor: pausa em aguardando, pergunta na conversa, e a vaga fica LIVRE ---- */
+      const d1 = await enviar(tarefaD, conv);
+      const idD = String(d1.json?.tarefa_id ?? "");
+      await esperar(() => aguardandoDe(idD), (a) => a === "true");
+      f.check("T095 dúvida do executor: tarefa volta para a fila em AGUARDANDO (não terminou, não entregou) com a pergunta gravada",
+        statusDe(idD) === "na_fila" && aguardandoDe(idD) === "true" && duvidaDe(idD) === duvidaD &&
+        entregueDe(idD) === "false", { status: statusDe(idD), aguardando: aguardandoDe(idD), duvida: duvidaDe(idD) });
+      f.check("T095 a pergunta chega na conversa em linguagem natural (❓ … precisa de um esclarecimento)",
+        psql(`SELECT count(*) FROM chat_mensagens WHERE tenant='${conta}' AND conversa_id=${conv}
+          AND texto LIKE '%precisa de um esclarecimento%' AND texto LIKE '%${duvidaD.slice(0, 20)}%'`) === "1",
+        psql(`SELECT coalesce(string_agg(texto, ' ~ '), '') FROM chat_mensagens WHERE tenant='${conta}' AND conversa_id=${conv} AND texto LIKE '%esclarecimento%'`));
+      const e1 = await enviar(tarefaE, conv);
+      const idE = String(e1.json?.tarefa_id ?? "");
+      await esperar(() => entregueDe(idE), (e) => e === "true", 30_000);
+      f.check("T095 tarefa aguardando NÃO ocupa a vaga: a independente (E) roda e entrega enquanto D espera resposta",
+        statusDe(idE) === "terminou" && entregueDe(idE) === "true" && statusDe(idD) === "na_fila" &&
+        aguardandoDe(idD) === "true", { E: statusDe(idE), D: statusDe(idD) });
+
+      /* ---- 4: a resposta volta pelo principal (subagente_falar) e retoma a MESMA tarefa ---- */
+      const antes = tasksDaConversa(conv);
+      const resp = await enviar(respostaDuvida, conv);
+      await esperar(() => entregueDe(idD), (e) => e === "true", 30_000);
+      const txtD = msgDe(idD);
+      f.check("T095 a resposta à dúvida retoma o MESMO pedido (mesmo id, sem abrir tarefa nova) e a entrega sai com o dado respondido",
+        resp.status === 200 && tasksDaConversa(conv) === antes && statusDe(idD) === "terminou" &&
+        aguardandoDe(idD) === "false" && duvidaDe(idD) === "" && msgCount(idD) === 1 &&
+        txtD.includes("RESPOSTA-D-APLICADA") && txtD.includes("AJUSTE-D"), { resposta: resp.json?.resposta, txt: txtD.slice(0, 200) });
+      f.check("T095 a fala que respondeu a dúvida fica registrada como aplicada UMA vez",
+        falasAplicadas(idD) === 1 && estadoFalso().comFala?.[tarefaD] === 1, falas(idD));
+
+      /* ---- 5: reinício com fala ainda NÃO consumida: o ajuste não some nem é aplicado duas vezes ---- */
+      const c1 = await enviar(tarefaC, conv);
+      const idC = String(c1.json?.tarefa_id ?? "");
+      await esperar(() => estados(conv), (s) => s.includes(idC + "|rodando"));
+      const fC = await falar(idC, falaC);
+      f.check("T095 antes do reinício: fala em C registrada como recebida e ainda não consumida (retida na 1ª rodada)",
+        fC.status === 200 && falas(idC) === "recebida|" + falaC && falasAplicadas(idC) === 0 &&
+        !estadoFalso().comFala?.[tarefaC], { falas: falas(idC), falso: estadoFalso() });
+      execFileSync("docker", ["restart", container], { stdio: "ignore" });
+      /* o falso vive DENTRO do container: sobe de novo antes de o serviço atender */
+      subirFalso(montarCodigo(true), porta);
+      let vivo = 0;
+      for (let i = 0; i < 60; i++) {
+        try { const p = await fetch(BASE + "/health"); if (p.status === 200) { vivo = i + 1; break; } } catch { /* subindo */ }
+        await dormir(2000);
+      }
+      f.check("T095 serviço volta ao ar após o reinício", vivo > 0, "health nunca respondeu");
+      await esperar(() => entregueDe(idC), (e) => e === "true", 60_000);
+      const txtC = msgDe(idC);
+      f.check("T095 reinício antes do consumo: a fala NÃO sumiu — a tarefa retomada aplica o ajuste e entrega",
+        statusDe(idC) === "terminou" && entregueDe(idC) === "true" && msgCount(idC) === 1 &&
+        txtC.includes("APLICADO " + tarefaC) && txtC.includes("AJUSTE-C"), txtC.slice(0, 240));
+      f.check("T095 reinício: a fala foi aplicada UMA vez (uma linha aplicada; um único payload com o ajuste)",
+        falasAplicadas(idC) === 1 && Number(psql(`SELECT count(*) FROM chat_falas WHERE tarefa_id='${idC}' AND tenant='${conta}'`)) === 1 &&
+        estadoFalso().comFala?.[tarefaC] === 1, { falas: falas(idC), falso: estadoFalso() });
+      f.check("T095 reinício: a retomada avisa a pessoa e não cria tarefa nova",
+        psql(`SELECT count(*) FROM chat_mensagens WHERE tenant='${conta}' AND conversa_id=${conv} AND texto LIKE '%retomei de onde ela parou%'`) === "1" &&
+        statusDe(idC) === "terminou", estados(conv));
+
+      /* ---- 6: reinício DEPOIS do consumo salvo: não reaplica nem reexecuta ---- */
+      execFileSync("docker", ["restart", container], { stdio: "ignore" });
+      subirFalso(montarCodigo(true), porta);
+      let vivo2 = 0;
+      for (let i = 0; i < 60; i++) {
+        try { const p = await fetch(BASE + "/health"); if (p.status === 200) { vivo2 = i + 1; break; } } catch { /* subindo */ }
+        await dormir(2000);
+      }
+      await dormir(3000);
+      const falso2 = estadoFalso();
+      f.check("T095 reinício depois do consumo: o ajuste não é reaplicado nem a tarefa reexecutada",
+        vivo2 > 0 && falasAplicadas(idC) === 1 && msgCount(idC) === 1 &&
+        statusDe(idC) === "terminou" && entregueDe(idC) === "true" && !falso2.execucoes?.[tarefaC],
+        { execucoes: falso2.execucoes, falas: falas(idC), msgs: msgCount(idC) });
+    } finally {
+      if (chave) await call("DELETE", `/usuarios/${conta}`, { key: OPKEY });
+      psql(`DELETE FROM chat_falas WHERE tenant='${conta}';
+        DELETE FROM chat_mensagens WHERE tenant='${conta}';
+        DELETE FROM chat_tarefas WHERE tenant='${conta}';
+        DELETE FROM conversas WHERE tenant='${conta}';
+        DELETE FROM gavetas WHERE tenant='${conta}';
+        DELETE FROM provider_config WHERE escopo='${conta}';
+        DELETE FROM provedores WHERE escopo='${conta}'`);
+      try { execFileSync("docker", ["exec", container, "sh", "-c", pkill(porta)], { stdio: "ignore" }); } catch { /* falso já expirado */ }
+    }
+    f.fechar(blocoT095);
+  });
+
+  /* v3.147 (T096): o arquivo acompanha o pedido — anexos ficam na LINHA da tarefa (fila e
+     reinício leem dali), a nota com nome+id chega ao executor, o envio em blocos retoma do
+     ponto em que parou e o anexo de outra conta não entra no pedido de ninguém. */
+  const blocoT096 = "T096: arquivos acompanham o pedido — envio em blocos com retomada, anexo na fila, nota no executor e isolamento entre contas";
+  await bloco(t, blocoT096, async () => {
+    const f = fiscal();
+    const container = process.env.CONTAINER ?? "";
+    const db = process.env.DBCONTAINER ?? container.replace("-api-", "-db-");
+    const porta = 9983;
+    const endereco = `http://127.0.0.1:${porta}`;
+    const conta = `chat096a-${randomBytes(4).toString("hex")}`;
+    const contaB = `chat096b-${randomBytes(4).toString("hex")}`;
+    const provedor = "suite-t096";
+    const memoria = "suite-t096";
+    const p1 = "Tarefa P1 compre o relatório anexado";
+    const p2 = "Tarefa P2 confira o contrato anexado";
+    const p3 = "Tarefa P3 leia o anexo de fora";
+    const codigo = String.raw`
+      const http = require("node:http");
+      const vistos = {};
+      const json = (res, dado) => { res.setHeader("content-type", "application/json"); res.end(JSON.stringify(dado)); };
+      const responder = (res, content, tool_calls) => json(res, { choices: [{ message: { role: "assistant", content, tool_calls } }] });
+      const tc = (id, name, args) => ({ id, type: "function", function: { name, arguments: JSON.stringify(args) } });
+      const liberadas = new Set(); const retidas = new Map();
+      const soltar = p => { liberadas.add(p); retidas.get(p)?.(); retidas.delete(p); };
+      http.createServer(async (req, res) => {
+        const url = new URL(req.url, "http://localhost");
+        if (url.pathname === "/soltar") { soltar(url.searchParams.get("pedido")); return json(res, { ok: true }); }
+        if (url.pathname === "/estado") return json(res, vistos);
+        let corpo = ""; for await (const p of req) corpo += p;
+        const j = JSON.parse(corpo || "{}");
+        const mensagens = j.messages || [];
+        const nomes = (j.tools || []).map(t => t.function.name);
+        const sistema = String(mensagens[0] && mensagens[0].content || "");
+        const ult = String((mensagens.filter(m => m.role === "user").at(-1) || {}).content || "");
+        if (sistema.startsWith("Chegou um pedido novo para você delegar")) return responder(res, JSON.stringify({ juntar_com: [] }));
+        if (sistema.startsWith("Você é o assistente principal")) return responder(res, JSON.stringify({ juntar: false }));
+        if (sistema.startsWith("Dê o fecho para ser falado em voz alta")) {
+          const d = JSON.parse(ult);
+          return responder(res, "Resumo falado: " + String(d.instrucao || "").slice(0, 120));
+        }
+        if (/^A tarefa [0-9a-f-]{36}/.test(ult)) return responder(res, "Delegado e recebido.");
+        if (nomes.includes("delegar")) {
+          if (mensagens.some(m => m.role === "tool")) return responder(res, "Delegado e recebido.");
+          const m = ult.match(/^Tarefa (P[0-9])/);
+          if (m) return responder(res, "", [tc("d" + m[1], "delegar", { instrucao: ult.split("\n")[0], nome: "Tarefa " + m[1] })]);
+          return responder(res, "Certo.");
+        }
+        /* executor: o payload inteiro do pedido fica guardado para o teste inspecionar */
+        const base = ult.split("\n")[0];
+        vistos[base] = ult;
+        const concluir = () => responder(res, "FEITO " + base);
+        if (base.startsWith("Tarefa P1") && !liberadas.has(base)) {
+          retidas.set(base, concluir);
+          res.once("close", () => retidas.delete(base));
+          return;
+        }
+        return concluir();
+      }).listen(${porta}, "127.0.0.1");
+      setTimeout(() => process.exit(0), 600000);
+    `;
+    const psql = (sql: string) => execFileSync("docker", [
+      "exec", db, "sh", "-c", 'psql -v ON_ERROR_STOP=1 -U "$POSTGRES_USER" -d "$POSTGRES_DB" -tAc "$1"', "sh", sql,
+    ], { encoding: "utf8" }).trim();
+    const noFalso = (caminho: string) => JSON.parse(execFileSync("docker", [
+      "exec", container, "node", "-e",
+      "fetch(process.argv[1]).then(r=>r.text()).then(t=>process.stdout.write(t)).catch(e=>{console.error(e);process.exitCode=1;})",
+      endereco + caminho,
+    ], { encoding: "utf8", timeout: 5000 }));
+    const soltar = (pedido: string) => noFalso("/soltar?pedido=" + encodeURIComponent(pedido));
+    const vistos = () => noFalso("/estado") as Record<string, string>;
+    const esperar = async <T>(ler: () => T, pronto: (v: T) => boolean, teto = 25_000) => {
+      const prazo = Date.now() + teto;
+      let v = ler();
+      while (!pronto(v) && Date.now() < prazo) { await dormir(150); v = ler(); }
+      return v;
+    };
+    const blocoDoArquivo = async (chave: string, id: string, dados: Buffer, offset: number, total: number, nome: string, mime: string) => {
+      const q = new URLSearchParams({ id, offset: String(offset), total: String(total), nome, mime });
+      const r = await fetch(`${BASE}/anexos/enviar?${q}`, {
+        method: "POST",
+        headers: { Authorization: "B" + "earer " + chave, "Content-Type": "application/octet-stream" },
+        body: new Uint8Array(dados),
+        signal: AbortSignal.timeout(30_000),
+      });
+      const texto = await r.text();
+      let json: any = null;
+      try { json = JSON.parse(texto); } catch { json = null; }
+      return { status: r.status, json, texto };
+    };
+    const baixar = async (chave: string, id: string) => {
+      const r = await fetch(`${BASE}/anexos/${id}`, { headers: { Authorization: "B" + "earer " + chave }, signal: AbortSignal.timeout(30_000) });
+      return { status: r.status, buf: Buffer.from(await r.arrayBuffer()) };
+    };
+    let chave = "";
+    let chaveB = "";
+    const enviar = (pergunta: string, anexos: { id: string; nome?: string }[], conversa_id = 0) =>
+      call("POST", "/chat", { key: chave, corpo: { pergunta, memoria, provedor, anexos, conversa_id } });
+    const estadoDe = (id: string) => psql(`SELECT status FROM chat_tarefas WHERE id='${id}' AND tenant='${conta}'`);
+    const anexosDaTarefa = (id: string) => psql(`SELECT coalesce(anexos::text,'[]') FROM chat_tarefas WHERE id='${id}' AND tenant='${conta}'`);
+
+    const subiu = Boolean(container && db && subirFalso(codigo, porta));
+    f.check("T096 provedor falso no ar com banco de teste configurado", subiu, { porta, container, db });
+    if (!subiu) return f.fechar(blocoT096);
+
+    try {
+      for (const [nomeConta, papel] of [[conta, "usuario"], [contaB, "usuario"]] as const) {
+        const c = await call("POST", "/usuarios", { key: OPKEY, corpo: { nome: nomeConta, papel } });
+        if (nomeConta === conta) chave = String(c.json?.chave ?? ""); else chaveB = String(c.json?.chave ?? "");
+        f.check(`T096 conta ${nomeConta === conta ? "A" : "B"} criada`, c.status === 201, c.status);
+      }
+      if (!chave || !chaveB) return f.fechar(blocoT096);
+      psql(`INSERT INTO provider_config (escopo, base_url, modelo, max_rodadas, memoria_turnos, ferramentas_internas)
+        VALUES ('${conta}', '', '', 6, 0, true)`);
+      psql(`INSERT INTO provedores (escopo, nome, tipo, base_url, modelo, mcp_interno, ativo, contexto_tokens)
+        VALUES ('${conta}', '${provedor}', 'openai', '${endereco}/v1', 't096-falso', true, true, 32768)`);
+      for (const k of [chave, chaveB]) {
+        const g = await call("POST", "/gavetas", { key: k, corpo: { memoria } });
+        f.check("T096 gaveta criada", g.status === 201, g.texto);
+      }
+
+      /* ---- 1: envio em blocos: um pedaço entra, o status diz onde parou, o resto completa ---- */
+      const textoA = "%PDF-1.4\n" + "Relatório Azimute 4711 — conteúdo do anexo da tarefa P1.\n".repeat(60);
+      const bytesA = Buffer.from(textoA, "utf8");
+      const idAnexo1 = "t096a1" + randomBytes(6).toString("hex");
+      const meio = Math.floor(bytesA.length / 2);
+      const parte1 = await blocoDoArquivo(chave, idAnexo1, bytesA.subarray(0, meio), 0, bytesA.length, "relatorio.pdf", "application/pdf");
+      f.check("T096 primeiro bloco sobe e o servidor diz que ainda não completou",
+        parte1.status === 201 && parte1.json?.completo === false && parte1.json?.bytes === meio,
+        { status: parte1.status, json: parte1.json });
+      const st1 = await call("GET", `/anexos/enviar/status?id=${idAnexo1}`, { key: chave });
+      f.check("T096 perguntando de onde continua, responde o byte onde parou",
+        st1.status === 200 && st1.json?.bytes === meio && st1.json?.completo === false, st1.json);
+      const parte2 = await blocoDoArquivo(chave, idAnexo1, bytesA.subarray(meio), meio, bytesA.length, "relatorio.pdf", "application/pdf");
+      f.check("T096 reenviar do byte que o status devolveu completa o arquivo",
+        parte2.status === 201 && parte2.json?.completo === true && parte2.json?.bytes === bytesA.length,
+        { status: parte2.status, json: parte2.json });
+      const st2 = await call("GET", `/anexos/enviar/status?id=${idAnexo1}`, { key: chave });
+      f.check("T096 depois de completo, o status fecha", st2.json?.completo === true, st2.json);
+      const baixadoA = await baixar(chave, idAnexo1);
+      f.check("T096 o arquivo baixado é byte a byte o que foi enviado", baixadoA.status === 200 && baixadoA.buf.equals(bytesA),
+        { status: baixadoA.status, tamanho: baixadoA.buf.length, esperado: bytesA.length });
+
+      const idAnexo2 = "t096a2" + randomBytes(6).toString("hex");
+      const bytes2 = Buffer.from("CONTRATO assinado 2211 — anexo da tarefa P2.\n", "utf8");
+      const completo2 = await blocoDoArquivo(chave, idAnexo2, bytes2, 0, bytes2.length, "contrato.pdf", "application/pdf");
+      f.check("T096 segundo arquivo da conta A sobe inteiro", completo2.status === 201 && completo2.json?.completo === true, completo2.json);
+
+      const idAnexoB = "t096b1" + randomBytes(6).toString("hex");
+      const bytesB = Buffer.from("SEGREDO de outra conta — não pode entrar no pedido da conta A.\n", "utf8");
+      const completoB = await blocoDoArquivo(chaveB, idAnexoB, bytesB, 0, bytesB.length, "segredo-b.pdf", "application/pdf");
+      f.check("T096 arquivo da conta B sobe inteiro", completoB.status === 201 && completoB.json?.completo === true, completoB.json);
+
+      /* ---- 2: P1 com anexo (retida rodando) e P2 com anexo (na fila) ---- */
+      const r1 = await enviar(p1, [{ id: idAnexo1, nome: "relatorio.pdf" }]);
+      const conv = Number(r1.json?.conversa_id);
+      const idP1 = String(psql(`SELECT id FROM chat_tarefas WHERE tenant='${conta}' AND conversa_id=${conv} AND tipo='subagente' ORDER BY criado_em DESC LIMIT 1`));
+      await esperar(() => estadoDe(idP1), (s) => s === "rodando");
+      f.check("T096 o anexo fica gravado na LINHA da tarefa em andamento (id e nome)",
+        anexosDaTarefa(idP1).includes(idAnexo1) && anexosDaTarefa(idP1).includes("relatorio.pdf"), anexosDaTarefa(idP1));
+      const r2 = await enviar(p2, [{ id: idAnexo2, nome: "contrato.pdf" }], conv);
+      const idP2 = String(psql(`SELECT id FROM chat_tarefas WHERE tenant='${conta}' AND conversa_id=${conv} AND tipo='subagente' AND id <> '${idP1}' ORDER BY criado_em DESC LIMIT 1`));
+      await esperar(() => estadoDe(idP2), (s) => s === "na_fila");
+      f.check("T096 o anexo da segunda vai para a LINHA da tarefa que está na FILA (sobrevive ao restart lendo dali)",
+        estadoDe(idP2) === "na_fila" && anexosDaTarefa(idP2).includes(idAnexo2) && anexosDaTarefa(idP2).includes("contrato.pdf"),
+        { estado: estadoDe(idP2), anexos: anexosDaTarefa(idP2) });
+      const semFila = await enviar(p3, [{ id: idAnexoB, nome: "segredo-b.pdf" }], conv);
+      const idP3 = String(psql(`SELECT id FROM chat_tarefas WHERE tenant='${conta}' AND conversa_id=${conv} AND tipo='subagente' AND id NOT IN ('${idP1}','${idP2}') ORDER BY criado_em DESC LIMIT 1`));
+      f.check("T096 o anexo de OUTRA conta não é aceito na tarefa (a linha da tarefa fica sem ele)",
+        semFila.status === 200 && !anexosDaTarefa(idP3).includes(idAnexoB), anexosDaTarefa(idP3));
+      const roubo = await baixar(chave, idAnexoB);
+      f.check("T096 a conta A não consegue baixar o arquivo da conta B (404)",
+        roubo.status === 404, roubo.status);
+
+      /* ---- 3: solta P1: o executor recebe a nota com nome e id do arquivo --- */
+      soltar(p1);
+      await esperar(() => estadoDe(idP1), (s) => s === "terminou", 30_000);
+      const v1 = vistos();
+      f.check("T096 o executor de P1 recebe a nota do arquivo: nome e id (ferramenta ler_anexo no fim)",
+        Boolean(v1[p1]) && v1[p1].includes("relatorio.pdf") && v1[p1].includes(idAnexo1) &&
+        v1[p1].includes("Arquivos que a pessoa anexou nesta mensagem") && v1[p1].includes("ler_anexo"),
+        (v1[p1] ?? "").slice(-260));
+      await esperar(() => estadoDe(idP2), (s) => s === "terminou", 30_000);
+      const v2 = vistos();
+      f.check("T096 a tarefa que esperou na FILA também recebe a nota do seu arquivo (contrato.pdf, id próprio)",
+        Boolean(v2[p2]) && v2[p2].includes("contrato.pdf") && v2[p2].includes(idAnexo2),
+        (v2[p2] ?? "").slice(-260));
+      await esperar(() => estadoDe(idP3), (s) => s === "terminou", 30_000);
+      const v3 = vistos();
+      f.check("T096 o executor de P3 não vê o arquivo da outra conta (nem nome nem id)",
+        Boolean(v3[p3]) && !v3[p3].includes("segredo-b.pdf") && !v3[p3].includes(idAnexoB), (v3[p3] ?? "").slice(-260));
+      const anexosVistos = Object.keys(vistos());
+      f.check("T096 cada executor recebeu só o seu pedido (as três tarefas rodaram com o próprio payload)",
+        anexosVistos.includes(p1) && anexosVistos.includes(p2) && anexosVistos.includes(p3), anexosVistos);
+    } finally {
+      if (chave) await call("DELETE", `/usuarios/${conta}`, { key: OPKEY });
+      if (chaveB) await call("DELETE", `/usuarios/${contaB}`, { key: OPKEY });
+      psql(`DELETE FROM chat_falas WHERE tenant IN ('${conta}','${contaB}');
+        DELETE FROM chat_mensagens WHERE tenant IN ('${conta}','${contaB}');
+        DELETE FROM chat_tarefas WHERE tenant IN ('${conta}','${contaB}');
+        DELETE FROM conversas WHERE tenant IN ('${conta}','${contaB}');
+        DELETE FROM gavetas WHERE tenant IN ('${conta}','${contaB}');
+        DELETE FROM anexos_maquina WHERE tenant IN ('${conta}','${contaB}');
+        DELETE FROM provider_config WHERE escopo='${conta}';
+        DELETE FROM provedores WHERE escopo='${conta}'`);
+      try { execFileSync("docker", ["exec", container, "sh", "-c", pkill(porta)], { stdio: "ignore" }); } catch { /* falso já expirado */ }
+    }
+    f.fechar(blocoT096);
+  });
+
+  /* v3.147 (T097): a entrega conjunta preserva os entregáveis de TODAS as tarefas do grupo —
+     anexos/telas por ID (dois arquivos homônimos de ids diferentes sobrevivem os dois) e fontes
+     por valor — inclusive quando a última aberta do grupo é removida da fila. */
+  const blocoT097 = "T097: entrega conjunta preserva anexos, telas e fontes de todas as tarefas — homônimos por id, cancelamento da última e reabertura";
+  await bloco(t, blocoT097, async () => {
+    const f = fiscal();
+    const container = process.env.CONTAINER ?? "";
+    const db = process.env.DBCONTAINER ?? container.replace("-api-", "-db-");
+    const porta = 9982;
+    const endereco = `http://127.0.0.1:${porta}`;
+    const conta = `chat097-${randomBytes(4).toString("hex")}`;
+    const provedor = "suite-t097";
+    const memoria = "suite-t097";
+    const e1 = "Etapa 1 do grupo: planilha do relatório Azimute";
+    const e2 = "Etapa 2 do grupo: planilha do relatório Basalto";
+    const e3 = "Etapa 3 do grupo: gráfico do relatório Azimute";
+    const e4 = "Etapa 4 do grupo: resumo do relatório Basalto";
+    const dados = {
+      "1": { cont: "CONTEUDO-T1-4711", tela: "Tela T1", telaTxt: "TELA-T1-CONTEUDO-4711", busca: "relatório Azimute 4711" },
+      "2": { cont: "CONTEUDO-T2-9999", tela: "Tela T2", telaTxt: "TELA-T2-CONTEUDO-9999", busca: "relatório Basalto 9999" },
+      "3": { cont: "CONTEUDO-T3-4711", tela: "Tela T3", telaTxt: "TELA-T3-CONTEUDO-4711", busca: "relatório Azimute 4711" },
+      "4": { cont: "CONTEUDO-T4-9999", tela: "Tela T4", telaTxt: "TELA-T4-CONTEUDO-9999", busca: "relatório Basalto 9999" },
+    };
+    const codigo = String.raw`
+      const http = require("node:http");
+      const D = ${JSON.stringify(dados)};
+      const json = (res, dado) => { res.setHeader("content-type", "application/json"); res.end(JSON.stringify(dado)); };
+      const responder = (res, content, tool_calls) => json(res, { choices: [{ message: { role: "assistant", content, tool_calls } }] });
+      const tc = (id, name, args) => ({ id, type: "function", function: { name, arguments: JSON.stringify(args) } });
+      const liberadas = new Set(); const retidas = new Map();
+      const soltar = p => { liberadas.add(p); retidas.get(p)?.(); retidas.delete(p); };
+      http.createServer(async (req, res) => {
+        const url = new URL(req.url, "http://localhost");
+        if (url.pathname === "/soltar") { soltar(url.searchParams.get("pedido")); return json(res, { ok: true }); }
+        let corpo = ""; for await (const p of req) corpo += p;
+        const j = JSON.parse(corpo || "{}");
+        const mensagens = j.messages || [];
+        const nomes = (j.tools || []).map(t => t.function.name);
+        const sistema = String(mensagens[0] && mensagens[0].content || "");
+        const ult = String((mensagens.filter(m => m.role === "user").at(-1) || {}).content || "");
+        if (sistema.startsWith("Chegou um pedido novo para você delegar")) {
+          const d = JSON.parse(ult.replace("DECISAO_GRUPO ", ""));
+          const todas = d.outras.map((_, i) => i + 1);
+          return responder(res, JSON.stringify({ juntar_com: /tudo junto/i.test(String(d.pedido || "")) ? todas : [] }));
+        }
+        if (sistema.startsWith("Você é o assistente principal")) return responder(res, JSON.stringify({ juntar: false }));
+        if (sistema.startsWith("Dê o fecho para ser falado em voz alta")) {
+          const d = JSON.parse(ult);
+          return responder(res, "Resumo falado: " + String(d.instrucao || "").slice(0, 120));
+        }
+        if (/^A tarefa [0-9a-f-]{36}/.test(ult)) return responder(res, "Delegado e recebido.");
+        if (nomes.includes("delegar")) {
+          if (mensagens.some(m => m.role === "tool")) return responder(res, "Delegado e recebido.");
+          const m = ult.match(/^Etapa ([1-4])/);
+          if (m) return responder(res, "", [tc("d" + m[1], "delegar", { instrucao: ult.split("\n")[0], nome: "Etapa " + m[1] })]);
+          return responder(res, "Certo.");
+        }
+        /* executor: a rodada é decidida pela quantidade de resultados de ferramenta já no payload */
+        const instr = (mensagens.find(m => m.role === "user" && String(m.content).startsWith("Etapa ")) || {}).content || ult;
+        const base = String(instr).split("\n")[0];
+        const etapa = (base.match(/^Etapa ([1-4])/) || ["", "1"])[1];
+        const d = D[etapa];
+        const n = mensagens.filter(m => m.role === "tool").length;
+        if (n === 0) return responder(res, "", [tc("p1", "rodar_python", {
+          codigo: "import nexos\nopen('resultado.txt','w').write('" + d.cont + "')\n" +
+            "open('resultado.txt','a').write(' ' + '" + d.cont + "')\nprint(nexos.anexar('resultado.txt'))",
+        })]);
+        if (n === 1) return responder(res, "", [tc("p2", "mostrar_tela", {
+          titulo: d.tela, html: "<div id='tela-" + etapa + "'>" + d.telaTxt + "</div>",
+        })]);
+        if (n === 2) return responder(res, "", [tc("p3", "search", { query: d.busca, k: 3 })]);
+        const concluir = () => responder(res, "RESULTADO-T" + etapa + ": " + d.cont);
+        if ((etapa === "1" || etapa === "3") && !liberadas.has(base)) {
+          retidas.set(base, concluir);
+          res.once("close", () => retidas.delete(base));
+          return;
+        }
+        return concluir();
+      }).listen(${porta}, "127.0.0.1");
+      setTimeout(() => process.exit(0), 600000);
+    `;
+    const psql = (sql: string) => execFileSync("docker", [
+      "exec", db, "sh", "-c", 'psql -v ON_ERROR_STOP=1 -U "$POSTGRES_USER" -d "$POSTGRES_DB" -tAc "$1"', "sh", sql,
+    ], { encoding: "utf8" }).trim();
+    const noFalso = (caminho: string) => JSON.parse(execFileSync("docker", [
+      "exec", container, "node", "-e",
+      "fetch(process.argv[1]).then(r=>r.text()).then(t=>process.stdout.write(t)).catch(e=>{console.error(e);process.exitCode=1;})",
+      endereco + caminho,
+    ], { encoding: "utf8", timeout: 5000 }));
+    const soltar = (pedido: string) => noFalso("/soltar?pedido=" + encodeURIComponent(pedido));
+    const esperar = async <T>(ler: () => T, pronto: (v: T) => boolean, teto = 25_000) => {
+      const prazo = Date.now() + teto;
+      let v = ler();
+      while (!pronto(v) && Date.now() < prazo) { await dormir(150); v = ler(); }
+      return v;
+    };
+    let chave = "";
+    const enviar = (pergunta: string, conversa_id = 0) => call("POST", "/chat", { key: chave, corpo: { pergunta, memoria, provedor, conversa_id } });
+    const estados = (id: number) => psql(`SELECT string_agg(id||'|'||status, ',' ORDER BY ordem, id) FROM chat_tarefas
+      WHERE tenant='${conta}' AND conversa_id=${id} AND tipo='subagente'`);
+    const statusDe = (id: string) => psql(`SELECT status FROM chat_tarefas WHERE id='${id}' AND tenant='${conta}'`);
+    const entregueDe = (id: string) => psql(`SELECT entregue::text FROM chat_tarefas WHERE id='${id}' AND tenant='${conta}'`);
+    const grupoDe = (id: string) => psql(`SELECT coalesce(grupo_fecho::text,'') FROM chat_tarefas WHERE id='${id}' AND tenant='${conta}'`);
+    const msgsDoGrupo = (conv: number, ids: string[]) => psql(`SELECT count(*) FROM chat_mensagens
+      WHERE tenant='${conta}' AND conversa_id=${conv} AND tarefa_subagente_id IN (${ids.map((i) => `'${i}'`).join(",")})`);
+    const lerConversa = async (conv: number) => (await call("GET", `/conversas/${conv}`, { key: chave })).json;
+    const msgDoGrupo = async (conv: number, ids: string[]) => {
+      const h = await lerConversa(conv);
+      return (h?.mensagens ?? []).find((m: any) => ids.includes(String(m.tarefa_subagente_id)));
+    };
+    const baixar = async (id: string) => {
+      const r = await fetch(`${BASE}/anexos/${id}`, { headers: { Authorization: "B" + "earer " + chave } });
+      return { status: r.status, texto: (await r.text()).trim() };
+    };
+
+    const subiu = Boolean(container && db && subirFalso(codigo, porta));
+    f.check("T097 provedor falso no ar com banco de teste configurado", subiu, { porta, container, db });
+    if (!subiu) return f.fechar(blocoT097);
+
+    try {
+      /* conta operador: o executor precisa do rodar_python para gerar o anexo (v3.50) */
+      const criada = await call("POST", "/usuarios", { key: OPKEY, corpo: { nome: conta, papel: "operador" } });
+      chave = String(criada.json?.chave ?? "");
+      f.check("T097 conta isolada criada (operador, para o rodar_python)", criada.status === 201 && Boolean(chave), criada.status);
+      if (!chave) return f.fechar(blocoT097);
+      psql(`INSERT INTO provider_config (escopo, base_url, modelo, max_rodadas, memoria_turnos, ferramentas_internas)
+        VALUES ('${conta}', '', '', 8, 0, true)`);
+      psql(`INSERT INTO provedores (escopo, nome, tipo, base_url, modelo, mcp_interno, ativo, contexto_tokens)
+        VALUES ('${conta}', '${provedor}', 'openai', '${endereco}/v1', 't097-falso', true, true, 32768)`);
+      const gaveta = await call("POST", "/gavetas", { key: chave, corpo: { memoria } });
+      f.check("T097 gaveta de teste criada", gaveta.status === 201, gaveta.texto);
+      const docA = await ingerir(chave, "doc-azimute", "O número do relatório Azimute é 4711 e ele é azul.", memoria);
+      const docB = await ingerir(chave, "doc-basalto", "O número do relatório Basalto é 9999 e ele é verde.", memoria);
+      f.check("T097 documentos-fonte ingeridos", docA.status === "concluido" && docB.status === "concluido", [docA.status, docB.status]);
+
+      /* ---- 1: duas tarefas no MESMO grupo — cada uma com anexo (homônimo), tela e fonte ---- */
+      const c1 = await enviar(e1);
+      const conv = Number(c1.json?.conversa_id);
+      const id1 = String(c1.json?.tarefa_id ?? "");
+      await esperar(() => estados(conv), (s) => s.includes(id1 + "|rodando"));
+      const c2 = await enviar(e2 + "\nme entregue tudo junto", conv);
+      const id2 = String(c2.json?.tarefa_id ?? "");
+      await esperar(() => estados(conv), (s) => s.includes(id2 + "|na_fila"));
+      f.check("T097 o segundo pedido com 'tudo junto' entra no MESMO grupo do anúncio (grupo_fecho igual, na fila)",
+        UUID.test(id1) && UUID.test(id2) && grupoDe(id1) && grupoDe(id1) === grupoDe(id2) && statusDe(id2) === "na_fila",
+        { id1, id2, g1: grupoDe(id1), g2: grupoDe(id2), estados: estados(conv) });
+      f.check("T097 antes de a segunda terminar NÃO sai anúncio (o grupo segura a mensagem)",
+        msgsDoGrupo(conv, [id1, id2]) === "0", msgsDoGrupo(conv, [id1, id2]));
+      soltar(e1);
+      await esperar(() => entregueDe(id2), (e) => e === "true", 40_000);
+      const m = await msgDoGrupo(conv, [id1, id2]);
+      const anexos = (m?.anexos ?? []) as { id: string; nome: string }[];
+      const telas = (m?.telas ?? []) as { id: string; titulo: string; html?: string }[];
+      const fontes = (m?.fontes ?? []) as string[];
+      f.check("T097 UMA mensagem só para o grupo, com o resultado das duas tarefas",
+        msgsDoGrupo(conv, [id1, id2]) === "1" && Boolean(m) && m?.papel === "assistant" &&
+        String(m?.texto ?? "").includes("RESULTADO-T1") && String(m?.texto ?? "").includes("RESULTADO-T2"),
+        { msgs: msgsDoGrupo(conv, [id1, id2]), texto: String(m?.texto ?? "").slice(0, 240) });
+      f.check("T097 a mensagem conjunta leva os DOIS anexos homônimos (mesmo nome, ids diferentes)",
+        anexos.length === 2 && anexos.every((a) => a.nome === "resultado.txt") &&
+        new Set(anexos.map((a) => a.id)).size === 2, anexos);
+      const b1 = anexos[0] ? await baixar(anexos[0].id) : { status: 0, texto: "" };
+      const b2 = anexos[1] ? await baixar(anexos[1].id) : { status: 0, texto: "" };
+      f.check("T097 baixar cada anexo pelo id confere o conteúdo próprio de cada tarefa (não trocou os homônimos)",
+        b1.status === 200 && b2.status === 200 &&
+        [b1.texto, b2.texto].sort().join(" | ") === ["CONTEUDO-T1-4711 CONTEUDO-T1-4711", "CONTEUDO-T2-9999 CONTEUDO-T2-9999"].sort().join(" | "),
+        { b1: b1.texto.slice(0, 60), b2: b2.texto.slice(0, 60) });
+      f.check("T097 a mensagem conjunta leva as DUAS telas, com título e conteúdo de cada tarefa",
+        telas.length === 2 && new Set(telas.map((t) => t.id)).size === 2 &&
+        telas.some((t) => t.titulo === "Tela T1") && telas.some((t) => t.titulo === "Tela T2") &&
+        JSON.stringify(telas).includes("TELA-T1-CONTEUDO-4711") && JSON.stringify(telas).includes("TELA-T2-CONTEUDO-9999"),
+        telas.map((t) => t.titulo));
+      f.check("T097 a mensagem conjunta leva as fontes das DUAS tarefas",
+        fontes.includes("doc-azimute") && fontes.includes("doc-basalto"), fontes);
+      f.check("T097 as duas tarefas do grupo ficam marcadas como entregues",
+        entregueDe(id1) === "true" && entregueDe(id2) === "true" && statusDe(id2) === "terminou", [entregueDe(id1), entregueDe(id2)]);
+      /* reabrir a conversa não duplica o anúncio e a entrega segue completa */
+      const h1 = await lerConversa(conv);
+      const h2 = await lerConversa(conv);
+      const doGrupo2 = (h2?.mensagens ?? []).filter((x: any) => [id1, id2].includes(String(x.tarefa_subagente_id)));
+      f.check("T097 reabrir a conversa: a entrega continua completa e o anúncio não repete",
+        doGrupo2.length === 1 && (doGrupo2[0]?.anexos ?? []).length === 2 && (doGrupo2[0]?.telas ?? []).length === 2 &&
+        (h1?.mensagens ?? []).length === (h2?.mensagens ?? []).length,
+        { msgs: (h1?.mensagens ?? []).length, doGrupo: doGrupo2.length });
+
+      /* ---- 2: remover a ÚLTIMA aberta do grupo não apaga o que a outra entregou ---- */
+      const convB = Number((await enviar(e3)).json?.conversa_id);
+      const id3 = String(psql(`SELECT id FROM chat_tarefas WHERE tenant='${conta}' AND conversa_id=${convB} AND status='rodando' ORDER BY criado_em DESC LIMIT 1`));
+      await esperar(() => estados(convB), (s) => s.includes(id3 + "|rodando"));
+      const c4 = await enviar(e4 + "\nme entregue tudo junto", convB);
+      const id4 = String(c4.json?.tarefa_id ?? "");
+      await esperar(() => estados(convB), (s) => s.includes(id4 + "|na_fila"));
+      f.check("T097 segundo grupo: a última aberta entrou na fila do mesmo grupo",
+        Boolean(id3) && grupoDe(id3) && grupoDe(id3) === grupoDe(id4) && statusDe(id4) === "na_fila",
+        { id3, id4, g3: grupoDe(id3), g4: grupoDe(id4) });
+      const rem = await call("POST", `/chat/tarefa/${id4}/remover`, { key: chave, corpo: {} });
+      f.check("T097 remover a última aberta da fila é aceito (ok:true) e ela sai como cancelada",
+        rem.status === 200 && rem.json?.ok === true && statusDe(id4) === "cancelado" && entregueDe(id4) === "true",
+        { status: rem.status, s4: statusDe(id4), e4: entregueDe(id4) });
+      f.check("T097 com a outra ainda rodando, o resultado já concluído continua segurado (sem anúncio ainda)",
+        msgsDoGrupo(convB, [id3, id4]) <= "1", msgsDoGrupo(convB, [id3, id4]));
+      soltar(e3);
+      await esperar(() => statusDe(id3), (s) => s === "terminou" && entregueDe(id3) === "true", 40_000);
+      await dormir(500);
+      const hb = await lerConversa(convB);
+      const mb = (hb?.mensagens ?? []).find((x: any) => String(x.texto ?? "").includes("RESULTADO-T3"));
+      const anexosB = (mb?.anexos ?? []) as { id: string; nome: string }[];
+      f.check("T097 remover a última do grupo: a entrega da que terminou sai COMPLETA (1 anexo, 1 tela, 1 fonte), sem a cancelada",
+        Boolean(mb) && String(mb?.texto ?? "").includes("RESULTADO-T3") && !String(mb?.texto ?? "").includes("RESULTADO-T4") &&
+        anexosB.length === 1 && ((mb?.telas ?? []) as unknown[]).length === 1 &&
+        JSON.stringify(mb?.fontes ?? []).includes("doc-azimute"),
+        { texto: String(mb?.texto ?? "").slice(0, 200), anexos: anexosB.length, telas: ((mb?.telas ?? []) as unknown[]).length });
+      const b3 = anexosB[0] ? await baixar(anexosB[0].id) : { status: 0, texto: "" };
+      f.check("T097 o anexo da tarefa que terminou continua baixável e íntegro depois do cancelamento da última",
+        b3.status === 200 && b3.texto.startsWith("CONTEUDO-T3-4711"), b3.texto.slice(0, 60));
+    } finally {
+      if (chave) await call("DELETE", `/usuarios/${conta}`, { key: OPKEY });
+      psql(`DELETE FROM chat_falas WHERE tenant='${conta}';
+        DELETE FROM chat_mensagens WHERE tenant='${conta}';
+        DELETE FROM chat_tarefas WHERE tenant='${conta}';
+        DELETE FROM conversas WHERE tenant='${conta}';
+        DELETE FROM gavetas WHERE tenant='${conta}';
+        DELETE FROM provider_config WHERE escopo='${conta}';
+        DELETE FROM provedores WHERE escopo='${conta}'`);
+      try { execFileSync("docker", ["exec", container, "sh", "-c", pkill(porta)], { stdio: "ignore" }); } catch { /* falso já expirado */ }
+    }
+    f.fechar(blocoT097);
   });
 
   const blocoV3129 = "v3.129.0: delegação certa (aviso de pedido repetido, nome no fecho) e grupo do anúncio no TEXTO (uma mensagem só)";
@@ -12806,6 +14262,7 @@ await bloco(t, "v3.6: máquinas por usuário — hub WS, pareamento, run, escopo
     const pedidoHabilidades = "Que habilidades estão cadastradas na conta?";
     const pedidoDireta = "Tem alguma habilidade cadastrada na conta?";
     const nomeFiltro = "Filtro da Himalayan 450";
+    const nomeCalibragem = "Pressão dos pneus";
     const nomeLonga = "Levantamento longo";
     const nomeFila = "Revisão de 10.000 km";
     const nomeHabilidades = "Habilidades da conta";
@@ -12870,6 +14327,11 @@ await bloco(t, "v3.6: máquinas por usuário — hub WS, pareamento, run, escopo
         ${roteiroDelegacao}
         const primeira = String((mensagens.find(m => m.role === "user") || {}).content || "");
         const sistema = String((mensagens[0] && mensagens[0].content) || "");
+        if (sistema.startsWith("Dê um nome curto para esta tarefa")) {
+          if (primeira === instrucoes.calibragem) return responder(${JSON.stringify(nomeCalibragem)});
+          if (primeira === instrucoes.direta) return responder("Consultar habilidades cadastradas");
+          return responder("");
+        }
         if (sistema.startsWith("Você é o assistente principal")) return responder(JSON.stringify({ juntar: false }));
         if (sistema.startsWith("Chegou um pedido novo")) return responder(JSON.stringify({ juntar_com: [] }));
         if (sistema.startsWith("Dê o fecho")) return responder("Fecho falado da tarefa.");
@@ -12987,9 +14449,9 @@ await bloco(t, "v3.6: máquinas por usuário — hub WS, pareamento, run, escopo
 
       const rCalibragem = await enviar(pedidoCalibragem);
       const idCalibragem = String(rCalibragem.json?.tarefa_id ?? "");
-      f.check("v3.127 T089: delegar sem nome deixa tarefa_nome nulo e a coluna NULL",
-        rCalibragem.status === 200 && rCalibragem.json?.tarefa_nome === null && UUID.test(idCalibragem) &&
-        psql(`SELECT COALESCE(nome,'<nulo>') FROM chat_tarefas WHERE id='${idCalibragem}'`) === "<nulo>",
+      f.check("v3.139.2 T089: delegar sem nome pede um ao modelo e grava o nome retornado",
+        rCalibragem.status === 200 && rCalibragem.json?.tarefa_nome === nomeCalibragem && UUID.test(idCalibragem) &&
+        psql(`SELECT nome FROM chat_tarefas WHERE id='${idCalibragem}'`) === nomeCalibragem,
         [rCalibragem.json?.tarefa_nome, idCalibragem]);
       const fechoFiltro = await lerFecho(chave, rFiltro.json ?? {});
       f.check("v3.127 T089: a tarefa do filtro fecha com a resposta do subagente",
@@ -13041,22 +14503,24 @@ await bloco(t, "v3.6: máquinas por usuário — hub WS, pareamento, run, escopo
         estados(convLonga) === `${idLonga}|rodando,${idFila}|na_fila`, [rFila.json?.resposta, estados(convLonga)]);
 
       const naFila = await gesto("subagente_falar", { posicao: 1, texto: "Ajuste o pedido." }, convLonga);
-      f.check("v3.127 T088: fala para posição na fila é recusada com motivo",
+      f.check("T095/v3.127: fala para posição na fila é REGISTRADA (durável), não recusada",
         naFila.status === 200 && naFila.json?.ferramentas?.[0]?.nome === "subagente_falar" &&
-        naFila.json?.ferramentas?.[0]?.ok === false && /ainda está na fila/.test(String(naFila.json?.resposta ?? "")),
-        naFila.json?.resposta);
+        naFila.json?.ferramentas?.[0]?.ok === true &&
+        /Fala registrada na tarefa/.test(String(naFila.json?.resposta ?? "")) &&
+        /a posição na fila não muda/.test(String(naFila.json?.resposta ?? "")), naFila.json?.resposta);
       const porIdFila = await gesto("subagente_falar", { id: idFila, texto: "Ajuste o pedido." }, convLonga);
-      f.check("v3.127 T088: fala por id de pedido na fila também é recusada",
-        porIdFila.json?.ferramentas?.[0]?.ok === false && /ainda está na fila/.test(String(porIdFila.json?.resposta ?? "")),
+      f.check("T095/v3.127: fala por id de pedido na fila também é registrada, sem perder a posição",
+        porIdFila.json?.ferramentas?.[0]?.ok === true &&
+        /Fala registrada na tarefa/.test(String(porIdFila.json?.resposta ?? "")) && estados(convLonga) === `${idLonga}|rodando,${idFila}|na_fila`,
         porIdFila.json?.resposta);
       const alheia = await gesto("subagente_falar", { id: idFiltro, texto: "Ajuste o pedido." }, convLonga);
       f.check("v3.127 T088: id de tarefa de outra conversa é recusado sem expor dados",
         alheia.json?.ferramentas?.[0]?.ok === false &&
         /^Não encontrei esse id nesta conversa\.$/.test(String(alheia.json?.resposta ?? "")), alheia.json?.resposta);
       const fala = await gesto("subagente_falar", { texto: falaLonga }, convLonga);
-      f.check("v3.127 T088: a fala sem alvo vai para a tarefa que está rodando",
+      f.check("v3.127 T088: a fala sem alvo vai para a tarefa que está rodando (registrada, durável)",
         fala.json?.ferramentas?.[0]?.ok === true &&
-        String(fala.json?.resposta ?? "").includes(`Fala entregue à tarefa ${idLonga}`), fala.json?.resposta);
+        String(fala.json?.resposta ?? "").includes(`Fala registrada na tarefa ${idLonga}`), fala.json?.resposta);
 
       soltar(instrucaoLonga);
       const fechoLonga = await lerFecho(chave, { conversa_id: convLonga, tarefa_id: idLonga });
@@ -13098,6 +14562,118 @@ await bloco(t, "v3.6: máquinas por usuário — hub WS, pareamento, run, escopo
       } catch { /* falso já expirado */ }
     }
     f.fechar(blocoV3127);
+  });
+
+  /* v3.147 (T101): anexar_ao_chat — o agente entrega um arquivo na conversa (arquivo da pasta
+     de trabalho do usuário ou anexo que já existe), com isolamento entre contas e recusa de
+     caminho fora da pasta. */
+  const blocoT101 = "T101: anexar_ao_chat entrega arquivo da pasta ou anexo por id à conversa — isolamento e caminho recusado";
+  await bloco(t, blocoT101, async () => {
+    const f = fiscal();
+    const container = process.env.CONTAINER ?? "";
+    const db = process.env.DBCONTAINER ?? container.replace("-api-", "-db-");
+    const conta = `suite-t101-${randomBytes(4).toString("hex")}`;
+    const outra = `suite-t101b-${randomBytes(4).toString("hex")}`;
+    const png = Buffer.from("iVBORw0KGgoAAAANSUhEUgAAAAgAAAAICAIAAABLbSncAAAAD0lEQVR4nGP4jwMwDC0JALoev0Ewkwr8AAAAAElFTkSuQmCC", "base64");
+    let chave = "";
+    let chaveB = "";
+    const subir = async (key: string, nome: string, mime: string, bytes: Buffer): Promise<string> => {
+      const id = randomBytes(12).toString("hex");
+      const r = await fetch(`${BASE}/anexos/enviar?` + new URLSearchParams({ id, offset: "0", total: String(bytes.length), nome, mime }), {
+        method: "POST", headers: { Authorization: "Bearer " + key, "content-type": "application/octet-stream" },
+        body: new Uint8Array(bytes), signal: AbortSignal.timeout(60000),
+      });
+      return r.status === 201 ? id : "";
+    };
+    try {
+      const c1 = await call("POST", "/usuarios", { key: OPKEY, corpo: { nome: conta, papel: "usuario" } });
+      chave = String(c1.json?.chave ?? "");
+      const c2 = await call("POST", "/usuarios", { key: OPKEY, corpo: { nome: outra, papel: "usuario" } });
+      chaveB = String(c2.json?.chave ?? "");
+      f.check("T101 contas isoladas criadas", c1.status === 201 && c2.status === 201 && Boolean(chave) && Boolean(chaveB), [c1.status, c2.status]);
+      if (!chave || !chaveB) return;
+
+      /* 1) a ferramenta está no catálogo */
+      const lista = await call("POST", "/mcp", { key: chave, corpo: { jsonrpc: "2.0", id: 1, method: "tools/list", params: {} } });
+      const nomes = (lista.json?.result?.tools ?? []).map((t: any) => t.name);
+      f.check("T101 anexar_ao_chat aparece no catálogo MCP", lista.status === 200 && nomes.includes("anexar_ao_chat"), `${lista.status} ${nomes.length}`);
+
+      /* 2) por anexo_id: o arquivo que já está na conta vira anexo na conversa */
+      const idPng = await subir(chave, "foto.png", "image/png", png);
+      f.check("T101 anexo de imagem sobe pelo canal normal", /^[0-9a-f]{24}$/.test(idPng), idPng);
+      const r1 = await toolTeste(chave, "anexar_ao_chat", { anexo_id: idPng });
+      const d1 = resultadoToolTeste(r1);
+      f.check("T101 anexar_ao_chat por anexo_id devolve o anexo com id, nome, mime e bytes",
+        r1.status === 200 && r1.json?.result?.isError !== true && d1.anexo?.id === idPng &&
+        d1.anexo?.nome === "foto.png" && d1.anexo?.mime === "image/png" && Number(d1.anexo?.bytes) === png.length,
+        [r1.status, d1.anexo ?? r1.texto.slice(0, 200)]);
+      const baixado = await call("GET", `/anexos/${idPng}`, { key: chave });
+      f.check("T101 o anexo entregue baixa pelo GET /anexos/:id com os mesmos bytes",
+        baixado.status === 200 && Buffer.compare(baixado.buf, png) === 0, baixado.status);
+
+      /* 3) por caminho: arquivo dentro da pasta de trabalho do usuário */
+      const pasta = `/app/dados/usuarios/${conta}/scripts/saida`;
+      const conteudo = "relatorio t101 pronto\n";
+      let caminhoOk = false;
+      if (container) {
+        try {
+          execFileSync("docker", ["exec", container, "sh", "-c",
+            `mkdir -p ${pasta} && printf '${conteudo}' > ${pasta}/relatorio-t101.txt`], { stdio: "ignore" });
+          caminhoOk = true;
+        } catch { caminhoOk = false; }
+      }
+      f.check("T101 arquivo de teste gravado na pasta do usuário dentro do container", caminhoOk, container || "CONTAINER vazio");
+      if (caminhoOk) {
+        const r2 = await toolTeste(chave, "anexar_ao_chat", { caminho: "relatorio-t101.txt" });
+        const d2 = resultadoToolTeste(r2);
+        f.check("T101 anexar_ao_chat por caminho (nome curto na pasta scripts/saida) cria o anexo",
+          r2.status === 200 && r2.json?.result?.isError !== true && d2.anexo?.nome === "relatorio-t101.txt" &&
+          Number(d2.anexo?.bytes) === Buffer.byteLength(conteudo) && /^[0-9a-f]{24}$/.test(String(d2.anexo?.id)),
+          [r2.status, d2.anexo ?? r2.texto.slice(0, 200)]);
+        if (d2.anexo?.id) {
+          const b2 = await call("GET", `/anexos/${d2.anexo.id}`, { key: chave });
+          f.check("T101 o anexo criado por caminho baixa com o conteúdo do arquivo",
+            b2.status === 200 && b2.texto === conteudo, `${b2.status} ${b2.texto.slice(0, 80)}`);
+        }
+        /* caminho com ".." ou absoluto fora da pasta é recusado, sem tocar no disco de fora */
+        for (const [rotulo, caminho] of [
+          ["entrega", "scripts/saida/../../../../etc/hostname"],
+          ["entrega", "/etc/hostname"],
+        ] as const) {
+          const r3 = await toolTeste(chave, "anexar_ao_chat", { caminho });
+          const t3 = String(r3.json?.result?.content?.[0]?.text ?? "");
+          f.check(`T101 caminho fora da pasta (${rotulo} ${caminho}) é recusado`,
+            r3.status === 200 && r3.json?.result?.isError === true && /nao achei esse arquivo dentro da sua pasta|fora da sua pasta/.test(t3),
+            t3.slice(0, 200));
+        }
+      }
+
+      /* 4) sem parâmetro: recusa com mensagem clara */
+      const r4 = await toolTeste(chave, "anexar_ao_chat", {});
+      f.check("T101 sem caminho nem anexo_id → recusa clara",
+        r4.status === 200 && r4.json?.result?.isError === true && /informe caminho/.test(String(r4.json?.result?.content?.[0]?.text ?? "")),
+        r4.texto.slice(0, 200));
+
+      /* 5) isolamento: outra conta não entrega anexo que não é dela */
+      const r5 = await toolTeste(chaveB, "anexar_ao_chat", { anexo_id: idPng });
+      f.check("T101 anexo de outra conta é recusado (não encontrado)",
+        r5.status === 200 && r5.json?.result?.isError === true && /anexo n[ãa]o encontrado/.test(String(r5.json?.result?.content?.[0]?.text ?? "")),
+        r5.texto.slice(0, 200));
+    } finally {
+      if (chave) await call("DELETE", `/usuarios/${conta}`, { key: OPKEY });
+      if (chaveB) await call("DELETE", `/usuarios/${outra}`, { key: OPKEY });
+      if (db) {
+        try {
+          execFileSync("docker", ["exec", db, "sh", "-c",
+            `psql -v ON_ERROR_STOP=1 -U "$POSTGRES_USER" -d "$POSTGRES_DB" -tAc "DELETE FROM anexos_maquina WHERE tenant IN ('${conta}','${outra}')"`],
+            { stdio: "ignore" });
+        } catch { /* banco de teste pode já ter apagado pelo DELETE /usuarios */ }
+      }
+      if (container) {
+        try { execFileSync("docker", ["exec", container, "sh", "-c", `rm -rf /app/dados/usuarios/${conta} /app/dados/usuarios/${outra}`], { stdio: "ignore" }); } catch { /* pasta já removida */ }
+      }
+    }
+    f.fechar(blocoT101);
   });
 
   await bloco(t, "freio de força bruta (último: bloqueia o IP)", async () => {

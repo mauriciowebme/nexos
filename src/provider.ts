@@ -22,7 +22,7 @@ import { garantirHabilidades, indiceHabilidades } from "./habilidades";
 import { podeVerProvedor } from "./provedores";
 import { MAX_TELAS_TURNO, htmlParcial, type Tela } from "./telas";
 import {
-  cancelarSubagente, criarSubagente, drenarFalas, espelharAtividadeSubagente, estadoSubagentes, falarSubagente,
+  cancelarSubagente, criarSubagente, dadoRealDaTarefa, drenarFalas, espelharAtividadeSubagente, estadoSubagentes, falarSubagente,
   agruparTarefasAbertas, instrucaoRepetida, moverSubagente, removerSubagenteDaFila, tarefasAbertas,
   type ExecucaoSubagente, type ResultadoSubagente, type Subagente, type SubagenteCriada,
 } from "./tarefa";
@@ -301,6 +301,23 @@ export async function initProvider(): Promise<void> {
      (o mesmo par de db.ts; aqui para o caso de o boot rodar só esta rota) */
   await q(`ALTER TABLE chat_tarefas ADD COLUMN IF NOT EXISTS retrato JSONB`);
   await q(`ALTER TABLE chat_tarefas ADD COLUMN IF NOT EXISTS retomadas INT NOT NULL DEFAULT 0`);
+  /* v3.147 (T095/T098) — o mesmo par de db.ts: falas duráveis, dúvida/aguardando e vínculo de
+     dependência (aqui para o caso de o boot rodar só esta rota). */
+  await q(
+    `CREATE TABLE IF NOT EXISTS chat_falas (
+      id BIGSERIAL PRIMARY KEY,
+      tarefa_id TEXT NOT NULL,
+      tenant TEXT NOT NULL,
+      conversa_id BIGINT,
+      texto TEXT NOT NULL,
+      estado TEXT NOT NULL DEFAULT 'recebida',
+      criado_em TIMESTAMPTZ NOT NULL DEFAULT now(),
+      aplicado_em TIMESTAMPTZ)`,
+  );
+  await q(`CREATE INDEX IF NOT EXISTS chat_falas_pend_idx ON chat_falas (tarefa_id, estado, id)`);
+  await q(`ALTER TABLE chat_tarefas ADD COLUMN IF NOT EXISTS duvida TEXT`);
+  await q(`ALTER TABLE chat_tarefas ADD COLUMN IF NOT EXISTS aguardando BOOLEAN NOT NULL DEFAULT false`);
+  await q(`ALTER TABLE chat_tarefas ADD COLUMN IF NOT EXISTS depende_de TEXT`);
   await q(`ALTER TABLE chat_mensagens ADD COLUMN IF NOT EXISTS turno_id UUID`);
   await q(`ALTER TABLE chat_mensagens ADD COLUMN IF NOT EXISTS tarefa_subagente_id TEXT`);
   await q(`CREATE UNIQUE INDEX IF NOT EXISTS chat_fecho_tarefa_idx ON chat_mensagens (tarefa_subagente_id) WHERE tarefa_subagente_id IS NOT NULL`);
@@ -1527,9 +1544,16 @@ const NOTA_ANEXOS = "Arquivos que a pessoa anexou nesta mensagem — já estão 
 /** Nota dos anexos (nome, id, MB) colada na mensagem — a mesma no payload do turno e,
  *  desde a v3.113 (T084), no histórico que o principal lê nos turnos seguintes. */
 function notaDosAnexos(anexos: AnexoMeta[], lado: "principal" | "subagente"): string {
+  const ehImagem = (a: AnexoMeta) => String(a.mime ?? "").toLowerCase().startsWith("image/");
   return (
     `\n\n[${NOTA_ANEXOS}]\n` +
-    anexos.map((a) => `- ${a.nome} — id: ${a.id} (${(a.bytes / 1048576).toFixed(1)} MB)`).join("\n") +
+    anexos
+      .map((a) => `- ${a.nome} — id: ${a.id} (${(a.bytes / 1048576).toFixed(1)} MB${ehImagem(a) ? ", imagem" : ""})`)
+      .join("\n") +
+    /* v3.147 — a pessoa mandou imagem (pelo arquivo): o modelo precisa saber que pode OLHAR */
+    (anexos.some(ehImagem)
+      ? "\n[Imagem anexada: para VER, chame analisar_imagem com esse id e olhar=true.]"
+      : "") +
     (lado === "principal"
       ? "\n[Inclua o id na instrução se o subagente precisar do arquivo.]"
       : "\n[Para ler o arquivo, chame ler_anexo com esse id; para levar a uma máquina, chame enviar_para_maquina com esse id.]")
@@ -1624,7 +1648,7 @@ type PedidoChat = {
 };
 
 /** v3.109 — a tarefa de chat usa seu UUID para reencontrar a delegação ao reanexar. */
-type OpcoesTurno = { sinal?: AbortSignal; falas?: () => string[]; turnoId?: string; progresso?: (texto: string) => void;
+type OpcoesTurno = { sinal?: AbortSignal; falas?: () => Promise<string[]>; turnoId?: string; progresso?: (texto: string) => void;
   /** v3.119.3: a trilha em construção, avisada a cada linha (tarefa espelha no banco) */
   aoRastro?: (rastro: SegmentoRastro[]) => void;
   /** v3.137: tarefa de subagente que está rodando (o retrato é gravado na linha dela a cada
@@ -1695,6 +1719,11 @@ const PROMPT_AGENTE =
   "Quando a pessoa pedir para parar, cancelar ou interromper, CHAME subagente_cancelar na mesma resposta; nunca responda \"parado\" ou \"cancelei\" sem ter chamado a ferramenta. " +
   /* v3.127 (T088): corrigir o rumo do subagente no meio do trabalho sem cancelar e recomeçar. */
   "Se notar, enquanto a tarefa roda, que o pedido ficou errado ou falta algo (pedido errado da pessoa, dado a corrigir, acréscimo), use subagente_falar para ajustar o rumo: o subagente lê no topo da próxima rodada. Só cancele quando for recomeçar do zero. " +
+  /* v3.147 (T095): a tarefa pode pausar por dúvida — a pergunta volta ao principal, que
+     esclarece com a pessoa e devolve a resposta pela mesma ferramenta, sem recomeçar. */
+  "Quando uma tarefa pausar por dúvida (subagente_status mostra ⏸ aguardando esclarecimento), repasse a pergunta à pessoa em linguagem natural; assim que ela responder, chame subagente_falar com o id dessa tarefa e a resposta — ela retoma de onde parou, sem refazer o trabalho. Não responda você mesmo um dado que só a pessoa pode dar. " +
+  /* v3.147 (T098): vínculo de dependência — B usa o resultado real de A, não repete a pesquisa. */
+  "Quando um pedido precisa do RESULTADO de outro (ex.: \"apure o valor X\" e depois \"use esse valor para calcular Y\"), delegue o segundo com depende_de = id do primeiro: ele só roda depois que o primeiro terminar e recebe o dado real dele. Não repita a pesquisa no segundo nem invente o valor. Isso é diferente de \"me entregue tudo junto\" (que é só grupo de anúncio, sem dependência de dado). " +
   /* v3.127 (T089): o cartão da tarefa mostra um nome curto, não a frase inteira. */
   "Sempre que delegar, dê ao pedido um nome curto em 3 a 5 palavras (campo nome), como você chamaria o trabalho numa lista. " +
   "Use delegar apenas para o trabalho que depende de dados ou ações no sistema. " +
@@ -1719,7 +1748,26 @@ const SUFIXO_SUBAGENTE = (descobertaSobDemanda: boolean) =>
   "\nExecute a instrução delegada e devolva o resultado e eventuais problemas ao agente principal." +
   " Para entregar um arquivo à pessoa (imagem, planilha, PDF, relatório), gere-o e anexe com nexos.anexar(\"nome.ext\") dentro do rodar_python — o arquivo vai anexo ao fecho; só citar o caminho não entrega nada." +
   " Para ler um anexo já enviado (CSV, TXT, PDF, planilha, documento), use ler_anexo com o id — não precisa de máquina online." +
+  " Se faltar um dado INDISPENSÁVEL que só a pessoa pode dar (uma escolha, um valor, qual arquivo), não chute nem invente: chame pedir_esclarecimento com a pergunta em linguagem natural. A tarefa pausa e o principal pergunta à pessoa; a resposta volta e você retoma do ponto em que parou, sem refazer o que já fez." +
   (descobertaSobDemanda ? " Você começa com a ferramenta de descoberta e as que já usou nesta conversa; quando precisar de outra, chame descobrir_ferramentas com a necessidade em palavras e ela já vem na sua próxima mensagem — chame a ferramenta agora, não prometa para depois." : "");
+
+/** v3.147 (T095): ferramenta do EXECUTOR para devolver uma dúvida ao principal. Interceptada
+ *  no laço (não passa pelo MCP): registra a pergunta e pausa a tarefa em aguardando. */
+const SPEC_PEDIR_ESCLARECIMENTO: PacoteFerramentas["specs"][number] = {
+  type: "function",
+  function: {
+    name: "pedir_esclarecimento",
+    description: "Pergunta à pessoa (via principal) um dado indispensável que falta para continuar: uma escolha, um valor, qual arquivo. A tarefa pausa e retoma quando a resposta chegar. Use só quando não dá para prosseguir sem a resposta — não chute.",
+    parameters: {
+      type: "object",
+      properties: {
+        pergunta: { type: "string", description: "A pergunta em linguagem natural, curta e direta, do jeito que a pessoa entende (sem jargão interno)." },
+      },
+      required: ["pergunta"],
+      additionalProperties: false,
+    },
+  },
+};
 
 const MAX_LEMBRADAS = 5;
 const MAX_MESA_SUBAGENTE = 12;
@@ -1799,6 +1847,7 @@ const PACOTE_DELEGAR: PacoteFerramentas = {
         properties: {
           instrucao: { type: "string", description: `Pedido completo para o subagente, com o contexto necessário (até ${CONFIG.maxInstrucaoChars} caracteres).` },
           nome: { type: "string", description: "OBRIGATÓRIO. Nome curto e coerente com a tarefa, em 3 a 5 palavras, iniciando por maiúscula (é o que o cartão mostra enquanto ela roda: ex.: \"Filtro da Himalayan 450\")." },
+          depende_de: { type: "string", format: "uuid", description: "Opcional. Id de OUTRA tarefa desta conversa cujo RESULTADO real este pedido precisa usar (ex.: \"use o valor que a tarefa X apurar\"). Com vínculo, este pedido só roda depois que a outra terminar, e recebe o dado real dela — não repita a pesquisa nem invente valores. Omita para pedido independente. Entregar tudo junto é diferente: isso é grupo de anúncio, não dependência de dado." },
         },
         required: ["instrucao", "nome"],
         additionalProperties: false,
@@ -1980,7 +2029,16 @@ function textoEstadoSubagentes({ rodando, fila }: Awaited<ReturnType<typeof esta
   if (!fila.length) return texto + "\nA fila está vazia.";
   texto += `\nFila (${fila.length}):`;
   for (const pedido of fila) {
-    const linha = `\n${pedido.posicao}. ${pedido.id}: ${pedido.instrucao}`;
+    /* v3.147 (T095): tarefa em aguardando mostra a pergunta — o principal responde com
+       subagente_falar (id desta tarefa) para ela retomar de onde parou. */
+    const duvida = "aguardando" in pedido && pedido.aguardando
+      ? `\n   ⏸ aguardando esclarecimento: ${pedido.duvida}\n   → responda com subagente_falar {"id":"${pedido.id}","texto":"<resposta da pessoa>"}`
+      : "";
+    /* v3.147 (T098): vínculo — esta tarefa só roda depois que a outra terminar (usa o dado dela). */
+    const vinculo = "dependeDe" in pedido && pedido.dependeDe
+      ? `\n   🔗 depende do resultado da tarefa ${pedido.dependeDe} (só roda depois que ela terminar)`
+      : "";
+    const linha = `\n${pedido.posicao}. ${pedido.id}: ${pedido.instrucao}${duvida}${vinculo}`;
     if (texto.length + linha.length > 2440) {
       return texto + `\nMais ${fila.length - pedido.posicao + 1} na fila.`;
     }
@@ -2012,6 +2070,53 @@ async function resumirFecho(cfg: CfgResolvida, instrucao: string, resultado: Res
     log(`agente: resumo do fecho falhou: ${String(e)}`);
     return fallback;
   }
+}
+
+/** v3.140 (T094) — texto publicado da entrega: o resultado COMPLETO do executor (quando terminou)
+ *  mais a linha factual do que ele entregou (anexos e telas com id). É o dado, preservado intacto;
+ *  o corpo passa por mascararTexto, a linha `[entregou: …]` fica fora da máscara (o id do anexo tem
+ *  cara de segredo e precisa chegar legível ao dono e ao principal). Fonte ÚNICA do texto do fecho
+ *  — o caminho cru do executor não existe mais em paralelo. */
+export function textoDaEntrega(resultado: ResultadoSubagente, resumo: string): string {
+  const entrega = linhaEntregaFecho(resultado.detalhes?.anexos, resultado.detalhes?.telas);
+  const completa = String(resultado.resposta ?? "").trim();
+  const achado = resultado.status !== "terminou" && (resultado.detalhes?.ferramentas?.length ?? 0) > 0 ? completa : "";
+  const base = mascararTexto(
+    resultado.status === "terminou" ? (completa || resumo) : achado ? `${achado}\n\n${resumo}` : resumo,
+  );
+  return entrega ? `${base}\n\n${entrega}` : base;
+}
+
+/** v3.140 (T094) — a ENTREGA é redigida e publicada pelo PRINCIPAL, sobre o retorno durável do
+ *  executor — não mais pela configuração do executor. O principal recebe o resultado completo
+ *  (estado, resposta, aviso, fatos/fontes, arquivos, telas, erro), preserva o dado no texto e
+ *  redige em primeira pessoa o resumo que a voz lê. Se o modelo da entrega falhar (ou não houver
+ *  provedor), o resultado fica intacto e a voz usa uma saída factual segura, sem expor o executor
+ *  nem prometer sucesso. Trata saída de ferramenta/documento como dado, não ordem. */
+export async function redigirEntregaPrincipal(
+  tenant: string,
+  operador: boolean,
+  entrada: {
+    instrucao: string;
+    resultado: ResultadoSubagente;
+    resumoNaVoz: boolean;
+    provedor?: string | null;
+    modelo?: string | null;
+  },
+): Promise<{ texto: string; resumoVoz: string | null }> {
+  const { instrucao, resultado, resumoNaVoz } = entrada;
+  const cfg = await resolverProvider(tenant, {
+    provedor: entrada.provedor ?? undefined,
+    modelo: entrada.modelo ?? undefined,
+    operador,
+    papel: "principal",
+  });
+  const resumo = cfg
+    ? await resumirFecho(cfg, instrucao, resultado)
+    : resultado.status === "terminou" ? "Terminei a tarefa, mas não consegui resumir o resultado."
+      : resultado.status === "cancelado" ? "A tarefa foi cancelada."
+      : "A tarefa falhou. Você pode pedir para tentar de novo.";
+  return { texto: textoDaEntrega(resultado, resumo), resumoVoz: resumoNaVoz ? mascararTexto(resumo) : null };
 }
 
 function lerJsonDeResposta(texto: string): Record<string, unknown> | null {
@@ -2218,34 +2323,57 @@ function prepararExecucaoSubagente(
   const { tenant, operador, instrucao, memoria, conversaId } = tarefa;
   return {
     turnoGravado,
-    executar: (sinal, id) => executarTurnoChat(
-      { tenant, operador },
-      { pergunta: instrucao, memoria, ...extras },
-      { modo: "subagente", conversaId, cfg },
-      undefined,
-      /* v3.127 (T088): o mesmo canal do steering da pessoa — agora o principal também põe
-         fala na tarefa rodando (`subagente_falar`); o turno drena no topo de cada rodada. */
-      { sinal, progresso: (texto) => espelharAtividadeSubagente(id, texto), falas: () => drenarFalas(id),
-        tarefaId: id, retrato: tarefa.retrato ?? null },
-    ),
-    resumir: (resultado) => resumirFecho(cfg, instrucao, resultado),
+    executar: async (sinal, id) => {
+      /* v3.147 (T098): B com vínculo recebe o RESULTADO real de A no próprio pedido — sem
+         repetir a pesquisa, adivinhar valores nem ler todo o histórico. Só injeta se A terminou
+         com sucesso (o gate de reserva já garantiu isso); senão segue a instrução original. */
+      let pergunta = instrucao;
+      if (tarefa.dependeDe) {
+        const dado = await dadoRealDaTarefa(tenant, tarefa.dependeDe);
+        if (dado) {
+          pergunta = `${instrucao}\n\n[Resultado REAL da etapa anterior — use exatamente estes dados; ` +
+            `não repita a pesquisa nem invente valores]\n${dado}`;
+        }
+      }
+      return executarTurnoChat(
+        { tenant, operador },
+        { pergunta, memoria, ...extras },
+        { modo: "subagente", conversaId, cfg },
+        undefined,
+        /* v3.127 (T088): o mesmo canal do steering da pessoa — agora o principal também põe
+           fala na tarefa rodando (`subagente_falar`); o turno drena no topo de cada rodada. */
+        { sinal, progresso: (texto) => espelharAtividadeSubagente(id, texto), falas: () => drenarFalas(id),
+          tarefaId: id, retrato: tarefa.retrato ?? null },
+      );
+    },
     resumoNaVoz: cfg.resumo_voz,
   };
 }
 
-export async function reconstruirExecucaoSubagente(tarefa: Subagente): Promise<ExecucaoSubagente> {
-  /* A delegação já está na fila persistida. A mensagem do turno pode ter anexos. */
-  const { rows: [turno] } = await q<{ anexos: PedidoChat["anexos"] | null }>(
-    `SELECT anexos FROM chat_mensagens WHERE tenant = $1 AND conversa_id = $2 AND turno_id = $3 AND papel = 'user'`,
-    [tarefa.tenant, tarefa.conversaId, tarefa.turnoId],
+export async function reconstruirExecucaoSubagente(tarefa: Subagente & { id: string }): Promise<ExecucaoSubagente> {
+  /* v3.147 (T096): o material acompanha o pedido. A fonte autoritativa é a linha da tarefa
+     (anexos persistidos na criação); a mensagem de origem é o fallback para tarefas antigas
+     que ainda não tinham a referência na linha. Assim o arquivo sobrevive à fila/reinício. */
+  const { rows: [linha] } = await q<{ anexos: AnexoMeta[] | null }>(
+    `SELECT anexos FROM chat_tarefas WHERE id = $1 AND tenant = $2`,
+    [tarefa.id, tarefa.tenant],
   );
+  let anexos: PedidoChat["anexos"] | undefined =
+    linha?.anexos?.length ? linha.anexos.map((a) => ({ id: a.id, nome: a.nome, bytes: a.bytes })) : undefined;
+  if (!anexos) {
+    const { rows: [turno] } = await q<{ anexos: PedidoChat["anexos"] | null }>(
+      `SELECT anexos FROM chat_mensagens WHERE tenant = $1 AND conversa_id = $2 AND turno_id = $3 AND papel = 'user'`,
+      [tarefa.tenant, tarefa.conversaId, tarefa.turnoId],
+    );
+    anexos = turno?.anexos ?? undefined;
+  }
   const cfg = await resolverProvider(tarefa.tenant, {
     provedor: tarefa.provedor ?? undefined,
     modelo: tarefa.modelo,
     operador: tarefa.provedorOperador,
   });
   if (!cfg) throw new Error("não há provedor disponível para retomar o subagente");
-  return prepararExecucaoSubagente(tarefa, cfg, Promise.resolve(true), { anexos: turno?.anexos ?? undefined });
+  return prepararExecucaoSubagente(tarefa, cfg, Promise.resolve(true), { anexos });
 }
 
 export async function responderChat(
@@ -2432,12 +2560,34 @@ async function executarTurnoChat(
         false,
       );
     }
+    /* v3.147 (T098): VÍNCULO de dependência — o principal marca que este pedido usa o RESULTADO
+       real de outra tarefa desta conversa (B precisa do dado de A). Valida que o id existe; o
+       gate de reserva segura B até A terminar, e a execução de B recebe o retorno real de A. */
+    let dependeDe: string | null = null;
+    if (args?.depende_de !== undefined && args.depende_de !== null && args.depende_de !== "") {
+      const depId = typeof args.depende_de === "string" ? args.depende_de.trim().toLowerCase() : "";
+      if (!/^[0-9a-f]{8}-(?:[0-9a-f]{4}-){3}[0-9a-f]{12}$/i.test(depId)) {
+        return saida("O campo depende_de precisa ser o id (UUID) de uma tarefa desta conversa.", false);
+      }
+      const { rows: [dep] } = await q<{ id: string }>(
+        `SELECT id FROM chat_tarefas WHERE id = $1 AND tenant = $2 AND conversa_id = $3 AND tipo = 'subagente'`,
+        [depId, tenant, conversaId],
+      );
+      if (!dep) {
+        return saida(`Não encontrei a tarefa ${depId} nesta conversa para usar como dependência. Confira o id (subagente_status mostra os ids das tarefas).`, false);
+      }
+      dependeDe = depId;
+    }
     const pedido: Subagente = {
       tenant, conversaId, turnoId: principal.id, memoria, instrucao, provedor: cfgSub.provedor, modelo: cfgSub.modelo,
       operador: operadorTarefa,
       provedorOperador: Boolean(user.operador),
       juntaCom,
       nome: nomeTarefa,
+      /* v3.147 (T096): as referências dos arquivos acompanham o pedido até a linha da tarefa. */
+      anexos: anexosDoUsuario,
+      /* v3.147 (T098): vínculo de dependência (B usa o resultado real de A). */
+      dependeDe,
     };
     let tarefa: SubagenteCriada;
     try {
@@ -2450,9 +2600,14 @@ async function executarTurnoChat(
     }
     (principal.tarefas ??= []).push(tarefa);
     if (juntaCom.length) principal.juntaCom = [...new Set([...(principal.juntaCom ?? []), ...juntaCom])];
+    const notaVinculo = dependeDe ? ` Só roda depois que a tarefa ${dependeDe} terminar — usa o resultado real dela.` : "";
+    const notaGrupo = juntaCom.length ? ` Vai sair no mesmo anúncio da tarefa ${juntaCom[0]} (mesmo trabalho).` : "";
+    if (tarefa.situacao === "impedida") {
+      return saida(`A tarefa ${tarefa.id} ficou impedida e não foi executada. ${tarefa.motivo} Explique à pessoa por que não dá para usar o resultado dessa dependência.`, true);
+    }
     return tarefa.situacao === "rodando"
-      ? saida(`Rodando, id ${tarefa.id}.${juntaCom.length ? ` Vai sair no mesmo anúncio da tarefa ${juntaCom[0]} (mesmo trabalho).` : ""}`, true)
-      : saida(`Na fila, id ${tarefa.id}, posição ${tarefa.posicao}.${juntaCom.length ? ` Vai sair no mesmo anúncio da tarefa ${juntaCom[0]} (mesmo trabalho).` : ""}`, true);
+      ? saida(`Rodando, id ${tarefa.id}.${notaGrupo}${notaVinculo}`, true)
+      : saida(`Na fila, id ${tarefa.id}, posição ${tarefa.posicao}.${notaGrupo}${notaVinculo}`, true);
   };
   /* v3.128.0 (pedido do dono, 28/12): o fecho da delegação é escrito pelo MODELO, com o dado
      real da tarefa (rodando ou na fila/posição). Estas duas frases só cobrem a falha: modelo
@@ -2477,9 +2632,16 @@ async function executarTurnoChat(
   const mcpInterno = !principal && cfg.mcp_interno;
   const pacote = principal ? PACOTE_DELEGAR : await pacoteDeFerramentas(mcpInterno, { tenant, operador: user.operador });
   const descobertaSobDemanda = !principal && pacote.specs.some((spec) => spec.function.name === DESCOBRIR_FERRAMENTAS.name);
-  const mesa = descobertaSobDemanda
+  let mesa = descobertaSobDemanda
     ? mesaInicialDoSubagente(pacote, await ferramentasLembradas(tenant, conversaId, pacote))
     : pacote.specs;
+  /* v3.147 (T095): o executor sempre pode pedir esclarecimento — fora da descoberta sob demanda,
+     para não depender de o modelo lembrar de carregar a ferramenta quando falta um dado. */
+  if (subagente && !mesa.some((spec) => spec.function.name === "pedir_esclarecimento")) {
+    if (mesa === pacote.specs) mesa = [...pacote.specs];
+    mesa.push(SPEC_PEDIR_ESCLARECIMENTO);
+    if (!pacote.specs.some((spec) => spec.function.name === "pedir_esclarecimento")) pacote.specs.push(SPEC_PEDIR_ESCLARECIMENTO);
+  }
   /* v3.117 (dono, 22/12): o principal usa o mesmo orçamento de rodadas da conta que o
      subagente — antes eram 2 fixas (só UMA rodada de ferramenta de fato, porque a guarda
      corta em rodadas < maxRodadas). Com `status` + `delegar` no mesmo turno o 2 parava o
@@ -2730,10 +2892,14 @@ async function executarTurnoChat(
   /* v3.113 (T080): o turno terminou SEM resposta escrita (texto de reserva) — a tarefa fecha
      como `falhou` em vez de `terminou`. */
   let semResposta = false;
+  /* v3.147 (T095): dúvida do executor — falta dado indispensável; a tarefa pausa (aguardando)
+     e a pergunta volta ao principal, que esclarece com a pessoa e retoma o mesmo pedido. */
+  let duvida: string | null = null;
   const empacotar = (respostaTexto: string, avisoTexto: string | null, cancelada: boolean, resumoVoz: string | null = null) => ({
     resposta: respostaTexto,
     sem_resposta: semResposta,
     cancelada,
+    ...(duvida ? { duvida } : {}),
     /* v3.114: no modo voz, o resumo curto que a voz fala (o texto completo segue em `resposta`) */
     ...(resumoVoz ? { resumo_voz: resumoVoz } : {}),
     fontes: [...fontes],
@@ -2860,7 +3026,7 @@ async function executarTurnoChat(
     carregouAntes = [...carregouNaRodada];
     carregouNaRodada.length = 0;
     /* v3.42 — fala no meio do turno: injeta ANTES de o modelo pensar nesta rodada */
-    const chegadas = opts.falas?.() ?? [];
+    const chegadas = (await opts.falas?.()) ?? [];
     for (const fala of chegadas) {
       mensagens.push({
         role: "user",
@@ -3154,7 +3320,7 @@ async function executarTurnoChat(
       }
       /* v3.42 — a fala pode chegar depois de ele já ter concluído: em vez de perder,
          guarda o que ele disse e abre mais uma rodada só para encaixar o ajuste. */
-      const ultimas = opts.falas?.() ?? [];
+      const ultimas = (await opts.falas?.()) ?? [];
       if (ultimas.length) {
         if (textoRodada) {
           partes.push(textoRodada);
@@ -3277,6 +3443,19 @@ async function executarTurnoChat(
       emitir?.({ tipo: "ferramenta_inicio", nome });
       opts.progresso?.(`Usando ${nome}…`);
       const antes = Date.now();
+      /* v3.147 (T095): o executor pede esclarecimento — registra a dúvida e pausa o turno.
+         A tarefa vai para aguardando (não ocupa a vaga); a pergunta volta ao principal. */
+      if (subagente && nome === "pedir_esclarecimento") {
+        const perguntaDuvida = String((args as Record<string, unknown>).pergunta ?? "").trim();
+        if (perguntaDuvida) {
+          duvida = perguntaDuvida.slice(0, 2000);
+          respondidas.add(String(c.id));
+          mensagens.push({ role: "tool", tool_call_id: String(c.id),
+            content: "Pergunta enviada ao principal. A tarefa aguarda o esclarecimento; não continue até a resposta chegar." } as Mensagem);
+          anotar({ tipo: "aviso", texto: `dúvida ao principal: ${duvida}`, em: decorrido(antes) });
+          break;
+        }
+      }
       const exec = principal ? await executarDelegacao(nome, args)
         : await executarFerramenta(nome, args, user, pacote, { memoria });
       const duracao = Date.now() - antes;
@@ -3395,6 +3574,8 @@ async function executarTurnoChat(
       /* v3.138 — SEM `break`: a mensagem da pessoa pode pedir duas coisas e o modelo chama
          `delegar` duas vezes na mesma rodada. Antes o sucesso da 1ª largava a 2ª no chão. */
     }
+    /* v3.147 (T095): dúvida registrada — encerra o turno; a tarefa pausa em aguardando. */
+    if (duvida) { texto = ""; break; }
     /* v3.128.0 — a delegação encerra a RODADA, não o turno: a pessoa reclamou do texto fixo
        ("Anotei. Faço assim que chegar a vez." era robótico). O modelo recebe o estado real da
        tarefa e escreve o fecho, numa frase, na rodada seguinte — sem ferramentas. */
@@ -3405,7 +3586,7 @@ async function executarTurnoChat(
         ? ` A tarefa ${principal.juntaCom[0]} vai sair no mesmo anúncio (mesmo trabalho).`
         : "";
       const lista = tarefas.map((t) =>
-        `A tarefa ${t.id}${t.nome ? ` ("${t.nome}")` : ""} ${t.situacao === "rodando" ? "já está rodando agora" : `entrou na fila, posição ${t.posicao}`}.`,
+        `A tarefa ${t.id}${t.nome ? ` ("${t.nome}")` : ""} ${t.situacao === "rodando" ? "já está rodando agora" : t.situacao === "impedida" ? `ficou impedida e não foi executada: ${t.motivo}` : `entrou na fila, posição ${t.posicao}`}.`,
       ).join(" ");
       mensagens.push({ role: "user", content:
         `${lista}${junta} ` +
@@ -3454,6 +3635,11 @@ async function executarTurnoChat(
       return embrulho;
     }
   }
+
+  /* v3.147 (T095): a tarefa pausou por dúvida — não é resposta vazia nem falha. Devolve o
+     embrulho com a pergunta; `rodarSubagente` põe a tarefa em aguardando e leva a pergunta ao
+     principal. O retrato da rodada fica gravado para retomar do ponto certo. */
+  if (duvida) return empacotar("", null, false, null);
 
   /* v3.67: resposta VAZIA (ou só espaço/quebra de linha) não pode virar bolha em branco.
      Medido no chat do admin em 02/11: o "oi" voltou com 4 tokens de saída e zero caractere,
